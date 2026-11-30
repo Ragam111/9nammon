@@ -1,0 +1,27 @@
+{
+  "title": "สตูดิโอเว็บหกห้อง เดินได้ 30 พ.ย. 2026",
+  "source": "grok-app-builder",
+  "space": "public-hall",
+  "skill": "rapid-iteration-ecosystem",
+  "version": "0.1.0",
+  "company": "Token LCA",
+  "token": "T-LCA",
+  "repo": "Ragam111/9nammon",
+  "sourceSession": "https://claude.ai/code/session_01X1LMwytuyeYQi9PcUiWNek",
+  "recorded": "2026-11-30",
+  "brief": "ห้องโถง เทป แชท สภา คลัง ติดตั้ง เดินบนเว็บแล้ว แขกใช้ฟรีบนหน้า บัญชีแยกถัง หัก T-LCA เฉพาะตอนกดเก็บ",
+  "charged": false,
+  "rooms": ["โถง", "เทป", "แชท", "สภา", "คลัง", "ติดตั้ง"],
+  "ledger": {
+    "opening": 8000,
+    "studioStore": "หักเท่าสเต็ปที่เดินถึง",
+    "chatOrCouncil": 1,
+    "free": "เดินโถง ดาวน์โหลดม้วน คำตอบบนหน้า ไม่หัก ไม่จำชื่อ"
+  },
+  "notConnected": [
+    "สมองบนเว็บเป็นแผนที่ไฟล์ ไม่ได้แทน server.py",
+    "ไม่ได้ย้ายตัวติดตั้งวินโดวส์ออกจากรีโป",
+    "ถังบริษัทเป็นของบัญชีที่ล็อกอิน ไม่ใช่คลังร่วมทั้งบริษัท"
+  ],
+  "note": "สมองแชทและสภาบนเว็บเป็นแผนที่ไฟล์จากรีโป ไม่ได้เรียก Ollama"
+}
