@@ -1,0 +1,40 @@
+{
+  "title": "ห้องอัด Token LCA 30 พ.ย. 2026",
+  "source": "grok-app-builder",
+  "space": "public-hall",
+  "skill": "rapid-iteration-ecosystem",
+  "version": "0.1.0",
+  "company": "Token LCA",
+  "token": "T-LCA",
+  "repo": "Ragam111/9nammon",
+  "sourceSession": "https://claude.ai/code/session_01X1LMwytuyeYQi9PcUiWNek",
+  "recorded": "2026-11-30",
+  "brief": "อัดเซสชันเป็นไฟล์ เดินทีละสเต็ปว่าแต่ละไฟล์ทำหน้าที่ แขกใช้ฟรี บัญชีจำโจทย์และสเต็ป หัก T-LCA เฉพาะเก็บม้วนส่วนตัว",
+  "charged": false,
+  "reached": 8,
+  "hands": 0,
+  "rooms": ["โถง", "เทป", "แชท", "สภา", "คลัง", "ติดตั้ง"],
+  "people": ["สถาปัตย์", "ช่างแชท", "ผู้ดูแลข้อมูล", "ช่างติดตั้ง"],
+  "loop": ["Read", "Re-check", "Fix", "Report"],
+  "ledger": {
+    "opening": 8000,
+    "deduction": "เก็บม้วนหักเท่าสเต็ปที่เดินถึง เก็บแชทหรือมติหัก 1",
+    "free": "เดินโถง ดาวน์โหลดม้วน และคำตอบบนหน้าไม่หัก ไม่จำชื่อ"
+  },
+  "notConnected": [
+    "กุญแจของ Ollama",
+    "รหัสไททันของแอดมิน",
+    "โทเคนเข้าเครื่องใน Dockerfile — คนละตัวกับเหรียญ T-LCA"
+  ],
+  "steps": [
+    {"n": 1, "title": "รับโจทย์จากคน", "system": "คน", "files": ["docs/APP_WALKTHROUGH.md", "docs/9ARM_PRINCIPLES.md"], "done": true},
+    {"n": 2, "title": "เปิดม้วนเทป", "system": "ม้วน", "files": ["sessions/tape.json", "sessions/public-hall-tape.json", "docs/TOKEN_LCA_STUDIO.md", "SKILL.md"], "done": true},
+    {"n": 3, "title": "เขียนหน้าที่คนเห็น", "system": "ฟรอนต์เอนด์", "files": ["app/index.html", "app/login.html", "app/chat.js", "app/app.css", "lca_app.py"], "done": true},
+    {"n": 4, "title": "ต่อสายตอบทีละคำ", "system": "แบ็กเอนด์ + คอร์", "files": ["server.py", "app/auth_backend.py", "app/admission.py", "app/context_manager.py", "app/model_backend.py", "local_coder.py", "app/connections.py", "sysmanager/"], "done": true},
+    {"n": 5, "title": "แช่แข็งสกิล", "system": "คอร์", "files": ["skills/rapid-iteration-ecosystem/SKILL.md", "skills/rapid-iteration-ecosystem/TAPE.md", "lca_core/"], "done": true},
+    {"n": 6, "title": "แยกพื้นที่", "system": "บัญชี", "files": ["org_store.py", "app/space_store.py", "app/auth_backend.py"], "done": true},
+    {"n": 7, "title": "หักเหรียญ", "system": "เหรียญ", "files": ["app/usage_store.py", "app/history_store.py"], "done": true},
+    {"n": 8, "title": "แพ็กเปิดตัว", "system": "ติดตั้ง", "files": ["install/pack.json", "installer_gui.py", "install.ps1", "start-lca.bat", "Dockerfile"], "done": true}
+  ],
+  "note": "ม้วนสาธารณะไม่หัก T-LCA. ห้องอัดบนเว็บเดินสัญญาสกิล ไม่ได้แทน server.py และไม่ได้ถือกุญแจ Ollama."
+}
