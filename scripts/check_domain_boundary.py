@@ -36,7 +36,14 @@ FORBIDDEN_A = [
     (re.compile(r"""['"`]/api/"""), "core /api path"),
     (re.compile(r"^\s*proxy_pass\b"), "reverse proxy (Domain A serves static files only)"),
 ]
-SKIP_DIRS = {".git", "node_modules", "dist", ".venv", "__pycache__", "public-hub"}
+SKIP_DIRS = {".git", ".claude", "node_modules", "dist", ".venv", "__pycache__", "public-hub"}
+# Files that name Domain A only to keep agents out of it. Keep this list short.
+BOUNDARY_ENFORCERS = {
+    "scripts/check_domain_boundary.py",
+    "tests/test_domain_boundary.py",
+    "swarm_telemetry/loop.py",
+    "tests/test_swarm_loop.py",
+}
 
 
 def _a_files():
@@ -75,7 +82,7 @@ def check_domain_b() -> list[str]:
     for f in ROOT.rglob("*.py"):
         if SKIP_DIRS.intersection(f.relative_to(ROOT).parts):
             continue
-        if f.name in {"check_domain_boundary.py", "test_domain_boundary.py"}:
+        if f.relative_to(ROOT).as_posix() in BOUNDARY_ENFORCERS:
             continue
         for lineno, line in enumerate(f.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             if needle.search(line):

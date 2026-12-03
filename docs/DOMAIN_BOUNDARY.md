@@ -50,7 +50,7 @@ Status: **exists** = in the repo and tested; **added** = this change; **open** =
 | 7 | RAG + context | `lca_core/rag.py` (`RagIndex`, `index_directory`), `app/context_manager.py`, `app/chat_search.py` | Lexical BM25 retrieval **added** (stdlib, code-aware tokenizer, no vector DB). Context budgeting exists. Wiring retrieval into chat/agent prompts and embedding-based retrieval are **open** |
 | 8 | Security, logging, RBAC | `org_store.py` (roles USER/ADMIN/CEO), `app/secret_store.py`, `lca_core/security.py`, `lca_core/logs.py` | exists |
 | 9 | CI/CD | `.github/workflows/ci.yml`, `build-exe.yml` | exists; this change adds the boundary check and the `public-hub` job |
-| 10 | Telemetry + feedback | `app/usage_store.py`, `app/stats_store.py`, `app/agent_eval.py`, `app/agent/stats.py` | exists. Feeding metrics back into routing is **open** |
+| 10 | Telemetry + feedback | `swarm_telemetry/` (agent token ledger, governance findings, `docs/SWARM_TELEMETRY.md`), `app/usage_store.py`, `app/stats_store.py`, `app/agent_eval.py` | Ledger and budget checks **added**. Applying the directives automatically is **open** |
 
 ## Wiring the gate into the gateway (Layer 2)
 
