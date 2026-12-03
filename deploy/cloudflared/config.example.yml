@@ -1,35 +1,34 @@
-# Cloudflare Tunnel for LCA. Copy to config.yml on the PC and fill the two placeholders.
-# Do not commit the filled file or the credentials JSON.
+# Cloudflare Tunnel for LCA. Copy to config.yml on the backend machine and fill the two
+# placeholders. Do not commit the filled file or the credentials JSON.
 #
-# Three hostnames, two domains, no shared port:
-#   chat.lcacode.com  -> Domain A public hub   (container on 127.0.0.1:8080, static files only)
-#   core.lcacode.com  -> Domain B gated gateway (127.0.0.1:8421, Access Key required)
-#   node.lcacode.com  -> same gateway; kept so existing links keep working
+# The tunnel carries Domain B only:
+#   core.lcacode.com  -> gated gateway (127.0.0.1:8421, Access Key required)
+#
+# lcacode.com and www are NOT here: they are plain DNS records pointing at Hostatom Plesk,
+# so the public site stays up when this machine is off. Adding the apex as a tunnel
+# hostname would move it off Plesk.
 #
 # Never add rules for the worker (:8420) or Ollama (:11434): they have no Access Key
-# barrier of their own. Never point a Domain A hostname at :8421 or the reverse.
+# barrier of their own. The dashboard's "Public hostname" form must match this file:
+# Subdomain "core", Domain "lcacode.com", Path empty, Service "http://localhost:8421".
+# See deploy/cloudflare/ZERO_TRUST.md for the edge rules in front of it.
 
 tunnel: <TUNNEL_UUID>
 credentials-file: <PATH_TO_TUNNEL_CREDENTIALS_JSON>
 
 ingress:
-  # Domain A: public overview, pricing, Access Key request form.
-  - hostname: chat.lcacode.com
-    service: http://127.0.0.1:8080
-    originRequest:
-      connectTimeout: 10s
-      noTLSVerify: false
-  # Domain B: the LCA core, behind lca_core.access_gate.
   - hostname: core.lcacode.com
     service: http://127.0.0.1:8421
     originRequest:
       # Keep the gateway's origin check meaningful; do not rewrite Host.
       connectTimeout: 10s
       noTLSVerify: false
-  - hostname: node.lcacode.com
-    service: http://127.0.0.1:8421
-    originRequest:
-      connectTimeout: 10s
-      noTLSVerify: false
+
+  # Retired: node.lcacode.com (old alias of core) and chat.lcacode.com (the hub, now on
+  # Plesk). Remove their DNS records in Cloudflare too. Re-add only if old links still
+  # matter, and then only towards 127.0.0.1:8421 for node.
+  # - hostname: node.lcacode.com
+  #   service: http://127.0.0.1:8421
+
   # Anything else, including unknown hostnames, gets a 404 at the edge.
   - service: http_status:404
