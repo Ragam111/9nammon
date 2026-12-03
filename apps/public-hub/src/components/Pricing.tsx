@@ -16,13 +16,16 @@ export function Pricing({ onChoose }: { onChoose: (tier: TierId) => void }) {
             <p className="mt-3 text-sm">
               {t.dailyLimit > 0 ? `${t.dailyLimit} requests a day` : "No daily cap"}
             </p>
-            <a
-              href="#get-access"
-              onClick={() => onChoose(t.id)}
+            <button
+              type="button"
+              onClick={() => {
+                onChoose(t.id);
+                document.getElementById("get-access")?.scrollIntoView({ behavior: "smooth" });
+              }}
               className="mt-6 rounded-sm bg-accent px-4 py-2 text-center font-medium text-accent-fg"
             >
               {t.cta}
-            </a>
+            </button>
           </li>
         ))}
       </ul>
