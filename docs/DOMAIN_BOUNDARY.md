@@ -10,12 +10,19 @@ was moved: the split is enforced by a check, not by a big-bang reshuffle.
 |---|---|---|
 | What | Overview, feature matrix, pricing, Access Key request | The product: chat, agents, cluster, gateway |
 | Where | `apps/public-hub/` (React 19 + Vite + Tailwind 4, static build), served at `chat.lcacode.com` | `server.py`, `lca_core/`, `app/`, `org_store.py`, `local_dashboard/`, `apps/backend-frontend/` |
-| Talks to | The external subscription API only (`VITE_SUBSCRIPTION_API_URL`) | Local nodes, Ollama, Cloudflare Tunnel (`core.lcacode.com`, alias `node.lcacode.com`) |
-| Holds state | None. No cookies (`credentials: "omit"`), no storage | Users, keys, sessions, usage, workspaces |
+| Talks to | The external subscription API (`VITE_SUBSCRIPTION_API_URL`), and the gated gateway through `coreApi.ts` only | Local nodes, Ollama, Cloudflare Tunnel (`core.lcacode.com`, alias `node.lcacode.com`) |
+| Holds state | No cookies (`credentials: "omit"`). The workspace keeps the key and chat history in the visitor's own browser storage only | Users, keys, sessions, usage, workspaces |
 | Entry rule | Open to everyone | Every route except `/auth/google` needs an Access Key (`lca_core/access_gate.py`) |
 
-The only link between them is a plain `<a href>` to `VITE_CORE_APP_URL`. A key reaches
-Domain B because the person pastes it there, never through shared code or a shared session.
+Two links between them, both deliberate:
+
+1. A plain `<a href>` to `VITE_CORE_APP_URL` (the full app).
+2. The workspace at `lcacode.com/#/new` (authorized bridge, rule A4). `src/lib/coreApi.ts` is
+   the only file that calls Domain B: `GET /api/whoami` and `POST /api/chat` on the gated gateway
+   at `VITE_CORE_API_URL`, with the key in the `Authorization` header and no cookies. The
+   gateway accepts these browser calls only from `LCA_CORS_ORIGINS`. The key is kept in this
+   tab (sessionStorage), or on the device if the person ticks "Remember"; it never reaches the
+   hub's host. No shared code or shared session.
 
 ### How the split is enforced
 
@@ -28,6 +35,7 @@ suite (`tests/test_domain_boundary.py`):
 | A2 | Domain A names a core host:port (`:8420`, `:8421`, `:11434`, `:8000`...), `lca_core`, a core `.py` file, or a relative `/api/` path |
 | B1 | Any Domain B Python file mentions `public-hub` / `public_hub` |
 | A3 | Domain A (source, `nginx.conf`, `Dockerfile`, any `.env*`) contains a private key, a database or queue DSN, an RFC 1918 IP, a literal Access Key, or a `VITE_*` variable named like a secret. The report names the line, never its content |
+| A4 | A Domain A file other than `src/lib/coreApi.ts` contains an `/api/` path; any Domain A file sends cookies (`credentials: "include"`) or touches `document.cookie`; or `coreApi.ts` reads browser storage or does not send `credentials: "omit"` |
 | C1 | The tier limits or unit prices on the pricing page drift from `org_store.TIER_DAILY_LIMIT` / `app/usage_store.TIER_UNIT_PRICE` |
 
 Run it locally:

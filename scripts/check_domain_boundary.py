@@ -11,6 +11,10 @@ Rules:
   A3  Domain A holds no secret material or private address: no private keys, no
       database DSNs, no RFC 1918 IPs, no literal Access Keys, and no VITE_* variable named
       like a secret (VITE_* values are baked into the public bundle).
+  A4  The only bridge to Domain B is src/lib/coreApi.ts (the workspace calls the gated
+      gateway at VITE_CORE_API_URL with the key in a header). No other Domain A file may
+      contain an /api/ path, and no Domain A file may send cookies (credentials:
+      "include") or touch document.cookie. coreApi.ts must send credentials: "omit".
   B1  No Domain B Python file references Domain A.
   C1  The tier numbers Domain A shows match what the core enforces
       (org_store.TIER_DAILY_LIMIT, app/usage_store.TIER_UNIT_PRICE).
@@ -50,6 +54,12 @@ SECRETS_A = [
     (re.compile(r"\bVITE_\w*(?:SECRET|PRIVATE|PASSWORD|PASSWD|TOKEN|DSN|API_KEY)\w*", re.I),
      "secret-named VITE_ variable (VITE_ values are public)"),
 ]
+CORE_BRIDGE = Path("src/lib/coreApi.ts")
+API_PATH = re.compile(r"/api/")
+COOKIE_USE = [
+    (re.compile(r"""credentials\s*:\s*['"`]include['"`]"""), "sends cookies (credentials: include)"),
+    (re.compile(r"\bdocument\.cookie\b"), "touches document.cookie"),
+]
 SKIP_DIRS = {".git", ".claude", "node_modules", "dist", ".venv", "__pycache__", "public-hub"}
 # Files that name Domain A only to keep agents out of it. Keep this list short.
 BOUNDARY_ENFORCERS = {
@@ -88,10 +98,23 @@ def check_domain_a() -> list[str]:
             for pattern, label in FORBIDDEN_A:
                 if pattern.search(line):
                     errors.append(f"A2 {rel}:{lineno}: {label}: {line.strip()[:100]}")
+            in_bridge = f.relative_to(DOMAIN_A) == CORE_BRIDGE
+            if not in_bridge and API_PATH.search(line) and f.suffix in A_EXTS:
+                errors.append(f"A4 {rel}:{lineno}: /api/ path outside {CORE_BRIDGE.as_posix()}")
+            for pattern, label in COOKIE_USE:
+                if pattern.search(line):
+                    errors.append(f"A4 {rel}:{lineno}: {label}")
             for pattern, label in SECRETS_A:
                 if pattern.search(line):
                     # never echo the matched line: it may be the secret itself
                     errors.append(f"A3 {rel}:{lineno}: {label}")
+    bridge = DOMAIN_A / CORE_BRIDGE
+    if bridge.is_file():
+        text = bridge.read_text(encoding="utf-8")
+        if not re.search(r"""credentials\s*:\s*['"]omit['"]""", text):
+            errors.append(f"A4 apps/public-hub/{CORE_BRIDGE.as_posix()}: must send credentials: \"omit\"")
+        if re.search(r"\b(?:localStorage|sessionStorage)\b", text):
+            errors.append(f"A4 apps/public-hub/{CORE_BRIDGE.as_posix()}: the bridge must not read browser storage")
     return errors
 
 

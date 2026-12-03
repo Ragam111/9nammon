@@ -23,6 +23,14 @@ What it does, per request:
 5. ``/auth/google`` stays public (the contract's sign-in route). The callback
    exchanges the code with Google using ``GOOGLE_CLIENT_SECRET`` from the
    environment and stores the profile in that browser's session only.
+6. ``GET /api/whoami`` and ``POST /api/chat`` serve the workspace on the public hub
+   (lcacode.com). They need the key as a bearer header, check model parameters
+   against the key's tier, take one unit of daily quota per answered chat, and
+   run one generation at a time (``LCA_CHAT_CONCURRENCY``, default 1).
+7. CORS: only origins in ``LCA_CORS_ORIGINS`` (default: https://lcacode.com,
+   https://www.lcacode.com, https://chat.lcacode.com) may call ``/api/*`` from a
+   browser. Cross-origin calls never use the ``lca_sid`` cookie: the key must come
+   in the header, so another site cannot ride a logged-in browser.
 
 Sessions live in memory: restarting the gateway asks people for their key again.
 """
@@ -50,6 +58,8 @@ REPO_ROOT = HERE if (HERE / "lca_gateway.py").exists() else HERE.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 import org_store  # noqa: E402
+from app import chat_rag, model_backend, resource_budget, usage_store  # noqa: E402
+from app.tier_params import validate_params  # noqa: E402
 from app.key_issuance import issue_signed  # noqa: E402
 from lca_core.access_gate import looks_like_access_key  # noqa: E402
 from lca_core.constants import AUTH_REDIRECT_URIS, DASHBOARD_PORT, GOOGLE_CLIENT_ID  # noqa: E402
@@ -67,6 +77,16 @@ SID_COOKIE = "lca_sid"
 SESSION_IDLE_S = 12 * 3600
 MAX_SESSIONS = 1000
 MAX_FORM = 4096
+MAX_CHAT_BODY = 64 * 1024
+MAX_CHAT_MESSAGES = 40
+MAX_MESSAGE_CHARS = 16_000
+MAX_MODEL_NAME = 128
+CHAT_PATH = "/api/chat"
+WHOAMI_PATH = "/api/whoami"
+DEFAULT_CORS_ORIGINS = "https://lcacode.com,https://www.lcacode.com,https://chat.lcacode.com"
+CORS_ALLOW_HEADERS = "Authorization, X-LCA-Access-Key, Content-Type"
+CHAT_SYSTEM_PROMPT = ("You are Local Code Assistant, a concise coding assistant. Answer in the user's "
+                      "language. Use code blocks for code. Say when you are unsure.")
 ACCESS_ATTEMPTS = 10          # per client per window
 ACCESS_WINDOW_S = 300
 
@@ -176,6 +196,16 @@ class Gateway:
         self.attempts = Attempts()
         self.exchange = exchange
         self.env = os.environ if env is None else env
+        self.cors_origins = frozenset(
+            o.strip().rstrip("/") for o in
+            (self.env.get("LCA_CORS_ORIGINS") or DEFAULT_CORS_ORIGINS).split(",") if o.strip())
+        try:
+            slots = max(1, int(self.env.get("LCA_CHAT_CONCURRENCY") or 1))
+        except ValueError:
+            slots = 1
+        self.chat_slots = threading.BoundedSemaphore(slots)
+        self.chat_wait_s = 30.0
+        self.generate = model_backend.generate
 
     def context(self, sess: dict | None) -> GatewayContext:
         profile = (sess or {}).get("profile") or {}
@@ -227,7 +257,7 @@ def make_handler(gw: Gateway):
             self.send_header("Content-Length", str(len(body)))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "same-origin")
-            for k, v in (extra or {}).items():
+            for k, v in {**getattr(self, "_cors", {}), **(extra or {})}.items():
                 self.send_header(k, v)
             self.end_headers()
             if self.command != "HEAD":
@@ -240,7 +270,7 @@ def make_handler(gw: Gateway):
             headers = {**(result.get("headers") or {}), **(extra or {})}
             if result.get("chunks"):
                 self.send_response(result["status"])
-                for k, v in headers.items():
+                for k, v in {**getattr(self, "_cors", {}), **headers}.items():
                     self.send_header(k, v)
                 self.send_header("Connection", "close")
                 self.end_headers()
@@ -340,6 +370,113 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             sess["profile"], sess["expected_state"] = profile, None
             self._redirect("/#/account", {"Set-Cookie": self._cookie(sid)})
 
+        # ---- CORS + workspace API ----
+        def _origin(self) -> str | None:
+            o = self.headers.get("Origin")
+            return o.rstrip("/") if o else None
+
+        def _cross_origin(self) -> bool:
+            return self._origin() is not None and not self._same_origin()
+
+        def _cors_headers(self, path: str) -> dict:
+            origin = self._origin()
+            if not path.startswith("/api/") or not origin or origin not in gw.cors_origins:
+                return {}
+            return {"Access-Control-Allow-Origin": origin, "Vary": "Origin",
+                    "Access-Control-Expose-Headers": "Content-Type"}
+
+        def _preflight(self, path: str):
+            if not self._cors:
+                return self._send(403, b"origin not allowed")
+            return self._send(204, b"", extra={
+                "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                "Access-Control-Allow-Headers": CORS_ALLOW_HEADERS,
+                "Access-Control-Max-Age": "600"})
+
+        def _json(self, status: int, body: dict):
+            self._send(status, json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                       "application/json; charset=utf-8", {"Cache-Control": "no-store"})
+
+        def _identity(self, path: str, sess: dict | None):
+            """Gate check for the workspace API. Cross-origin callers must send the key."""
+            headers = self._headers()
+            has_key = any(k.lower() in ("authorization", "x-lca-access-key") for k in headers)
+            if not has_key and not self._cross_origin() and sess and sess.get("key"):
+                headers["Authorization"] = f"Bearer {sess['key']}"
+            decision = gw.gate.check(headers, path)
+            if not decision.allowed:
+                self._write_result(decision.response())
+                return None
+            return decision.identity
+
+        def _whoami(self, sess):
+            ident = self._identity(WHOAMI_PATH, sess)
+            if ident is None:
+                return
+            try:
+                default_model = resource_budget.pick_model(project_root=gw.project_root)["model"]
+            except Exception:  # noqa: BLE001 — a status call must not fail on RAM probing
+                default_model = None
+            self._json(200, {"username": ident.get("username"), "tier": ident.get("tier"),
+                             "role": ident.get("role"), "default_model": default_model})
+
+        def _chat(self, sess):
+            ident = self._identity(CHAT_PATH, sess)
+            if ident is None:
+                return
+            try:
+                data = json.loads(self._body or b"{}")
+            except (ValueError, UnicodeDecodeError):
+                return self._json(400, {"error": "bad_json"})
+            if not isinstance(data, dict):
+                return self._json(400, {"error": "bad_json"})
+            msgs = data.get("messages")
+            if not isinstance(msgs, list) or not 0 < len(msgs) <= MAX_CHAT_MESSAGES:
+                return self._json(400, {"error": f"messages must be a list of 1-{MAX_CHAT_MESSAGES}"})
+            clean = []
+            for m in msgs:
+                if (not isinstance(m, dict) or m.get("role") not in ("user", "assistant")
+                        or not isinstance(m.get("content"), str)
+                        or not 0 < len(m["content"]) <= MAX_MESSAGE_CHARS):
+                    return self._json(400, {"error": "each message needs role user|assistant and content"})
+                clean.append({"role": m["role"], "content": m["content"]})
+            if clean[-1]["role"] != "user":
+                return self._json(400, {"error": "the last message must be from the user"})
+            ok, params = validate_params(ident.get("tier") or "free", data.get("params"))
+            if not ok:
+                return self._json(400, {"error": params})
+            model = data.get("model")
+            if model in (None, "", "auto"):
+                model = resource_budget.pick_model(project_root=gw.project_root)["model"]
+            elif not isinstance(model, str) or len(model) > MAX_MODEL_NAME or not model.strip():
+                return self._json(400, {"error": "bad model name"})
+            key_id = ident.get("key_id")
+            if key_id and not org_store.has_quota(gw.project_root, key_id):
+                return self._json(429, {"error": "daily_quota_used"})
+            messages = [{"role": "system", "content": CHAT_SYSTEM_PROMPT}] + clean
+            messages = chat_rag.augment(gw.project_root, ident, messages, params["num_ctx"])
+            options = {"temperature": params["temperature"], "top_p": params["top_p"],
+                       "num_predict": params["max_tokens"]}
+            if params.get("stop"):
+                options["stop"] = params["stop"]
+            if not gw.chat_slots.acquire(timeout=gw.chat_wait_s):
+                return self._json(503, {"error": "busy", "detail": "the node is answering someone else"})
+            try:
+                reply = gw.generate(gw.project_root, model, messages, params["num_ctx"], options)
+            except model_backend.BackendError:
+                return self._json(502, {"error": "model_unavailable", "model": model})
+            finally:
+                gw.chat_slots.release()
+            remaining = None
+            if key_id:
+                _ok, remaining = org_store.consume_quota(gw.project_root, key_id)
+                try:
+                    usage_store.record_usage(gw.project_root, key_id, ident.get("username"),
+                                             ident.get("tier"), endpoint="chat", units=1)
+                except Exception:  # noqa: BLE001 — metering must not break the answer
+                    gw.audit.write("warn", "usage record failed")
+            self._json(200, {"reply": reply, "model": model, "remaining": remaining})
+
         # ---- static files ----
         def _static(self, path: str):
             rel = urllib.parse.unquote(path).lstrip("/") or "index.html"
@@ -369,7 +506,8 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 length = -1
-            if length < 0 or length > MAX_FORM:
+            limit = MAX_CHAT_BODY if urllib.parse.urlsplit(self.path).path == CHAT_PATH else MAX_FORM
+            if length < 0 or length > limit:
                 self.close_connection = True
                 return False
             self._body = self.rfile.read(length) if length else b""
@@ -384,7 +522,17 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             path = parts.path
             query = {k: v[-1] for k, v in urllib.parse.parse_qs(parts.query).items()}
             method = self.command
+            self._cors = self._cors_headers(path)
+            if method == "OPTIONS" and path.startswith("/api/") and self._cross_origin():
+                return self._preflight(path)
+            if self._cross_origin() and path.startswith("/api/") and not self._cors:
+                return self._send(403, b"origin not allowed")
             sid, sess = self._session()
+
+            if path == WHOAMI_PATH:
+                return self._whoami(sess) if method == "GET" else self._send(405, b"method not allowed")
+            if path == CHAT_PATH:
+                return self._chat(sess) if method == "POST" else self._send(405, b"method not allowed")
 
             if path == "/access":
                 if method == "POST":
@@ -410,7 +558,8 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
 
             if path in API_ROUTES:
                 headers = self._headers()
-                if not any(k.lower() == "authorization" for k in headers) and sess and sess.get("key"):
+                if (not any(k.lower() == "authorization" for k in headers) and sess and sess.get("key")
+                        and not self._cross_origin()):
                     headers["Authorization"] = f"Bearer {sess['key']}"
                 ctx = gw.context(sess)
                 result = gated_handle(method, path, headers, query, ctx, gw.project_root, gate=gw.gate)

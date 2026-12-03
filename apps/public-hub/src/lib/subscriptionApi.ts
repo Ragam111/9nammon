@@ -1,5 +1,5 @@
-// The only network code in Domain A. It talks to the external subscription service and
-// nothing else: no LCA core host, no localhost port, no shared cookie.
+// Talks to the external subscription service and nothing else: no LCA core host, no
+// localhost port, no shared cookie. (The workspace's calls to the gateway live in coreApi.ts.)
 
 import type { TierId } from "./catalog";
 

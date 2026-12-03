@@ -184,5 +184,115 @@ class GatewayTests(unittest.TestCase):
             app.build_server(self.gw, "0.0.0.0", 0)
 
 
+class WorkspaceApiTests(unittest.TestCase):
+    """/api/whoami, /api/chat and CORS for the public hub workspace."""
+
+    HUB = "https://lcacode.com"
+    tearDown = GatewayTests.tearDown
+    req = GatewayTests.req
+    login = GatewayTests.login
+
+    def setUp(self):
+        GatewayTests.setUp(self)
+        self.gen_calls = []
+
+        def fake_generate(project_root, model, messages, num_ctx, options):
+            self.gen_calls.append({"model": model, "messages": messages, "num_ctx": num_ctx, "options": options})
+            return "hello from the node"
+        self.gw.generate = fake_generate
+        self.bearer = {"Authorization": f"Bearer {self.key}"}
+
+    def chat(self, payload, headers=None):
+        body = json.dumps(payload)
+        return self.req("POST", "/api/chat", body, {"Content-Type": "application/json",
+                                                    **self.bearer, **(headers or {})})
+
+    def test_whoami_and_chat_with_bearer(self):
+        status, _, data = self.req("GET", "/api/whoami", headers=self.bearer)
+        self.assertEqual(status, 200)
+        me = json.loads(data)
+        self.assertEqual((me["username"], me["tier"]), ("dev", "free"))
+        self.assertEqual(self.req("GET", "/api/whoami")[0], 401)
+        self.assertEqual(self.req("GET", "/api/whoami",
+                                  headers={"Authorization": "Bearer lca_f_" + "B" * 43})[0], 403)
+
+        status, _, data = self.chat({"messages": [{"role": "user", "content": "hi"}], "model": "m1"})
+        self.assertEqual(status, 200, data)
+        out = json.loads(data)
+        self.assertEqual(out["reply"], "hello from the node")
+        self.assertEqual(out["remaining"], org_store.TIER_DAILY_LIMIT["free"] - 1)
+        sent = self.gen_calls[-1]
+        self.assertEqual(sent["messages"][0]["role"], "system")
+        self.assertEqual(sent["options"]["num_predict"], 2048)   # free tier cap
+        self.assertEqual(sent["num_ctx"], 8192)
+
+    def test_chat_validation_and_tier_limits(self):
+        bad = [
+            ({}, 400), ({"messages": []}, 400),
+            ({"messages": [{"role": "system", "content": "x"}]}, 400),
+            ({"messages": [{"role": "assistant", "content": "x"}]}, 400),
+            ({"messages": [{"role": "user", "content": "x"}], "params": {"max_tokens": 4096}}, 400),
+            ({"messages": [{"role": "user", "content": "x"}], "params": {"evil": 1}}, 400),
+            ({"messages": [{"role": "user", "content": "x"}], "model": "m" * 200}, 400),
+        ]
+        for payload, code in bad:
+            self.assertEqual(self.chat(payload)[0], code, payload)
+        self.assertEqual(self.req("GET", "/api/chat", headers=self.bearer)[0], 405)
+        self.assertEqual(self.gen_calls, [])
+        big = json.dumps({"messages": [{"role": "user", "content": "x" * 70_000}]})
+        self.assertEqual(self.req("POST", "/api/chat", big, {"Content-Type": "application/json",
+                                                             **self.bearer})[0], 413)
+
+    def test_quota_and_backend_errors(self):
+        rec_limit = org_store.TIER_DAILY_LIMIT["free"]
+        for _ in range(rec_limit):
+            org_store.consume_quota(self.project, self.key_id)
+        self.assertEqual(self.chat({"messages": [{"role": "user", "content": "hi"}]})[0], 429)
+
+    def test_backend_down_is_502_and_costs_no_quota(self):
+        def down(*a, **kw):
+            raise app.model_backend.BackendError("down")
+        self.gw.generate = down
+        status, _, data = self.chat({"messages": [{"role": "user", "content": "hi"}], "model": "m1"})
+        self.assertEqual((status, json.loads(data)["error"]), (502, "model_unavailable"))
+        self.assertTrue(org_store.has_quota(self.project, self.key_id))
+        self.assertEqual(org_store.verify_api_key(self.project, self.key)["key_id"], self.key_id)
+
+    def test_cors_allowlist_and_preflight(self):
+        status, headers, _ = self.req("OPTIONS", "/api/chat", headers={
+            "Origin": self.HUB, "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "authorization, content-type"})
+        self.assertEqual(status, 204)
+        self.assertEqual(headers["Access-Control-Allow-Origin"], self.HUB)
+        self.assertIn("Authorization", headers["Access-Control-Allow-Headers"])
+        self.assertNotIn("Access-Control-Allow-Credentials", headers)
+
+        status, headers, _ = self.chat({"messages": [{"role": "user", "content": "hi"}], "model": "m"},
+                                       {"Origin": self.HUB})
+        self.assertEqual((status, headers["Access-Control-Allow-Origin"]), (200, self.HUB))
+
+        evil = {"Origin": "https://evil.example"}
+        self.assertEqual(self.req("OPTIONS", "/api/chat", headers=evil)[0], 403)
+        status, headers, _ = self.chat({"messages": [{"role": "user", "content": "hi"}]}, evil)
+        self.assertEqual(status, 403)
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+
+    def test_cross_origin_never_rides_the_session_cookie(self):
+        _, cookie = self.login()
+        self.bearer = {}
+        same = self.req("GET", "/api/whoami", headers={"Cookie": cookie})
+        self.assertEqual(same[0], 200)
+        cross = self.req("GET", "/api/whoami", headers={"Cookie": cookie, "Origin": self.HUB})
+        self.assertEqual(cross[0], 401)
+        status, _, _ = self.req("GET", "/api/cluster/status", headers={"Cookie": cookie, "Origin": self.HUB})
+        self.assertEqual(status, 401)
+
+    def test_custom_origins_from_env(self):
+        gw = app.Gateway(self.project, self.gw.web_root, Path(self.tmp.name) / "a2.log",
+                         env={"LCA_CORS_ORIGINS": "https://staging.example/ , https://x.example"})
+        self.assertEqual(gw.cors_origins, frozenset({"https://staging.example", "https://x.example"}))
+        gw.audit.close()
+
+
 if __name__ == "__main__":
     unittest.main()
