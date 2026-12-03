@@ -42,9 +42,9 @@ Status: **exists** = in the repo and tested; **added** = this change; **open** =
 | # | Layer | Where it lives | Status |
 |---|---|---|---|
 | 1 | Public SaaS perimeter | `apps/public-hub/` | **added**. Needs a real subscription API to issue keys (see Open work) |
-| 2 | Access Key handshake + Cloudflare gateway | `lca_core/access_gate.py` (key check), `org_store.verify_api_key` (key store), `app/cloud_tunnel.py` (tunnel) | Gate **added**; tunnel exists. The gateway file `app_server.py` / `lca_gateway.py` lives on the PC, not in this repo, so it still has to call `AccessGate.check` |
+| 2 | Access Key handshake + Cloudflare gateway | `lca_gateway.handle` (gate then `dispatch`), `lca_core/access_gate.py` (key check), `org_store.verify_api_key` (key store), `app/key_issuance.py` (HMAC-signed issuance for the subscription service), `app/cloud_tunnel.py` (tunnel) | Gate, gateway wrapper and signed issuance **added**; tunnel exists. `app_server.py` on the PC still has to call `lca_gateway.handle` and expose `issue_signed` on a POST route; issuance stays off until `LCA_ISSUANCE_SECRET` (32+ chars) is set |
 | 3 | Node telemetry + gateway orchestration | `lca_core/router.py` (`cluster_status`), `app/cluster_router.py`, `app/cluster_sync.py`, `app/cluster_forward.py`, `app/lan_discovery.py` | exists |
-| 4 | Model selection + parameters | `app/providers/registry.py`, `app/model_backend.py`, `app/connections.py` | exists. Tier check on parameters is **open** |
+| 4 | Model selection + parameters | `app/providers/registry.py`, `app/model_backend.py`, `app/connections.py`, `app/tier_params.py` | exists. Tier check **added** (`validate_params`: free caps max_tokens 2048 / num_ctx 8192, paid 8192 / 32768, unknown params rejected); not yet called from `server.py` chat handlers |
 | 5 | Isolated workspace | `app/agent/tools.py` (`Sandbox`, path-confined), `app/folder_trust.py` | Directory isolation exists. Per-session containers are **open** |
 | 6 | Automated pipeline | `autopilot_loop.py`, `app/job_queue.py`, `app/agent/worker.py`, `app/agent/approvals.py` | exists. Approvals stay on purpose: risky tool calls still wait for a person |
 | 7 | RAG + context | `app/context_manager.py`, `app/chat_search.py` | Context budgeting exists. `lca_core/stubs.RagIndex` is a stub: retrieval is **open** |
