@@ -112,6 +112,72 @@ class LoopTests(unittest.TestCase):
         finally:
             d.close()
 
+    def test_hard_breach_halts_at_once_and_carries_into_next_run(self):
+        d = Daemon(Budget(max_tokens_per_cycle=100))  # every round blows the token budget
+        try:
+            report = run_loop(self.cfg(rounds=5, halt_after=3), brain(tokens_in=500), d.tel,
+                              engineer=engineer(False), spawn_daemon=False)
+            self.assertEqual((report["stopped"], len(report["rounds"])), ("halted", 1))
+            self.assertEqual(report["rounds"][0]["findings"][0]["severity"], "hard")
+            self.assertEqual(report["carried_constraints"], [])
+
+            b = brain(tokens_in=10)
+            nxt = run_loop(self.cfg(rounds=1), b, d.tel, engineer=engineer(True), spawn_daemon=False)
+            self.assertEqual(len(nxt["carried_constraints"]), 1)
+            self.assertIn("Cut the next cycle's context", b.seen[0][1]["content"])
+            fresh = brain(tokens_in=10)
+            run_loop(self.cfg(rounds=1, carry_constraints=False), fresh, d.tel,
+                     engineer=engineer(True), spawn_daemon=False)
+            self.assertNotIn("Constraints from governance", fresh.seen[0][1]["content"])
+        finally:
+            d.close()
+
+    def test_round_error_is_recovered_then_halts_if_it_repeats(self):
+        calls = []
+
+        def flaky(root, task, ws, model, max_steps, approvals_root, generate_fn):
+            calls.append(task)
+            if len(calls) == 1:
+                raise RuntimeError("boom")
+            return engineer(True)(root, task, ws, model, max_steps, approvals_root, generate_fn)
+
+        d = Daemon()
+        try:
+            b = brain()
+            report = run_loop(self.cfg(rounds=3), b, d.tel, engineer=flaky, spawn_daemon=False)
+            self.assertEqual(report["stopped"], "done")
+            self.assertEqual(report["rounds"][0]["error"], "RuntimeError")
+            self.assertIn("failed with RuntimeError", b.seen[-2][1]["content"])  # round 2 PE call
+
+            def broken(*a, **kw):
+                raise RuntimeError("always")
+            report = run_loop(self.cfg(rounds=5, halt_after=2, carry_constraints=False), brain(), d.tel,
+                              engineer=broken, spawn_daemon=False)
+            self.assertEqual((report["stopped"], len(report["rounds"])), ("halted", 2))
+        finally:
+            d.close()
+
+    def test_rag_context_reaches_prompt_engineer_within_budget(self):
+        d = Daemon()
+        try:
+            b = brain()
+            cfg = LoopConfig(objective="access key bearer gate", domain="B",
+                             workspace=ROOT / "lca_core", rag_budget=300)
+            run_loop(cfg, b, d.tel, engineer=engineer(True), spawn_daemon=False)
+            user = b.seen[0][1]["content"]
+            self.assertIn("### access_gate.py", user)
+            block = user.split("Relevant code", 1)[1]
+            self.assertLessEqual(len(block), 300 * 4 + 80)
+            off = brain()
+            run_loop(LoopConfig(objective="access key", domain="B", workspace=ROOT / "lca_core",
+                                rag_budget=0), off, d.tel, engineer=engineer(True), spawn_daemon=False)
+            self.assertNotIn("Relevant code", off.seen[0][1]["content"])
+            with self.assertRaises(LoopError):
+                run_loop(LoopConfig(objective="x", domain="B", workspace=ROOT / "lca_core", rag_budget=10**6),
+                         brain(), d.tel, engineer=engineer(True), spawn_daemon=False)
+        finally:
+            d.close()
+
     def test_daemon_down_stops_before_any_model_call(self):
         b = brain()
         tel = Telemetry("http://127.0.0.1:9")  # nothing listens on the discard port

@@ -36,18 +36,22 @@ Each event also stores a CPU and RAM reading. That reading is taken without bloc
 |---|---|
 | `GET /api/logs?limit=N` | the newest events first |
 | `GET /api/summary?since=<unix>&cycle=<id>` | totals per agent and overall |
-| `GET /api/governance?cycle=<id>` | the summary, the budget, and `findings` |
+| `GET /api/governance?cycle=<id>` | the summary, the budget, and `findings`. Add `&record=1` to keep the verdict for the next run |
+| `GET /api/constraints?max_age=<seconds>` | the directives from the latest kept verdict (default 24 h). Empty once a cycle comes back clean |
 | `GET /api/hw` | a live hardware snapshot from `app/hw_meter.py` |
 
-Each finding has a `directive`, which the orchestrator passes to the Prompt Engineer before the next cycle. The defaults are in `swarm_telemetry/governance.py` (`Budget`):
+Each finding has a `directive`, which the orchestrator passes to the Prompt Engineer before the next cycle, and a `severity`. The defaults are in `swarm_telemetry/governance.py` (`Budget`):
 
-| Check | Default |
-|---|---|
-| Tokens in one cycle | 200,000 |
-| USD in the window | 5.00 |
-| Input-to-output token ratio per agent (prompt bloat) | 20 |
-| Failure rate per agent | 20% |
-| Peak RAM | 90% |
+| Check | Default | Severity |
+|---|---|---|
+| Tokens in one cycle | 200,000 | hard |
+| USD in the window | 5.00 | hard |
+| Failure rate per agent | 20% | hard |
+| Peak RAM | 90% | hard |
+| Input-to-output token ratio per agent (prompt bloat) | 20 | soft |
+| Average latency per agent | 120 s | soft |
+
+A **hard** finding stops the loop at once. A **soft** one becomes a constraint, and only stops the loop if findings keep coming for `--halt-after` rounds.
 
 ## Limits
 
@@ -65,11 +69,15 @@ python -m swarm_telemetry.loop --domain B --workspace lca_core \
 
 Each round:
 
-1. **Prompt Engineer** compresses the objective, plus the last round's governance directives, into one task spec of at most 150 words.
+1. **Prompt Engineer** compresses the objective, plus the last round's governance directives, into one task spec of at most 150 words. With `--rag-budget N` (default 400, 0 turns it off), it also gets the best-matching code excerpts from the workspace (`lca_core/rag.py`, one excerpt per file, at most N tokens), so the spec names exact files and the Engineer spends fewer steps looking.
 2. **Engineer** runs `app/agent/core.run` in a sandbox confined to `--workspace`.
    - It can read files and list folders directly.
    - File writes and commands are only *proposed*. They wait at `/dev` until a person approves them, as the rest of LCA already does.
-3. **Governance** reads `/api/governance` for the round. Each finding's directive becomes a constraint for the next Prompt Engineer call.
+3. **Governance** reads `/api/governance` for the round, and the daemon keeps the verdict. Each finding's directive becomes a constraint for the next Prompt Engineer call.
+
+Before round 1, the loop loads the directives of the last kept verdict from `/api/constraints`. So a run that halted on a budget breach starts the next run with its corrections. `--fresh` skips this. The report lists them under `carried_constraints`.
+
+If a round raises (a model error, a bad tool result), the loop records the error type, adds a "check state, take a smaller step" constraint, and tries the next round. Errors count toward `--halt-after` like findings do.
 
 The loop stops on the first of these:
 
@@ -77,8 +85,8 @@ The loop stops on the first of these:
 |---|---|---|
 | `done` | the Engineer finished and Governance found nothing | 0 |
 | `max_rounds` | `--rounds` used up (20 at most) | 0 |
-| `halted` | Governance flagged `--halt-after` rounds in a row (default 2) | 1 |
-| `telemetry_down` | the daemon could not be reached; no model was called | 1 |
+| `halted` | a hard finding, or soft findings or errors `--halt-after` rounds in a row (default 2) | 1 |
+| `telemetry_down` | the daemon could not be reached (before round 1: no model was called) | 1 |
 
 Notes:
 

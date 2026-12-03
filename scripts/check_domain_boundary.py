@@ -8,6 +8,9 @@ Rules:
   A2  Domain A never names a core host, port or module (no localhost gateway, no Ollama,
       no lca_core, no relative /api/ calls, no nginx proxy_pass). Its only backend is the external
       subscription service.
+  A3  Domain A holds no secret material or private address: no private keys, no
+      database DSNs, no RFC 1918 IPs, no literal Access Keys, and no VITE_* variable named
+      like a secret (VITE_* values are baked into the public bundle).
   B1  No Domain B Python file references Domain A.
   C1  The tier numbers Domain A shows match what the core enforces
       (org_store.TIER_DAILY_LIMIT, app/usage_store.TIER_UNIT_PRICE).
@@ -26,6 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DOMAIN_A = ROOT / "apps" / "public-hub"
 A_SOURCES = ("src", "index.html", "vite.config.ts", "nginx.conf", "Dockerfile")
 A_EXTS = {".ts", ".tsx", ".js", ".jsx", ".css", ".html"}
+A_ENV_GLOB = ".env*"  # .env, .env.example, .env.production ... all end up in the build
 
 IMPORT_RE = re.compile(r"""(?:import|export)\s[^'"]*?from\s*['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)|@import\s+['"]([^'"]+)['"]""")
 FORBIDDEN_A = [
@@ -35,6 +39,16 @@ FORBIDDEN_A = [
     (re.compile(r"""fetch\(\s*['"`]/api/"""), "same-origin /api call"),
     (re.compile(r"""['"`]/api/"""), "core /api path"),
     (re.compile(r"^\s*proxy_pass\b"), "reverse proxy (Domain A serves static files only)"),
+]
+SECRETS_A = [
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), "private key"),
+    (re.compile(r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver)://", re.I),
+     "database/queue DSN"),
+    (re.compile(r"(?<![\d.])(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}(?![\d.])"),
+     "private IP address"),
+    (re.compile(r"\blca_[fp]_[A-Za-z0-9_-]{32,}"), "literal Access Key"),
+    (re.compile(r"\bVITE_\w*(?:SECRET|PRIVATE|PASSWORD|PASSWD|TOKEN|DSN|API_KEY)\w*", re.I),
+     "secret-named VITE_ variable (VITE_ values are public)"),
 ]
 SKIP_DIRS = {".git", ".claude", "node_modules", "dist", ".venv", "__pycache__", "public-hub"}
 # Files that name Domain A only to keep agents out of it. Keep this list short.
@@ -53,6 +67,7 @@ def _a_files():
             yield p
         elif p.is_dir():
             yield from (f for f in p.rglob("*") if f.is_file() and f.suffix in A_EXTS)
+    yield from sorted(f for f in DOMAIN_A.glob(A_ENV_GLOB) if f.is_file())
 
 
 def check_domain_a() -> list[str]:
@@ -73,6 +88,10 @@ def check_domain_a() -> list[str]:
             for pattern, label in FORBIDDEN_A:
                 if pattern.search(line):
                     errors.append(f"A2 {rel}:{lineno}: {label}: {line.strip()[:100]}")
+            for pattern, label in SECRETS_A:
+                if pattern.search(line):
+                    # never echo the matched line: it may be the secret itself
+                    errors.append(f"A3 {rel}:{lineno}: {label}")
     return errors
 
 

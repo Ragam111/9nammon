@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lca_core.rag import RagIndex, index_directory, tokenize  # noqa: E402
+from lca_core.rag import RagIndex, estimate_tokens, index_directory, tokenize  # noqa: E402
 from lca_core.stubs import RagIndex as StubName  # noqa: E402
 
 
@@ -60,6 +60,27 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(self.idx.query("ollama"), [])
         self.assertEqual(len(self.idx), 2)
 
+    def test_cache_hits_and_invalidation(self):
+        first = self.idx.query("verify api key")
+        first[0]["doc_id"] = "mutated"  # callers get copies
+        self.assertEqual(self.idx.query("verify api key")[0]["doc_id"], "auth.py")
+        self.assertEqual(self.idx.cache_hits, 1)
+        self.idx.add("auth2.py", "verify api key verify api key verify api key")
+        self.assertEqual(self.idx.query("verify api key")[0]["doc_id"], "auth2.py")
+        self.assertEqual(self.idx.cache_hits, 1)
+
+    def test_context_fits_budget_one_excerpt_per_file(self):
+        idx = RagIndex()
+        idx.add("big.py#L1-60", "access key " * 50)
+        idx.add("big.py#L61-120", "access key " * 40)
+        idx.add("small.py", "def access_key(): pass")
+        ctx = idx.context("access key", budget_tokens=200)
+        self.assertEqual(ctx.count("### big.py"), 1)
+        self.assertIn("### small.py", ctx)
+        self.assertLessEqual(estimate_tokens(ctx), 200)
+        self.assertEqual(idx.context("access key", budget_tokens=3), "")
+        self.assertEqual(idx.context("kubernetes"), "")
+
     def test_rejects_bad_doc_id(self):
         with self.assertRaises(ValueError):
             self.idx.add("", "x")
@@ -94,6 +115,34 @@ class DirectoryTests(unittest.TestCase):
             self.assertEqual(len(idx), 1)
             if not linked:
                 self.skipTest("symlinks not permitted on this host; other checks ran")
+
+    def test_incremental_reindex_and_chunks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            long = root / "long.py"
+            long.write_text("".join(f"x{i} = {i}\n" for i in range(130)) + "def deep_needle(): pass\n",
+                            encoding="utf-8")
+            (root / "gone.py").write_text("def vanish(): pass", encoding="utf-8")
+            idx = index_directory(root, chunk_lines=60)
+            self.assertEqual(idx.query("deep needle", k=1)[0]["doc_id"], "long.py#L121-131")
+            self.assertEqual(len(idx), 4)
+
+            (root / "gone.py").unlink()
+            calls = []
+            orig = idx.add
+            idx.add = lambda d, t: (calls.append(d), orig(d, t))
+            index_directory(root, index=idx, chunk_lines=60)
+            self.assertEqual(calls, [])  # long.py unchanged: not re-read
+            self.assertEqual(idx.query("vanish"), [])
+
+            long.write_text("def fresh_needle(): pass\n", encoding="utf-8")
+            os.utime(long, ns=(1, 1))
+            index_directory(root, index=idx, chunk_lines=60)
+            self.assertEqual(calls, ["long.py"])
+            self.assertEqual(idx.query("deep"), [])
+            self.assertEqual(len(idx), 1)
+            with self.assertRaises(ValueError):
+                index_directory(root, chunk_lines=0)
 
     def test_not_a_directory(self):
         with self.assertRaises(NotADirectoryError):

@@ -27,6 +27,7 @@ suite (`tests/test_domain_boundary.py`):
 | A1 | A Domain A import resolves outside `apps/public-hub/` |
 | A2 | Domain A names a core host:port (`:8420`, `:8421`, `:11434`, `:8000`...), `lca_core`, a core `.py` file, or a relative `/api/` path |
 | B1 | Any Domain B Python file mentions `public-hub` / `public_hub` |
+| A3 | Domain A (source, `nginx.conf`, `Dockerfile`, any `.env*`) contains a private key, a database or queue DSN, an RFC 1918 IP, a literal Access Key, or a `VITE_*` variable named like a secret. The report names the line, never its content |
 | C1 | The tier limits or unit prices on the pricing page drift from `org_store.TIER_DAILY_LIMIT` / `app/usage_store.TIER_UNIT_PRICE` |
 
 Run it locally:
@@ -47,10 +48,10 @@ Status: **exists** = in the repo and tested; **added** = this change; **open** =
 | 4 | Model selection + parameters | `app/providers/registry.py`, `app/model_backend.py`, `app/connections.py`, `app/tier_params.py` | exists. Tier check **added** (`validate_params`: free caps max_tokens 2048 / num_ctx 8192, paid 8192 / 32768, unknown params rejected); not yet called from `server.py` chat handlers |
 | 5 | Isolated workspace | `app/agent/tools.py` (`Sandbox`, path-confined), `app/folder_trust.py` | Directory isolation exists. Per-session containers are **open** |
 | 6 | Automated pipeline | `autopilot_loop.py`, `app/job_queue.py`, `app/agent/worker.py`, `app/agent/approvals.py` | exists. Approvals stay on purpose: risky tool calls still wait for a person |
-| 7 | RAG + context | `lca_core/rag.py` (`RagIndex`, `index_directory`), `app/context_manager.py`, `app/chat_search.py` | Lexical BM25 retrieval **added** (stdlib, code-aware tokenizer, no vector DB). Context budgeting exists. Wiring retrieval into chat/agent prompts and embedding-based retrieval are **open** |
+| 7 | RAG + context | `lca_core/rag.py` (`RagIndex`, `index_directory`), `app/context_manager.py`, `app/chat_search.py` | Lexical BM25 retrieval **added** (stdlib, code-aware tokenizer, no vector DB), with a query cache, token-budgeted `context()`, incremental re-indexing and line chunks. Used by the swarm loop's Prompt Engineer. Wiring it into chat and embedding-based retrieval are **open** |
 | 8 | Security, logging, RBAC | `org_store.py` (roles USER/ADMIN/CEO), `app/secret_store.py`, `lca_core/security.py`, `lca_core/logs.py` | exists |
 | 9 | CI/CD | `.github/workflows/ci.yml`, `build-exe.yml` | exists; this change adds the boundary check and the `public-hub` job |
-| 10 | Telemetry + feedback | `swarm_telemetry/` (agent token ledger, governance findings, `docs/SWARM_TELEMETRY.md`), `app/usage_store.py`, `app/stats_store.py`, `app/agent_eval.py` | Ledger and budget checks **added**. Applying the directives automatically is **open** |
+| 10 | Telemetry + feedback | `swarm_telemetry/` (agent token ledger, governance findings, `docs/SWARM_TELEMETRY.md`), `app/usage_store.py`, `app/stats_store.py`, `app/agent_eval.py` | Ledger, budget checks, hard/soft halting and constraints carried between runs **added**. Writes and commands still wait for a person at `/dev` |
 
 ## Wiring the gate into the gateway (Layer 2)
 
@@ -81,10 +82,10 @@ are refused before the key store is touched. A broken key store returns 503 (fai
 - Thai copy: the core UI is Thai-first; the hub is English-only today.
 
 **Backend (Domain B)**
-- Call `AccessGate.check` from `app_server.py` / `lca_gateway.py` on the PC.
+- Copy `deploy/gateway/app_server.example.py` to `app_server.py` on the PC (it already calls the gate).
 - The subscription service needs a way to mint keys; today only an ADMIN can call `org_store.create_api_key`. Decide whether it calls an admin endpoint on the core or the core pulls approved requests.
 - Check model parameters against the key's tier (Layer 4).
-- Replace the `RagIndex` stub (Layer 7).
+- Feed `RagIndex.context` into chat prompts (Layer 7).
 
 **DevOps / SecOps**
 - Templates are in `deploy/` (see `deploy/README.md`): `apps/public-hub/Dockerfile` + `nginx.conf` (static, unprivileged nginx, CSP) and `deploy/cloudflared/config.example.yml`.

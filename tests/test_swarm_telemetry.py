@@ -86,6 +86,15 @@ class GovernanceTests(unittest.TestCase):
         for f in evaluate(self._summary(failures=5)):
             self.assertTrue(f["directive"])
 
+    def test_severity_and_latency(self):
+        sev = {f["code"]: f["severity"] for f in evaluate(self._summary(
+            tokens_in=300_000, tokens_out=100, failures=5, usd="9.50", ram_pct_max=97.0))}
+        self.assertEqual(sev, {"cycle_tokens": "hard", "spend": "hard", "failures": "hard",
+                               "ram": "hard", "prompt_bloat": "soft"})
+        slow = self._summary(avg_latency_ms=200_000)
+        self.assertEqual([(f["code"], f["severity"]) for f in evaluate(slow)], [("latency", "soft")])
+        self.assertEqual(evaluate(self._summary(avg_latency_ms=1_000)), [])
+
 
 class ServerTests(unittest.TestCase):
     def setUp(self):
@@ -123,6 +132,23 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(gov["summary"]["total"]["calls"], 1)
         self.assertIsInstance(gov["findings"], list)
         self.assertEqual(self._call("/nope")[0], 404)
+
+    def test_kept_verdict_is_carried_until_a_clean_cycle(self):
+        self.assertEqual(self._call("/api/constraints")[1]["constraints"], [])
+        bad = {**EV, "cycle": "r1", "ok": False}
+        for _ in range(5):
+            self._call("/api/logs", bad)
+        self._call("/api/governance?cycle=r1")  # not recorded
+        self.assertEqual(self._call("/api/constraints")[1]["constraints"], [])
+        status, gov = self._call("/api/governance?cycle=r1&record=1")
+        self.assertIn("failures", {f["code"] for f in gov["findings"]})
+        carried = self._call("/api/constraints")[1]
+        self.assertEqual(carried["cycle"], "r1")
+        self.assertEqual({c["code"] for c in carried["constraints"]}, {"failures"})
+        self.assertEqual(self._call("/api/constraints?max_age=0")[1]["constraints"], [])
+        self._call("/api/logs", {**EV, "cycle": "r2"})
+        self._call("/api/governance?cycle=r2&record=1")  # clean
+        self.assertEqual(self._call("/api/constraints")[1]["constraints"], [])
 
     def test_refuses_non_loopback(self):
         self.assertTrue(is_loopback("127.0.0.1") and is_loopback("::1") and is_loopback("localhost"))
