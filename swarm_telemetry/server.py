@@ -3,7 +3,9 @@
 POST /api/logs            record one agent event (JSON)
 GET  /api/logs?limit=N    newest events first
 GET  /api/summary?since=&cycle=
-GET  /api/governance?since=&cycle=   summary + budget findings with directives
+GET  /api/governance?since=&cycle=[&record=1]   summary + budget findings with directives;
+                          record=1 (needs cycle) keeps the verdict for the next run
+GET  /api/constraints?max_age=SECONDS   directives from the latest kept verdict
 GET  /api/hw              live CPU/RAM snapshot (app.hw_meter when available)
 GET  /healthz
 
@@ -93,9 +95,22 @@ def make_handler(store: TelemetryStore, budget: Budget, token: str | None):
             if path == "/api/summary":
                 return self._send(200, store.summary(*self._window(q)))
             if path == "/api/governance":
-                summary = store.summary(*self._window(q))
+                since, cycle = self._window(q)
+                summary = store.summary(since, cycle)
+                findings = evaluate(summary, budget)
+                if q.get("record") == "1" and cycle:
+                    try:
+                        store.save_report(cycle, findings)
+                    except EventError as exc:
+                        return self._send(400, {"error": str(exc)})
                 return self._send(200, {"budget": budget.as_dict(), "summary": summary,
-                                        "findings": evaluate(summary, budget)})
+                                        "findings": findings})
+            if path == "/api/constraints":
+                try:
+                    max_age = min(max(float(q.get("max_age", 86_400)), 0.0), 30 * 86_400)
+                except ValueError:
+                    max_age = 86_400.0
+                return self._send(200, store.carried_constraints(max_age))
             if path == "/api/hw":
                 return self._send(200, _hw())
             return self._send(404, {"error": "not_found"})

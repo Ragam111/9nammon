@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
+from contextlib import contextmanager
 import threading
 import time
 from decimal import Decimal
@@ -32,7 +34,14 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
 CREATE INDEX IF NOT EXISTS events_cycle ON events(cycle);
+CREATE TABLE IF NOT EXISTS reports (
+    cycle     TEXT PRIMARY KEY,
+    ts        REAL NOT NULL,
+    findings  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reports_ts ON reports(ts);
 """
+MAX_CARRIED = 8  # constraints carried into a new run; more would be prompt bloat itself
 
 DOMAINS = ("A", "B", "-")
 
@@ -93,12 +102,18 @@ class TelemetryStore:
         with self._connect() as db:
             db.executescript(_SCHEMA)
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self):
+        """One connection per call: commit on success, roll back on error, always close."""
         db = sqlite3.connect(self.path, timeout=5)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA journal_mode=WAL")
-        db.execute(f"PRAGMA synchronous={self._sync}")
-        return db
+        try:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute(f"PRAGMA synchronous={self._sync}")
+            with db:
+                yield db
+        finally:
+            db.close()
 
     def record(self, event: dict, now: float | None = None) -> dict:
         if not isinstance(event, dict):
@@ -167,3 +182,32 @@ class TelemetryStore:
         total["usd"] = str(total["usd"])
         total["usd_complete"] = priced_all
         return {"since": since, "cycle": cycle, "total": total, "agents": agents}
+
+    # --- governance reports: what the next run starts from ---------------------------------
+
+    def save_report(self, cycle: str, findings: list[dict], now: float | None = None) -> None:
+        """Keep the governance verdict for ``cycle``; re-evaluating a cycle replaces it."""
+        cycle = _text(cycle, "cycle", MAX_TEXT)
+        keep = [{k: f.get(k) for k in ("code", "scope", "severity", "directive")} for f in findings]
+        with self._lock, self._connect() as db:
+            db.execute("INSERT OR REPLACE INTO reports (cycle, ts, findings) VALUES (?, ?, ?)",
+                       (cycle, time.time() if now is None else now, json.dumps(keep)))
+
+    def carried_constraints(self, max_age_s: float = 86_400, now: float | None = None) -> dict:
+        """Directives from the most recent report, if it is recent.
+
+        Only the latest report counts: once a cycle comes back clean, nothing carries.
+        """
+        now = time.time() if now is None else now
+        with self._connect() as db:
+            row = db.execute("SELECT cycle, ts, findings FROM reports ORDER BY ts DESC, rowid DESC LIMIT 1"
+                             ).fetchone()
+        if row is None or now - row["ts"] > max_age_s:
+            return {"cycle": None, "constraints": []}
+        seen, out = set(), []
+        for f in json.loads(row["findings"]):
+            d = f.get("directive")
+            if d and d not in seen:
+                seen.add(d)
+                out.append(f)
+        return {"cycle": row["cycle"], "ts": row["ts"], "constraints": out[:MAX_CARRIED]}

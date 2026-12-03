@@ -39,6 +39,41 @@ class BoundaryTests(unittest.TestCase):
                 errs = cdb.check_domain_a()
         self.assertTrue(any("reverse proxy" in e for e in errs), errs)
 
+    def test_detects_secrets_without_echoing_them(self):
+        key = "lca_p_" + "A" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            a = Path(tmp)
+            (a / "src").mkdir()
+            (a / "src" / "leak.ts").write_text(
+                f'const k = "{key}";\n'
+                'const db = "postgres://u:p@db/x";\n'
+                'const node = "http://192.168.1.10/";\n'
+                'const pem = "-----BEGIN OPENSSH PRIVATE KEY-----";\n',
+                encoding="utf-8",
+            )
+            (a / ".env.production").write_text("VITE_STRIPE_SECRET=sk\n", encoding="utf-8")
+            with mock.patch.object(cdb, "DOMAIN_A", a):
+                errs = cdb.check_domain_a()
+        labels = " ".join(errs)
+        for label in ("literal Access Key", "DSN", "private IP", "private key", "secret-named VITE_"):
+            self.assertIn(label, labels)
+        self.assertTrue(all(e.startswith("A3") for e in errs), errs)
+        self.assertNotIn(key, labels)
+        self.assertNotIn("u:p@", labels)
+
+    def test_public_values_are_not_secrets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = Path(tmp)
+            (a / "src").mkdir()
+            (a / "src" / "ok.ts").write_text(
+                'const v = "1.10.0.1-beta"; const u = import.meta.env.VITE_CORE_APP_URL;\n'
+                'const h = "https://core.lcacode.com"; const n = "10.5";\n',
+                encoding="utf-8",
+            )
+            (a / ".env.example").write_text("VITE_SUBSCRIPTION_API_URL=\n", encoding="utf-8")
+            with mock.patch.object(cdb, "DOMAIN_A", a):
+                self.assertEqual(cdb.check_domain_a(), [])
+
     def test_detects_catalog_drift(self):
         src = cdb.DOMAIN_A / "src" / "lib" / "catalog.ts"
         with tempfile.TemporaryDirectory() as tmp:

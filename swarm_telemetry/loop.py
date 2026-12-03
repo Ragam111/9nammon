@@ -9,15 +9,24 @@ Each round:
   2. Engineer runs ``app.agent.core.run`` inside a sandbox confined to the
      workspace. Reads and listing are direct; file writes and commands are
      *proposals* queued for a person at /dev (``app.agent.approvals``).
-  3. Governance reads ``/api/governance`` for this round. Each finding's
-     directive becomes a constraint for the Prompt Engineer next round.
+  3. Governance reads ``/api/governance`` for this round and the daemon keeps the
+     verdict. Each finding's directive becomes a constraint for the Prompt Engineer.
+
+Before round 1 the loop asks ``/api/constraints`` for the directives of the last
+kept verdict (24 h max), so a run that was halted re-starts with its corrections
+(``--fresh`` skips that). With ``--rag-budget N`` (default 400) the Prompt Engineer
+also gets the best-matching code excerpts from the workspace, capped at N tokens,
+so the spec can name exact files without the Engineer exploring for them.
 
 Every model call is posted to the telemetry daemon. The daemon is started on
 127.0.0.1 if it is not already running.
 
 Stops when: the Engineer finishes and Governance has no findings ("done"),
-Governance flags ``halt_after`` rounds in a row ("halted"), ``--rounds`` is
-used up ("max_rounds"), or the daemon cannot be reached ("telemetry_down").
+Governance reports a hard breach (budget, failure rate, RAM: "halted" at once),
+soft findings or round errors repeat ``halt_after`` rounds in a row ("halted"),
+``--rounds`` is used up ("max_rounds"), or the daemon cannot be reached
+("telemetry_down"). A round that raises is recorded with its error type and
+retried next round with a corrective constraint; it never kills the run.
 """
 
 from __future__ import annotations
@@ -33,14 +42,17 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
+from swarm_telemetry.governance import has_hard
 from swarm_telemetry.server import is_loopback
 
 ROOT = Path(__file__).resolve().parent.parent
 DOMAIN_A_DIR = ROOT / "apps" / "public-hub"
 MAX_ROUNDS_CAP = 20
 SPEC_MAX_CHARS = 1200
+RAG_CHUNK_LINES = 60
+MAX_RAG_BUDGET = 4000
 
 # A Brain takes chat messages and returns (text, tokens_in, tokens_out).
 Brain = Callable[[list], "tuple[str, int, int]"]
@@ -106,8 +118,15 @@ class Telemetry:
     def log(self, **event) -> None:
         self._req("/api/logs", event)
 
-    def governance(self, cycle: str) -> list[dict]:
-        return self._req(f"/api/governance?cycle={cycle}")["findings"]
+    def governance(self, cycle: str, record: bool = True) -> list[dict]:
+        q = urlencode({"cycle": cycle, **({"record": "1"} if record else {})})
+        return self._req(f"/api/governance?{q}")["findings"]
+
+    def constraints(self, max_age_s: float = 86_400) -> list[dict]:
+        try:
+            return self._req(f"/api/constraints?max_age={max_age_s:g}").get("constraints", [])
+        except (OSError, ValueError, KeyError):
+            return []  # an older daemon without the route: start fresh
 
 
 # --- brains ----------------------------------------------------------------------------------
@@ -139,6 +158,8 @@ class LoopConfig:
     halt_after: int = 2
     max_steps: int = 8
     approvals_root: Path | None = None
+    rag_budget: int = 400          # tokens of retrieved code for the Prompt Engineer; 0 = off
+    carry_constraints: bool = True
     run_id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
 
 
@@ -176,48 +197,91 @@ def _logged(brain: Brain, tel: Telemetry, agent: str, cfg: LoopConfig, cycle: st
     return call
 
 
+def _retriever(cfg: LoopConfig, ws: Path) -> Callable[[str], str]:
+    if cfg.rag_budget <= 0:
+        return lambda _q: ""
+    from lca_core.rag import index_directory
+
+    idx = index_directory(ws, chunk_lines=RAG_CHUNK_LINES)
+
+    def retrieve(query: str) -> str:
+        index_directory(ws, index=idx, chunk_lines=RAG_CHUNK_LINES)  # picks up files changed last round
+        return idx.context(query, budget_tokens=cfg.rag_budget)
+    return retrieve
+
+
 def run_loop(cfg: LoopConfig, brain: Brain, tel: Telemetry, engineer=None, spawn_daemon: bool = True) -> dict:
     """Run up to cfg.rounds rounds. ``engineer`` defaults to app.agent.core.run."""
     if not 1 <= cfg.rounds <= MAX_ROUNDS_CAP:
         raise LoopError(f"rounds must be 1..{MAX_ROUNDS_CAP}")
+    if not 0 <= cfg.rag_budget <= MAX_RAG_BUDGET:
+        raise LoopError(f"rag_budget must be 0..{MAX_RAG_BUDGET}")
     ws = check_boundary(cfg.domain, cfg.workspace)
     if not tel.ensure(spawn=spawn_daemon):
         return {"run_id": cfg.run_id, "stopped": "telemetry_down", "rounds": []}
     if engineer is None:
         from app.agent.core import run as engineer
+    retrieve = _retriever(cfg, ws)
 
-    constraints: list[str] = []
+    carried = [c["directive"] for c in tel.constraints()] if cfg.carry_constraints else []
+    constraints: list[str] = list(carried)
     rounds: list[dict] = []
-    breach_streak = 0
+    streak = 0
     stopped = "max_rounds"
     for n in range(1, cfg.rounds + 1):
         cycle = f"{cfg.run_id}-r{n}"
-        pe = _logged(brain, tel, "prompt_engineer", cfg, cycle)
-        user = f"Objective:\n{cfg.objective}\n\nDomain: {cfg.domain} (workspace: {ws.name})"
-        if constraints:
-            user += "\n\nConstraints from governance:\n" + "\n".join(f"- {c}" for c in constraints)
-        spec = pe([{"role": "system", "content": PE_SYSTEM}, {"role": "user", "content": user}]).strip()
-        spec = spec[:SPEC_MAX_CHARS] or cfg.objective[:SPEC_MAX_CHARS]
+        entry: dict = {"cycle": cycle}
+        result: dict = {}
+        try:
+            pe = _logged(brain, tel, "prompt_engineer", cfg, cycle)
+            user = f"Objective:\n{cfg.objective}\n\nDomain: {cfg.domain} (workspace: {ws.name})"
+            if constraints:
+                user += "\n\nConstraints from governance:\n" + "\n".join(f"- {c}" for c in constraints)
+            context = retrieve(cfg.objective + "\n" + "\n".join(constraints))
+            if context:
+                user += "\n\nRelevant code (paths are relative to the workspace):\n" + context
+            spec = pe([{"role": "system", "content": PE_SYSTEM}, {"role": "user", "content": user}]).strip()
+            spec = spec[:SPEC_MAX_CHARS] or cfg.objective[:SPEC_MAX_CHARS]
+            entry["spec"] = spec
+            result = engineer(ROOT, spec, ws, model=cfg.model, max_steps=cfg.max_steps,
+                              approvals_root=cfg.approvals_root,
+                              generate_fn=_logged(brain, tel, "engineer", cfg, cycle))
+        except (OSError, urllib.error.URLError) as exc:
+            if not tel.alive():
+                rounds.append({**entry, "error": type(exc).__name__})
+                stopped = "telemetry_down"
+                break
+            entry["error"] = type(exc).__name__
+        except Exception as exc:  # noqa: BLE001 — one bad round must not kill the run
+            entry["error"] = type(exc).__name__
 
-        result = engineer(ROOT, spec, ws, model=cfg.model, max_steps=cfg.max_steps,
-                          approvals_root=cfg.approvals_root,
-                          generate_fn=_logged(brain, tel, "engineer", cfg, cycle))
-        findings = tel.governance(cycle)
-        tel.log(agent="governance", domain=cfg.domain, provider="local", model="rules",
-                tokens_in=0, tokens_out=0, cycle=cycle, ok=not findings)
+        try:
+            findings = tel.governance(cycle)
+            tel.log(agent="governance", domain=cfg.domain, provider="local", model="rules",
+                    tokens_in=0, tokens_out=0, cycle=cycle, ok=not findings)
+        except (OSError, ValueError, KeyError):
+            rounds.append({**entry, "error": entry.get("error", "telemetry_lost")})
+            stopped = "telemetry_down"  # no governance, no next round
+            break
+        entry.update({"engineer_stopped": result.get("stopped_reason"), "final": result.get("final"),
+                      "steps": len(result.get("steps", [])), "findings": findings})
+        rounds.append(entry)
 
-        rounds.append({"cycle": cycle, "spec": spec, "engineer_stopped": result.get("stopped_reason"),
-                       "final": result.get("final"), "steps": len(result.get("steps", [])),
-                       "findings": findings})
         constraints = [f["directive"] for f in findings]
-        breach_streak = breach_streak + 1 if findings else 0
-        if breach_streak >= cfg.halt_after:
+        if "error" in entry:
+            constraints.append(f"The last round failed with {entry['error']}: check state before acting "
+                               "and take a smaller first step.")
+        if has_hard(findings):
+            stopped = "halted"
+            break
+        streak = streak + 1 if (findings or "error" in entry) else 0
+        if streak >= cfg.halt_after:
             stopped = "halted"
             break
         if result.get("stopped_reason") == "final" and not findings:
             stopped = "done"
             break
-    return {"run_id": cfg.run_id, "stopped": stopped, "rounds": rounds}
+    return {"run_id": cfg.run_id, "stopped": stopped, "carried_constraints": carried, "rounds": rounds}
 
 
 def main(argv=None) -> int:
@@ -231,13 +295,17 @@ def main(argv=None) -> int:
     p.add_argument("--rounds", type=int, default=3)
     p.add_argument("--halt-after", type=int, default=2)
     p.add_argument("--max-steps", type=int, default=8)
+    p.add_argument("--rag-budget", type=int, default=400,
+                   help="tokens of retrieved workspace code for the Prompt Engineer (0 = off)")
+    p.add_argument("--fresh", action="store_true", help="ignore constraints kept from the last run")
     p.add_argument("--telemetry", default="http://127.0.0.1:3000")
     p.add_argument("--approvals-root", type=Path, default=ROOT,
                    help="where write/command proposals are queued for /dev (default: repo root)")
     a = p.parse_args(argv)
     cfg = LoopConfig(objective=a.objective, domain=a.domain, workspace=a.workspace, provider=a.provider,
                      model=a.model, rounds=a.rounds, halt_after=a.halt_after, max_steps=a.max_steps,
-                     approvals_root=a.approvals_root)
+                     approvals_root=a.approvals_root, rag_budget=a.rag_budget,
+                     carry_constraints=not a.fresh)
     try:
         import os
         tel = Telemetry(a.telemetry, token=os.environ.get("SWARM_TELEMETRY_TOKEN") or None)

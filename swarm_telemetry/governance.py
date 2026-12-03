@@ -3,6 +3,13 @@
 ``evaluate(summary, budget)`` turns a ``TelemetryStore.summary`` into findings.
 Each finding carries a ``directive``: a short instruction the orchestrator hands
 to the Prompt Engineer before the next cycle. It never edits prompts itself.
+
+Each finding also has a ``severity``:
+
+* ``hard``: a budget or safety limit (spend, cycle tokens, failure rate, RAM). The
+  loop stops at once; the directive is kept and opens the next run.
+* ``soft``: an efficiency problem (prompt bloat, latency). The loop carries on with
+  the directive as a constraint, and stops only if it repeats ``halt_after`` rounds.
 """
 
 from __future__ import annotations
@@ -18,6 +25,7 @@ class Budget:
     max_input_output_ratio: float = 20.0   # input much larger than output = prompt bloat
     max_failure_rate: float = 0.2
     max_ram_pct: float = 90.0              # 8GB box: stop adding load near the ceiling
+    max_avg_latency_ms: int = 120_000      # per agent; a local 1.5B model answers far faster
     min_calls_for_rates: int = 5
 
     def as_dict(self) -> dict:
@@ -26,12 +34,20 @@ class Budget:
         return d
 
 
+HARD_CODES = frozenset({"cycle_tokens", "spend", "failures", "ram"})
+
+
+def has_hard(findings: list[dict]) -> bool:
+    return any(f.get("severity") == "hard" for f in findings)
+
+
 def evaluate(summary: dict, budget: Budget = Budget()) -> list[dict]:
     findings: list[dict] = []
     total = summary["total"]
 
     def add(code: str, scope: str, value, limit, directive: str):
-        findings.append({"code": code, "scope": scope, "value": value, "limit": limit, "directive": directive})
+        findings.append({"code": code, "scope": scope, "value": value, "limit": limit,
+                         "severity": "hard" if code in HARD_CODES else "soft", "directive": directive})
 
     tokens = total["tokens_in"] + total["tokens_out"]
     if summary.get("cycle") and tokens > budget.max_tokens_per_cycle:
@@ -54,6 +70,10 @@ def evaluate(summary: dict, budget: Budget = Budget()) -> list[dict]:
             if rate > budget.max_failure_rate:
                 add("failures", scope, round(rate, 2), budget.max_failure_rate,
                     f"Add a state check before {scope} acts, and stop retrying the same failing step.")
+            lat = a.get("avg_latency_ms")
+            if lat is not None and lat > budget.max_avg_latency_ms:
+                add("latency", scope, lat, budget.max_avg_latency_ms,
+                    f"Shorten {scope}'s requests (fewer files, smaller excerpts) or use a smaller model.")
         if a["ram_pct_max"] is not None and a["ram_pct_max"] > budget.max_ram_pct:
             add("ram", scope, a["ram_pct_max"], budget.max_ram_pct,
                 f"Run {scope}'s work one task at a time until RAM drops below {budget.max_ram_pct:g}%.")
