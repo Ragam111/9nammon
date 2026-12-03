@@ -1,0 +1,488 @@
+"""LCA dashboard gateway on 127.0.0.1:8421 with the Access Key barrier.
+
+Copy this file to the project root as ``app_server.py`` on the PC (do not commit
+that copy), then run:
+
+    python app_server.py --project-dir .
+
+What it does, per request:
+
+1. Refuses any peer that is not loopback. cloudflared connects from 127.0.0.1,
+   so tunnel traffic still gets in. Loopback is NOT a reason to skip the key.
+2. ``/access``: a small page where a person pastes their Access Key once. The key
+   is verified against ``org_store`` and kept in server memory. The browser only
+   gets a random ``lca_sid`` cookie (HttpOnly, SameSite=Lax, Secure behind HTTPS).
+3. Every other path needs a valid key, sent as ``Authorization: Bearer lca_...``
+   (scripts) or attached from the browser's ``lca_sid`` session (the dashboard).
+   API routes go through ``lca_gateway.handle``, which re-checks the key against
+   ``org_store`` on every call, so a revoked key stops working immediately.
+   Pages and static files without access redirect to ``/access``.
+4. ``POST /api/keys/issue`` is for the external subscription service only. It is
+   authenticated by an HMAC signature (``app/key_issuance.py``), not by an Access
+   Key, and answers 503 until ``LCA_ISSUANCE_SECRET`` (32+ chars) is set.
+5. ``/auth/google`` stays public (the contract's sign-in route). The callback
+   exchanges the code with Google using ``GOOGLE_CLIENT_SECRET`` from the
+   environment and stores the profile in that browser's session only.
+
+Sessions live in memory: restarting the gateway asks people for their key again.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import mimetypes
+import os
+import secrets
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+# Works both as <root>/app_server.py and as <root>/deploy/gateway/app_server.example.py
+REPO_ROOT = HERE if (HERE / "lca_gateway.py").exists() else HERE.parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+import org_store  # noqa: E402
+from app.key_issuance import issue_signed  # noqa: E402
+from lca_core.access_gate import looks_like_access_key  # noqa: E402
+from lca_core.constants import AUTH_REDIRECT_URIS, DASHBOARD_PORT, GOOGLE_CLIENT_ID  # noqa: E402
+from lca_core.executor import get_executor, shutdown_executor  # noqa: E402
+from lca_core.logs import AuditLog  # noqa: E402
+from lca_core.router import tcp_probe  # noqa: E402
+from lca_core.routes import GatewayContext  # noqa: E402
+from lca_core.security import is_loopback_ip  # noqa: E402
+from lca_gateway import gate_for  # noqa: E402
+from lca_gateway import handle as gated_handle  # noqa: E402
+
+API_ROUTES = ("/auth/google", "/api/cluster/status", "/api/logs/stream")
+ISSUE_PATH = "/api/keys/issue"
+SID_COOKIE = "lca_sid"
+SESSION_IDLE_S = 12 * 3600
+MAX_SESSIONS = 1000
+MAX_FORM = 4096
+ACCESS_ATTEMPTS = 10          # per client per window
+ACCESS_WINDOW_S = 300
+
+PAGE_CSP = ("default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+            "frame-ancestors 'none'; base-uri 'none'")
+
+
+# --- browser sessions ------------------------------------------------------------------------
+
+class Sessions:
+    """sid -> {"key", "profile", "expected_state", "seen"}. Memory only."""
+
+    def __init__(self, idle_s: float = SESSION_IDLE_S, cap: int = MAX_SESSIONS):
+        self._d: dict[str, dict] = {}
+        self._lock = threading.Lock()
+        self.idle_s = idle_s
+        self.cap = cap
+
+    def _prune(self, now: float) -> None:
+        for sid in [s for s, v in self._d.items() if now - v["seen"] > self.idle_s]:
+            del self._d[sid]
+        while len(self._d) >= self.cap:
+            oldest = min(self._d, key=lambda s: self._d[s]["seen"])
+            del self._d[oldest]
+
+    def get(self, sid: str | None) -> dict | None:
+        if not sid:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            rec = self._d.get(sid)
+            if rec is None or now - rec["seen"] > self.idle_s:
+                self._d.pop(sid, None)
+                return None
+            rec["seen"] = now
+            return rec
+
+    def create(self) -> tuple[str, dict]:
+        now = time.monotonic()
+        with self._lock:
+            self._prune(now)
+            sid = secrets.token_urlsafe(32)
+            rec = {"key": None, "profile": {}, "expected_state": None, "seen": now}
+            self._d[sid] = rec
+            return sid, rec
+
+    def drop(self, sid: str | None) -> None:
+        with self._lock:
+            self._d.pop(sid or "", None)
+
+
+class Attempts:
+    """Sliding-window limit on /access POSTs per client address."""
+
+    def __init__(self, limit: int = ACCESS_ATTEMPTS, window_s: float = ACCESS_WINDOW_S):
+        self.limit, self.window_s = limit, window_s
+        self._d: dict[str, list[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, who: str) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            hits = [t for t in self._d.get(who, []) if now - t < self.window_s]
+            if len(hits) >= self.limit:
+                self._d[who] = hits
+                return False
+            hits.append(now)
+            self._d[who] = hits
+            if len(self._d) > 10_000:
+                self._d.clear()
+            return True
+
+
+# --- Google sign-in --------------------------------------------------------------------------
+
+def exchange_google_code(code: str, redirect_uri: str, secret: str, timeout: float = 10.0) -> dict:
+    """Swap the authorization code for a profile. Returns {"name", "email"}."""
+    form = urllib.parse.urlencode({
+        "code": code, "client_id": GOOGLE_CLIENT_ID, "client_secret": secret,
+        "redirect_uri": redirect_uri, "grant_type": "authorization_code",
+    }).encode()
+    req = urllib.request.Request("https://oauth2.googleapis.com/token", data=form, method="POST",
+                                 headers={"Content-Type": "application/x-www-form-urlencoded"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        token = json.loads(r.read())["access_token"]
+    req = urllib.request.Request("https://openidconnect.googleapis.com/v1/userinfo",
+                                 headers={"Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        info = json.loads(r.read())
+    if not info.get("email_verified", False):
+        raise ValueError("email not verified")
+    return {"name": str(info.get("name") or ""), "email": str(info.get("email") or "")}
+
+
+# --- server ----------------------------------------------------------------------------------
+
+class Gateway:
+    def __init__(self, project_root: Path, web_root: Path, audit_path: Path,
+                 exchange=exchange_google_code, env=None):
+        self.project_root = Path(project_root).resolve()
+        self.web_root = Path(web_root).resolve()
+        self.audit_path = Path(audit_path)
+        self.audit_path.parent.mkdir(parents=True, exist_ok=True)
+        self.audit = AuditLog(self.audit_path)
+        self.gate = gate_for(self.project_root)
+        self.sessions = Sessions()
+        self.attempts = Attempts()
+        self.exchange = exchange
+        self.env = os.environ if env is None else env
+
+    def context(self, sess: dict | None) -> GatewayContext:
+        profile = (sess or {}).get("profile") or {}
+        session = {"authenticated": True, **profile} if profile else {}
+        return GatewayContext(audit_path=self.audit_path, probe=tcp_probe, executor=get_executor(),
+                              probe_timeout=0.4, session=session,
+                              expected_state=(sess or {}).get("expected_state"))
+
+    def close(self) -> None:
+        self.audit.close()
+        shutdown_executor(wait=True)
+
+
+def make_handler(gw: Gateway):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "lca-gateway"
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):  # route to the audit log, never log query strings
+            pass
+
+        # ---- helpers ----
+        def _headers(self) -> dict:
+            return {k: v for k, v in self.headers.items()}
+
+        def _secure(self) -> bool:
+            return (self.headers.get("X-Forwarded-Proto") or "").lower() == "https"
+
+        def _client(self) -> str:
+            return self.headers.get("Cf-Connecting-Ip") or self.client_address[0]
+
+        def _sid(self) -> str | None:
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                name, _, value = part.strip().partition("=")
+                if name == SID_COOKIE and value:
+                    return value
+            return None
+
+        def _cookie(self, sid: str, max_age: int | None = None) -> str:
+            c = f"{SID_COOKIE}={sid}; HttpOnly; SameSite=Lax; Path=/"
+            if max_age is not None:
+                c += f"; Max-Age={max_age}"
+            return c + ("; Secure" if self._secure() else "")
+
+        def _send(self, status: int, body: bytes = b"", ctype: str = "text/plain; charset=utf-8",
+                  extra: dict | None = None):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "same-origin")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def _redirect(self, location: str, extra: dict | None = None):
+            self._send(302, b"", extra={"Location": location, "Cache-Control": "no-store", **(extra or {})})
+
+        def _write_result(self, result: dict, extra: dict | None = None):
+            headers = {**(result.get("headers") or {}), **(extra or {})}
+            if result.get("chunks"):
+                self.send_response(result["status"])
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.send_header("Connection", "close")
+                self.end_headers()
+                for chunk in result["chunks"]:
+                    self.wfile.write(chunk if isinstance(chunk, bytes) else str(chunk).encode())
+                self.close_connection = True
+                return
+            body = result.get("body")
+            if body is None:
+                data = b""
+            elif isinstance(body, (bytes, bytearray)):
+                data = bytes(body)
+            else:
+                data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            ctype = headers.pop("Content-Type", "application/json; charset=utf-8")
+            self._send(result["status"], data, ctype, headers)
+
+        def _session(self) -> tuple[str | None, dict | None]:
+            sid = self._sid()
+            return sid, gw.sessions.get(sid)
+
+        def _has_access(self, sess: dict | None, path: str) -> bool:
+            """Same check as the API routes: a bearer header, or this browser's stored key."""
+            headers = self._headers()
+            if not any(k.lower() == "authorization" for k in headers):
+                key = (sess or {}).get("key")
+                if not key:
+                    return False
+                headers["Authorization"] = f"Bearer {key}"
+            return gw.gate.check(headers, path).allowed
+
+        # ---- /access ----
+        def _access_page(self, message: str = "", status: int = 200):
+            msg = f'<p class="err">{html.escape(message)}</p>' if message else ""
+            page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>LCA access</title>
+<style>body{{font:16px system-ui,sans-serif;max-width:26rem;margin:15vh auto;padding:0 16px;color:#18202b}}
+input{{width:100%;padding:.6rem;font:inherit;box-sizing:border-box;margin:.4rem 0 1rem}}
+button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;border-radius:6px}}
+.err{{color:#a8322b}}@media(prefers-color-scheme:dark){{body{{background:#0f1419;color:#e6ebf2}}}}</style>
+</head><body><h1>Local Code Assistant</h1><p>Paste your Access Key to open this node.</p>{msg}
+<form method="post" action="/access"><label for="k">Access Key</label>
+<input id="k" name="key" type="password" autocomplete="off" required pattern="lca_[fp]_.+">
+<button type="submit">Open</button></form></body></html>"""
+            self._send(status, page.encode(), "text/html; charset=utf-8",
+                       {"Content-Security-Policy": PAGE_CSP, "Cache-Control": "no-store",
+                        "X-Frame-Options": "DENY"})
+
+        def _same_origin(self) -> bool:
+            origin = self.headers.get("Origin")
+            if not origin:
+                return True
+            scheme = "https" if self._secure() else "http"
+            return origin == f"{scheme}://{self.headers.get('Host', '')}"
+
+        def _post_access(self):
+            if not self._same_origin():
+                return self._send(403, b"origin refused")
+            if not gw.attempts.allow(self._client()):
+                return self._access_page("Too many attempts. Wait a few minutes.", 429)
+            if not self._body:
+                return self._access_page("Paste your key and try again.", 400)
+            form = urllib.parse.parse_qs(self._body.decode("utf-8", "replace"))
+            key = (form.get("key") or [""])[0].strip()
+            if not looks_like_access_key(key) or org_store.verify_api_key(gw.project_root, key) is None:
+                gw.audit.write("warn", f"access refused from {self._client()}")
+                return self._access_page("That key wasn't accepted.", 403)
+            sid, sess = self._session()
+            if sess is None:
+                sid, sess = gw.sessions.create()
+            sess["key"] = key
+            gw.audit.write("info", f"access granted to key {key[:12]}…")
+            self._redirect("/", {"Set-Cookie": self._cookie(sid)})
+
+        # ---- Google callback ----
+        def _google_callback(self, query: dict, sid: str | None, sess: dict | None):
+            ctx = gw.context(sess)
+            checked = gated_handle("GET", "/auth/google", self._headers(), query, ctx, gw.project_root,
+                                   gate=gw.gate)
+            if checked["status"] != 200:
+                return self._write_result(checked)
+            secret = gw.env.get("GOOGLE_CLIENT_SECRET", "")
+            if not secret:
+                return self._write_result({"status": 503, "headers": {},
+                                           "body": {"error": "offline", "detail": "oauth secret missing"}})
+            scheme = "https" if self._secure() else "http"
+            redirect_uri = f"{scheme}://{self.headers.get('Host', '')}/auth/google"
+            if redirect_uri not in AUTH_REDIRECT_URIS:
+                return self._write_result({"status": 400, "headers": {},
+                                           "body": {"error": "redirect_uri not allow-listed"}})
+            try:
+                profile = gw.exchange(query["code"], redirect_uri, secret)
+            except (OSError, ValueError, KeyError, urllib.error.URLError):
+                return self._write_result({"status": 502, "headers": {}, "body": {"error": "sign-in failed"}})
+            if sess is None:
+                sid, sess = gw.sessions.create()
+            sess["profile"], sess["expected_state"] = profile, None
+            self._redirect("/#/account", {"Set-Cookie": self._cookie(sid)})
+
+        # ---- static files ----
+        def _static(self, path: str):
+            rel = urllib.parse.unquote(path).lstrip("/") or "index.html"
+            target = (gw.web_root / rel).resolve()
+            if gw.web_root not in target.parents and target != gw.web_root:
+                return self._send(404, b"not found")
+            if target.is_dir():
+                target = target / "index.html"
+            if not target.is_file():
+                return self._send(404, b"not found")
+            ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            if target.suffix in (".js", ".mjs"):
+                ctype = "text/javascript"
+            if ctype.startswith("text/") or ctype.endswith("javascript"):
+                ctype += "; charset=utf-8"
+            self._send(200, target.read_bytes(), ctype, {"Cache-Control": "no-cache"})
+
+        # ---- dispatch ----
+        def _read_body(self) -> bool:
+            """Read the whole request body first so an early answer never leaves bytes
+            on a keep-alive connection. False means the body was refused."""
+            self._body = b""
+            if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+                self.close_connection = True
+                return False
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = -1
+            if length < 0 or length > MAX_FORM:
+                self.close_connection = True
+                return False
+            self._body = self.rfile.read(length) if length else b""
+            return True
+
+        def _route(self):
+            if not self._read_body():
+                return self._send(413, b"request body too large", extra={"Connection": "close"})
+            if not is_loopback_ip(self.client_address[0]):
+                return self._send(403, b"loopback only")
+            parts = urllib.parse.urlsplit(self.path)
+            path = parts.path
+            query = {k: v[-1] for k, v in urllib.parse.parse_qs(parts.query).items()}
+            method = self.command
+            sid, sess = self._session()
+
+            if path == "/access":
+                if method == "POST":
+                    return self._post_access()
+                return self._access_page()
+            if path == "/access/logout" and method == "POST":
+                if not self._same_origin():
+                    return self._send(403, b"origin refused")
+                gw.sessions.drop(sid)
+                return self._redirect("/access", {"Set-Cookie": self._cookie("", max_age=0)})
+
+            if path == ISSUE_PATH:
+                if method != "POST":
+                    return self._send(405, b"method not allowed")
+                result = issue_signed(gw.project_root, self._body, self._headers(), env=gw.env)
+                code = (result.get("body") or {}).get("error") or "issued"
+                gw.audit.write("info" if result["status"] == 201 else "warn",
+                               f"key issuance: {result['status']} {code}")
+                return self._write_result(result)
+
+            if path == "/auth/google" and method == "GET" and query.get("code"):
+                return self._google_callback(query, sid, sess)
+
+            if path in API_ROUTES:
+                headers = self._headers()
+                if not any(k.lower() == "authorization" for k in headers) and sess and sess.get("key"):
+                    headers["Authorization"] = f"Bearer {sess['key']}"
+                ctx = gw.context(sess)
+                result = gated_handle(method, path, headers, query, ctx, gw.project_root, gate=gw.gate)
+                if sess is not None:  # keep per-browser login state, never shared across browsers
+                    sess["expected_state"] = ctx.expected_state
+                    if path == "/auth/google" and query.get("mode") == "logout" and method == "POST":
+                        sess["profile"] = {}
+                elif path == "/auth/google" and ctx.expected_state:
+                    sid, sess = gw.sessions.create()
+                    sess["expected_state"] = ctx.expected_state
+                    return self._write_result(result, {"Set-Cookie": self._cookie(sid)})
+                return self._write_result(result)
+
+            if method not in ("GET", "HEAD"):
+                return self._send(405, b"method not allowed")
+            if not self._has_access(sess, path):
+                return self._redirect("/access")
+            return self._static(path)
+
+        def do_GET(self):
+            self._route()
+
+        def do_HEAD(self):
+            self._route()
+
+        def do_POST(self):
+            self._route()
+
+        def do_OPTIONS(self):
+            self._route()
+
+    return Handler
+
+
+def default_data_dir() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
+    return Path(base) / "LocalCodeAssistant" / "data"
+
+
+def build_server(gw: Gateway, host: str = "127.0.0.1", port: int = DASHBOARD_PORT) -> ThreadingHTTPServer:
+    if not is_loopback_ip(host):
+        raise ValueError(f"refusing to bind {host}: the gateway is loopback-only, publish it with the tunnel")
+    return ThreadingHTTPServer((host, port), make_handler(gw))
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description="LCA dashboard gateway with Access Key barrier")
+    p.add_argument("--project-dir", type=Path, default=Path(os.environ.get("LCA_PROJECT_DIR", REPO_ROOT)),
+                   help="folder holding org.json (same as server.py --project-dir)")
+    p.add_argument("--web-root", type=Path, default=REPO_ROOT / "local_dashboard" / "web")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=DASHBOARD_PORT)
+    a = p.parse_args(argv)
+    gw = Gateway(a.project_dir, a.web_root, default_data_dir() / "dashboard-audit.log")
+    try:
+        server = build_server(gw, a.host, a.port)
+    except (ValueError, OSError) as exc:
+        print(f"app_server: {exc}", file=sys.stderr)
+        return 2
+    if org_store.bootstrap_needed(gw.project_root):
+        print("app_server: no users in org.json yet; create the CEO and a key in the console first",
+              file=sys.stderr)
+    print(f"app_server on http://{a.host}:{a.port}  keys from {gw.project_root / 'org.json'}", file=sys.stderr)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        gw.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
