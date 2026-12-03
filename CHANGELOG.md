@@ -4,11 +4,13 @@
 
 Format: Keep a Changelog, SemVer. วันที่เป็นเวลาไทย (UTC+7)
 
-## [0.3.6] — 2026-12-03 (Release fix)
+## [0.3.7] — 2026-12-03 (Release fix)
 
 ### Fixed
-- Desktop builds report the right version. The v0.3.5 binaries were built before `VERSION`
-  was bumped and still say 0.3.4. Release tags are protected, so a new tag replaces them.
+- Release builds take their version from the tag (`build-exe.yml` writes `VERSION` from
+  `v*`), and the Linux smoke test fails if the binary reports another number. v0.3.5 and
+  v0.3.6 were tagged on commits whose `VERSION` lagged behind (they report 0.3.4 and 0.3.5),
+  and release tags are protected, so they stay as they are.
 - Hub `.htaccess` sends `/access`, `/new`, `/download` and `/how` to the hash routes instead of a 404.
 
 ## [0.3.5] — 2026-12-03 (Desktop releases, lcacode.com workspace)

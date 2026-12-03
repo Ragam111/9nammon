@@ -93,7 +93,7 @@ git tag v0.3.6
 git push origin v0.3.6
 ```
 
-Bump `VERSION` to match the tag first, so the app reports the same number. Release tags are protected and can't be deleted or moved, so a mistake means a new tag. Until the first tag, the page says there's no release yet instead of showing broken links.
+The build takes the version number from the tag, so the app always reports it; bump `VERSION` in the same release anyway so source installs match. Release tags are protected and can't be deleted or moved, so a mistake means a new tag. Until the first tag, the page says there's no release yet instead of showing broken links.
 
 ## Tunnel
 

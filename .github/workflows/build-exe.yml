@@ -43,6 +43,15 @@ jobs:
       - name: Install build tools and runtime deps
         run: pip install "pyinstaller>=6,<7" "psutil==7.2.2"
 
+      # On a release tag the binary reports the tag's number, whatever VERSION says in
+      # the tagged commit. Release tags are protected, so a mismatch can't be fixed later.
+      - name: Stamp the version from the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          echo "${GITHUB_REF_NAME#v}" > VERSION
+          echo "building version $(cat VERSION)"
+
       - name: Build LCA Desktop
         run: |
           set -euo pipefail
@@ -69,7 +78,12 @@ jobs:
             windows-*) BIN=dist/LCA-Desktop.exe ;;
             *) BIN=dist/LCA-Desktop ;;
           esac
-          "$BIN" --version
+          OUT="$("$BIN" --version 2>&1)"
+          echo "$OUT"
+          # Windows GUI builds may print nothing to a console; check the number on Linux.
+          if [ "${{ matrix.id }}" = "linux-x64" ]; then
+            grep -qF "LCA Desktop $(cat VERSION)" <<<"$OUT" || { echo "version mismatch" >&2; exit 1; }
+          fi
 
       - name: Build the GUI installer (Windows x64 only)
         if: matrix.id == 'windows-x64'
