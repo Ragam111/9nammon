@@ -8,6 +8,7 @@ Templates only. Nothing here deploys itself, and nothing here holds a secret.
 | `gateway/app_server.example.py` | B | The PC gateway on `127.0.0.1:8421` with the Access Key barrier. Copy to `app_server.py` at the project root. |
 | `cloudflared/config.example.yml` | B | Tunnel: `core.lcacode.com` → the gated gateway on `127.0.0.1:8421`. Nothing else; the hub is on Plesk, not in the tunnel. |
 | `cloudflare/ZERO_TRUST.md` | A + B | Cloudflare dashboard setup: DNS, tunnel hostname, TLS, WAF, rate limit, Access. Check the result with `python3 scripts/check_edge.py`. |
+| `core/` (`compose.yml`, `Dockerfile`) | B | Layer 2: the gateway, the tunnel and (optionally) Ollama as one loopback-only container pod. No published ports. |
 
 ## Public hub (Domain A)
 
@@ -112,3 +113,60 @@ Then set up the edge rules in `cloudflare/ZERO_TRUST.md` and run `python3 script
 
 `scripts/check_domain_boundary.py` checks that the hub's `nginx.conf` and `Dockerfile`
 never proxy to, or name, a core host or port.
+
+## Containers (Layer 2)
+
+`core/compose.yml` runs the same gateway and tunnel as above, in containers, instead of
+`app_server.py` and `cloudflared` on the host. Use one or the other, not both.
+
+```
+pod "lca-core" (one network namespace, nothing published)
+  core     gateway   127.0.0.1:8421   read-only, non-root, no capabilities
+  tunnel   cloudflared --> Cloudflare --> core.lcacode.com     (outbound only)
+  ollama   127.0.0.1:11434            optional profile
+```
+
+The tunnel and Ollama share the gateway's network namespace, so `localhost:8421` in the
+tunnel's public hostname and `localhost:11434` in the gateway still mean the same thing.
+The host and the LAN cannot reach either port: test it with `curl http://127.0.0.1:8421`
+on the host, which must fail. `tests/test_core_compose.py` fails if anyone adds `ports:`.
+
+1. Stop the old gateway and any `cloudflared` running on the host.
+2. In Zero Trust > Networks > Tunnels > your tunnel, choose **Docker** and copy the long
+   token after `--token`. The public hostname stays `core` → `HTTP` `localhost:8421`.
+3. Make the env file and the data folder (both git-ignored):
+
+   ```bash
+   cd deploy/core
+   cp .env.example .env          # paste the token into TUNNEL_TOKEN, set LCA_UID/LCA_GID to `id -u`/`id -g`
+   mkdir -p data && cp ../../org.json data/
+   ```
+
+   `data/` holds `org.json` (users and Access Keys) and `runtime/` (the audit log).
+   Keep it backed up; it is the only state.
+4. Start it:
+
+   ```bash
+   docker compose up -d --build
+   docker compose ps             # core should say "healthy", tunnel "running"
+   ```
+
+   With Ollama in the pod as well (the gateway's chat needs a model):
+
+   ```bash
+   docker compose --profile ollama up -d --build
+   docker compose exec ollama ollama pull qwen2.5-coder:1.5b   # default; add :7b if RAM allows
+   ```
+
+   For an NVIDIA GPU, uncomment the `deploy:` block under `ollama` (needs the NVIDIA
+   Container Toolkit, or Docker Desktop with WSL2 on Windows).
+5. Check the edge: `python3 scripts/check_edge.py` from any machine.
+
+Issue a key without a host Python:
+
+```bash
+docker compose exec core python -c "import org_store as o, pathlib; print(o.create_api_key(pathlib.Path('/data'), 'dev', 'free', actor_role='CEO')['key'])"
+```
+
+Logs: `docker compose logs -f core tunnel`. Update: `git pull`, then step 4 again.
+Stop: `docker compose down` (the data folder and the `ollama` model volume stay).

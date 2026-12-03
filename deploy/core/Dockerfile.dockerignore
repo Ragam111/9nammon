@@ -1,0 +1,14 @@
+# Used by BuildKit for deploy/core/Dockerfile only: send just what the image copies.
+*
+!org_store.py
+!lca_gateway.py
+!local_coder.py
+!VERSION
+!app/
+!lca_core/
+!local_dashboard/web/
+!deploy/gateway/app_server.example.py
+**/__pycache__
+**/*.pyc
+**/.env
+**/org.json
