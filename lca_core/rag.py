@@ -30,7 +30,7 @@ import os
 import re
 from collections import OrderedDict
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 __all__ = [
     "DEFAULT_EXTS",
@@ -214,6 +214,7 @@ def index_directory(
     max_bytes: int = 256 * 1024,
     index: RagIndex | None = None,
     chunk_lines: int | None = None,
+    exclude: Callable[[str], bool] | None = None,
 ) -> RagIndex:
     """Index text files under ``root``. Doc ids are POSIX paths relative to root.
 
@@ -222,7 +223,8 @@ def index_directory(
 
     Passing back an ``index`` built from the same root re-indexes only files whose
     (mtime, size) changed, and removes files that disappeared. With ``chunk_lines``,
-    files longer than that are split into ``path#L<a>-<b>`` docs.
+    files longer than that are split into ``path#L<a>-<b>`` docs. ``exclude(rel_path)``
+    returning True skips that directory or file (rel_path is POSIX, relative to root).
     """
     if chunk_lines is not None and chunk_lines < 1:
         raise ValueError("chunk_lines must be >= 1")
@@ -235,14 +237,19 @@ def index_directory(
     seen: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
         here = Path(dirpath)
+        rel_dir = here.relative_to(base).as_posix()
+        prefix = "" if rel_dir == "." else rel_dir + "/"
         dirnames[:] = sorted(
-            d for d in dirnames if d not in SKIP_DIRS and not (here / d).is_symlink()
+            d for d in dirnames
+            if d not in SKIP_DIRS and not (here / d).is_symlink() and not (exclude and exclude(prefix + d))
         )
         for name in sorted(filenames):
             path = here / name
             if path.suffix.lower() not in wanted or path.is_symlink():
                 continue
-            rel = path.relative_to(base).as_posix()
+            rel = prefix + name
+            if exclude and exclude(rel):
+                continue
             try:
                 st = path.stat()
                 if st.st_size > max_bytes:
