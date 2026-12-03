@@ -31,6 +31,14 @@ class BoundaryTests(unittest.TestCase):
         self.assertTrue(any(e.startswith("A1") for e in errs), errs)
         self.assertTrue(any("core host:port" in e for e in errs), errs)
 
+    def test_detects_proxy_in_nginx(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = Path(tmp)
+            (a / "nginx.conf").write_text("location /x/ {\n    proxy_pass http://api;\n}\n", encoding="utf-8")
+            with mock.patch.object(cdb, "DOMAIN_A", a):
+                errs = cdb.check_domain_a()
+        self.assertTrue(any("reverse proxy" in e for e in errs), errs)
+
     def test_detects_catalog_drift(self):
         src = cdb.DOMAIN_A / "src" / "lib" / "catalog.ts"
         with tempfile.TemporaryDirectory() as tmp:

@@ -668,10 +668,10 @@ class RolesAndStubsTest(unittest.TestCase):
         self.assertIn("does not submit orders", config["bot_trading"]["notes"])
 
     def test_stubs_do_not_run(self):
-        with self.assertRaises(NotImplementedError):
-            RagIndex().add("a", "b")
-        with self.assertRaises(NotImplementedError):
-            RagIndex().query("b")
+        # RagIndex is no longer a stub (lca_core.rag); it must work in-process.
+        idx = RagIndex()
+        idx.add("a", "b")
+        self.assertEqual([r["doc_id"] for r in idx.query("b")], ["a"])
         with self.assertRaises(NotImplementedError):
             McpEndpoint().list_tools()
         with self.assertRaises(NotImplementedError):

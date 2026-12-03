@@ -1,0 +1,35 @@
+# Cloudflare Tunnel for LCA. Copy to config.yml on the PC and fill the two placeholders.
+# Do not commit the filled file or the credentials JSON.
+#
+# Three hostnames, two domains, no shared port:
+#   chat.lcacode.com  -> Domain A public hub   (container on 127.0.0.1:8080, static files only)
+#   core.lcacode.com  -> Domain B gated gateway (127.0.0.1:8421, Access Key required)
+#   node.lcacode.com  -> same gateway; kept so existing links keep working
+#
+# Never add rules for the worker (:8420) or Ollama (:11434): they have no Access Key
+# barrier of their own. Never point a Domain A hostname at :8421 or the reverse.
+
+tunnel: <TUNNEL_UUID>
+credentials-file: <PATH_TO_TUNNEL_CREDENTIALS_JSON>
+
+ingress:
+  # Domain A: public overview, pricing, Access Key request form.
+  - hostname: chat.lcacode.com
+    service: http://127.0.0.1:8080
+    originRequest:
+      connectTimeout: 10s
+      noTLSVerify: false
+  # Domain B: the LCA core, behind lca_core.access_gate.
+  - hostname: core.lcacode.com
+    service: http://127.0.0.1:8421
+    originRequest:
+      # Keep the gateway's origin check meaningful; do not rewrite Host.
+      connectTimeout: 10s
+      noTLSVerify: false
+  - hostname: node.lcacode.com
+    service: http://127.0.0.1:8421
+    originRequest:
+      connectTimeout: 10s
+      noTLSVerify: false
+  # Anything else, including unknown hostnames, gets a 404 at the edge.
+  - service: http_status:404
