@@ -1,0 +1,25 @@
+{
+  "updated": "2026-12-03",
+  "goal": "Ship LCA as two separated domains: a static public hub on Plesk (lcacode.com) and a gated, loopback-only core on the home PC reached only through a Cloudflare tunnel (core.lcacode.com). No secrets in Domain A, nothing bound to 0.0.0.0, every deploy approved by a person.",
+  "principles": [
+    "Domain A is static HTML/CSS/JS only: no .py, no org.json, no keys",
+    "Core binds 127.0.0.1; the tunnel is the only way in",
+    "State changes wait for a human approval; checks prove each step",
+    "Secrets live in .env files or secret stores, never in chat, code or logs"
+  ],
+  "milestones": [
+    {"id": "L0", "title": "Desktop releases v0.3.x (4 platforms, version from tag)", "status": "done", "verify": "GitHub Releases"},
+    {"id": "L1", "title": "Edge: DNS, tunnel core-only, TLS, WAF, Access", "status": "operator", "verify": "edge_all"},
+    {"id": "L2", "title": "Core pod: gateway + tunnel + Ollama, loopback-only containers", "status": "operator", "verify": "pod_status"},
+    {"id": "L3", "title": "CI/CD: core image smoke test, approved hub deploy, deploy_core.sh", "status": "done", "verify": "unit_fast"},
+    {"id": "OPS", "title": "Agent Ops Dashboard (this page)", "status": "done", "verify": "unit_fast"}
+  ],
+  "today": [
+    {"task": "Hub live on Plesk with the new build (Thai UI confirmed by operator)", "owner": "operator", "status": "done", "verify": "edge_hub"},
+    {"task": "Tunnel: add public hostname core -> HTTP localhost:8421; remove node", "owner": "operator", "status": "todo", "verify": "edge_core"},
+    {"task": "Put TUNNEL_TOKEN, LCA_UID, LCA_GID in deploy/core/.env, start the pod", "owner": "operator", "status": "todo", "verify": "pod_status"},
+    {"task": "Zero Trust: 2 Access apps, 3 WAF rules, 1 rate limit (deploy/cloudflare/ZERO_TRUST.md)", "owner": "operator", "status": "todo", "verify": "edge_all"},
+    {"task": "Optional: GitHub environment 'production' + FTP secrets for automatic hub deploys", "owner": "operator", "status": "todo", "verify": "GitHub Actions"},
+    {"task": "Keep checks green after each change", "owner": "agent", "status": "ongoing", "verify": "unit_fast"}
+  ]
+}

@@ -87,3 +87,6 @@ apps/backend-frontend/backend/task-runs/
 
 # The PC gateway is a local copy of deploy/gateway/app_server.example.py; never commit it.
 /app_server.py
+
+# Agent Ops Dashboard local state (activity, check output, queue)
+tools/agent-dashboard/state/

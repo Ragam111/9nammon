@@ -62,6 +62,9 @@ COOKIE_USE = [
 ]
 SKIP_DIRS = {".git", ".claude", "node_modules", "dist", ".venv", "__pycache__", "public-hub"}
 # Files that name Domain A only to keep agents out of it. Keep this list short.
+# Operator tools that run on the PC and may launch Domain A's build script. They are not
+# Domain B code: nothing in the core imports them and they are not in any image.
+OPERATOR_TOOLS = {"tools/agent-dashboard/server.py"}
 BOUNDARY_ENFORCERS = {
     "scripts/check_domain_boundary.py",
     "tests/test_domain_boundary.py",
@@ -124,7 +127,7 @@ def check_domain_b() -> list[str]:
     for f in ROOT.rglob("*.py"):
         if SKIP_DIRS.intersection(f.relative_to(ROOT).parts):
             continue
-        if f.relative_to(ROOT).as_posix() in BOUNDARY_ENFORCERS:
+        if f.relative_to(ROOT).as_posix() in BOUNDARY_ENFORCERS | OPERATOR_TOOLS:
             continue
         for lineno, line in enumerate(f.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             if needle.search(line):
