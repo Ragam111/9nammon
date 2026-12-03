@@ -9,8 +9,8 @@ was moved: the split is enforced by a check, not by a big-bang reshuffle.
 | | Domain A: public hub | Domain B: LCA core |
 |---|---|---|
 | What | Overview, feature matrix, pricing, Access Key request | The product: chat, agents, cluster, gateway |
-| Where | `apps/public-hub/` (React 19 + Vite + Tailwind 4, static build), served at `chat.lcacode.com` | `server.py`, `lca_core/`, `app/`, `org_store.py`, `local_dashboard/`, `apps/backend-frontend/` |
-| Talks to | The external subscription API (`VITE_SUBSCRIPTION_API_URL`), and the gated gateway through `coreApi.ts` only | Local nodes, Ollama, Cloudflare Tunnel (`core.lcacode.com`, alias `node.lcacode.com`) |
+| Where | `apps/public-hub/` (React 19 + Vite + Tailwind 4, static build), served from Plesk at `lcacode.com` | `server.py`, `lca_core/`, `app/`, `org_store.py`, `local_dashboard/`, `apps/backend-frontend/` |
+| Talks to | The external subscription API (`VITE_SUBSCRIPTION_API_URL`), and the gated gateway through `coreApi.ts` only | Local nodes, Ollama, Cloudflare Tunnel (`core.lcacode.com`) |
 | Holds state | No cookies (`credentials: "omit"`). The workspace keeps the key and chat history in the visitor's own browser storage only | Users, keys, sessions, usage, workspaces |
 | Entry rule | Open to everyone | Every route except `/auth/google` needs an Access Key (`lca_core/access_gate.py`) |
 
@@ -109,7 +109,7 @@ are refused before the key store is touched. A broken key store returns 503 (fai
 - Check model parameters against the key's tier (Layer 4).
 
 **DevOps / SecOps**
-- Templates are in `deploy/` (see `deploy/README.md`): `apps/public-hub/Dockerfile` + `nginx.conf` (static, unprivileged nginx, CSP) and `deploy/cloudflared/config.example.yml`.
+- Templates are in `deploy/` (see `deploy/README.md`): `apps/public-hub/Dockerfile` + `nginx.conf` (static, unprivileged nginx, CSP) `deploy/cloudflared/config.example.yml`, and the Cloudflare edge rules in `deploy/cloudflare/ZERO_TRUST.md`.
 - The tunnel template publishes only the gated gateway (`127.0.0.1:8421`) with a 404 catch-all. Do not add rules for `:8420` or `:11434`. Run it only after the gateway calls `AccessGate.check`.
 - Still open: a real hosting target for the hub, a filled tunnel config on the PC, and an image-publish CI step.
 - Payment is not live (`docs/USAGE_BILLING.md`); the hub says so in its footer. Remove that line once billing ships.

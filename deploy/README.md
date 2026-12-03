@@ -6,7 +6,8 @@ Templates only. Nothing here deploys itself, and nothing here holds a secret.
 |---|---|---|
 | `../apps/public-hub/Dockerfile` + `nginx.conf` | A | Static public hub on unprivileged nginx, port 8080. No proxy to anything. |
 | `gateway/app_server.example.py` | B | The PC gateway on `127.0.0.1:8421` with the Access Key barrier. Copy to `app_server.py` at the project root. |
-| `cloudflared/config.example.yml` | A + B | Tunnel: `chat.lcacode.com` → public hub on `127.0.0.1:8080`; `core.lcacode.com` and `node.lcacode.com` → the gated gateway on `127.0.0.1:8421`. Nothing else. |
+| `cloudflared/config.example.yml` | B | Tunnel: `core.lcacode.com` → the gated gateway on `127.0.0.1:8421`. Nothing else; the hub is on Plesk, not in the tunnel. |
+| `cloudflare/ZERO_TRUST.md` | A + B | Cloudflare dashboard setup: DNS, tunnel hostname, TLS, WAF, rate limit, Access. Check the result with `python3 scripts/check_edge.py`. |
 
 ## Public hub (Domain A)
 
@@ -21,7 +22,7 @@ docker build \
 docker run -d --restart unless-stopped -p 127.0.0.1:8080:8080 lca-public-hub
 ```
 
-Bind to `127.0.0.1` so the hub is reached only through the tunnel at `chat.lcacode.com`.
+Bind to `127.0.0.1`. This container is for local testing; the public hub is served from Plesk (next section).
 "Open LCA" points at `https://core.lcacode.com` by default (`VITE_CORE_APP_URL`).
 
 `SUBSCRIPTION_API_ORIGIN` goes into the page's CSP `connect-src`. Leave both args empty
@@ -47,7 +48,7 @@ Apache & nginx Settings > Additional nginx directives.
 
 ## Gateway (Domain B)
 
-The tunnel publishes `core.` and `node.lcacode.com` to port 8421, so the gateway there must check Access Keys first.
+The tunnel publishes `core.lcacode.com` to port 8421, so the gateway there must check Access Keys first.
 
 1. Stop the old gateway, then copy the reference gateway to the project root. Git ignores this copy.
 
@@ -101,15 +102,13 @@ On the PC that runs the gateway:
 
 1. `cloudflared tunnel create lca` — prints the tunnel UUID and writes the credentials JSON.
 2. Copy `cloudflared/config.example.yml` to `config.yml` next to it and fill `<TUNNEL_UUID>` and `<PATH_TO_TUNNEL_CREDENTIALS_JSON>`.
-3. Route each hostname:
-   - `cloudflared tunnel route dns lca chat.lcacode.com`
-   - `cloudflared tunnel route dns lca core.lcacode.com`
-   - `cloudflared tunnel route dns lca node.lcacode.com`
+3. Route the one hostname: `cloudflared tunnel route dns lca core.lcacode.com`.
+   Never route `lcacode.com` or `www`: they point at Plesk, and routing them moves the site into the tunnel.
 4. `cloudflared tunnel --config config.yml run lca`
 
 Before step 4, make sure the gateway on `:8421` is `app_server.py` from the section above, or calls `lca_gateway.handle` itself.
-Without it, `core.` and `node.` publish an ungated gateway.
-The hub container on `:8080` must be running too, or `chat.lcacode.com` returns 502.
+Without it, `core.` publishes an ungated gateway.
+Then set up the edge rules in `cloudflare/ZERO_TRUST.md` and run `python3 scripts/check_edge.py`.
 
 `scripts/check_domain_boundary.py` checks that the hub's `nginx.conf` and `Dockerfile`
 never proxy to, or name, a core host or port.
