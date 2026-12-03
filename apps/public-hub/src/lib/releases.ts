@@ -10,7 +10,7 @@ export const PLATFORMS: { id: PlatformId; label: string; note: string }[] = [
   { id: "windows-x64", label: "Windows (x64)", note: "Windows 10 or 11 on Intel or AMD" },
   { id: "windows-arm64", label: "Windows (ARM64)", note: "Windows 11 on Snapdragon and other ARM PCs" },
   { id: "linux-x64", label: "Linux (x64)", note: "64-bit Linux, glibc 2.35 or newer (Ubuntu 22.04+)" },
-  { id: "macos-arm64", label: "macOS (Apple silicon)", note: "macOS 14 or newer on M-series Macs" },
+  { id: "macos-arm64", label: "macOS (Apple silicon)", note: "macOS 15 or newer on M-series Macs" },
 ];
 
 export interface Asset {

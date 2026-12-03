@@ -25,7 +25,7 @@ jobs:
           - { id: windows-x64, os: windows-latest, arch: x64 }
           - { id: windows-arm64, os: windows-11-arm, arch: arm64 }
           - { id: linux-x64, os: ubuntu-22.04, arch: x64 }       # glibc 2.35: runs on Ubuntu 22.04+
-          - { id: macos-arm64, os: macos-14, arch: arm64 }
+          - { id: macos-arm64, os: macos-15, arch: arm64 }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
