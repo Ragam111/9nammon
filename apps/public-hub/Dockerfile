@@ -14,7 +14,7 @@ COPY package.json package-lock.json ./
 RUN npm ci
 
 ARG VITE_SUBSCRIPTION_API_URL=""
-ARG VITE_CORE_APP_URL="https://node.lcacode.com"
+ARG VITE_CORE_APP_URL="https://core.lcacode.com"
 ENV VITE_SUBSCRIPTION_API_URL=${VITE_SUBSCRIPTION_API_URL} \
     VITE_CORE_APP_URL=${VITE_CORE_APP_URL}
 

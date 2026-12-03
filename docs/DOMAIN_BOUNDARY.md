@@ -9,8 +9,8 @@ was moved: the split is enforced by a check, not by a big-bang reshuffle.
 | | Domain A: public hub | Domain B: LCA core |
 |---|---|---|
 | What | Overview, feature matrix, pricing, Access Key request | The product: chat, agents, cluster, gateway |
-| Where | `apps/public-hub/` (React 19 + Vite + Tailwind 4, static build) | `server.py`, `lca_core/`, `app/`, `org_store.py`, `local_dashboard/`, `apps/backend-frontend/` |
-| Talks to | The external subscription API only (`VITE_SUBSCRIPTION_API_URL`) | Local nodes, Ollama, Cloudflare Tunnel (`node.lcacode.com`) |
+| Where | `apps/public-hub/` (React 19 + Vite + Tailwind 4, static build), served at `chat.lcacode.com` | `server.py`, `lca_core/`, `app/`, `org_store.py`, `local_dashboard/`, `apps/backend-frontend/` |
+| Talks to | The external subscription API only (`VITE_SUBSCRIPTION_API_URL`) | Local nodes, Ollama, Cloudflare Tunnel (`core.lcacode.com`, alias `node.lcacode.com`) |
 | Holds state | None. No cookies (`credentials: "omit"`), no storage | Users, keys, sessions, usage, workspaces |
 | Entry rule | Open to everyone | Every route except `/auth/google` needs an Access Key (`lca_core/access_gate.py`) |
 
