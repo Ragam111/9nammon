@@ -100,10 +100,24 @@ class GatewayTests(unittest.TestCase):
 
     def test_wrong_key_and_rate_limit(self):
         self.assertEqual(self.login("lca_f_" + "B" * 43)[0], 403)
-        self.assertEqual(self.login("not-a-key")[0], 403)
+        self.assertEqual(self.login("not-a-key")[0], 400)
         for _ in range(8):
             self.login("nope")
         self.assertEqual(self.login()[0], 429)  # 11th attempt in the window
+
+    def test_pasted_key_with_whitespace_and_quotes_is_accepted(self):
+        messy = f'  "{self.key[:20]}\n {self.key[20:]}"\r\n'
+        status, cookie = self.login(messy)
+        self.assertEqual(status, 302)
+        self.assertIn("lca_sid=", cookie)
+
+    def test_access_page_explains_key_shape(self):
+        _, _, page = self.req("GET", "/access")
+        self.assertNotIn(b"pattern=", page)  # browser must not block a paste with stray spaces
+        self.assertIn(b"lca_f_", page)
+        status, _, body = self.req("POST", "/access", urllib.parse.urlencode({"key": "sk-abc"}))
+        self.assertEqual(status, 400)
+        self.assertIn(b"doesn&#x27;t look like an Access Key", body)
 
     def test_cross_origin_post_refused(self):
         status, _, _ = self.req("POST", "/access", urllib.parse.urlencode({"key": self.key}),

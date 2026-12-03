@@ -308,12 +308,14 @@ def make_handler(gw: Gateway):
             page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>LCA access</title>
 <style>body{{font:16px system-ui,sans-serif;max-width:26rem;margin:15vh auto;padding:0 16px;color:#18202b}}
-input{{width:100%;padding:.6rem;font:inherit;box-sizing:border-box;margin:.4rem 0 1rem}}
+input{{width:100%;padding:.6rem;font:inherit;box-sizing:border-box;margin:.4rem 0 .25rem}}
+.hint{{font-size:.85rem;opacity:.75;margin:0 0 1rem}}
 button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;border-radius:6px}}
 .err{{color:#a8322b}}@media(prefers-color-scheme:dark){{body{{background:#0f1419;color:#e6ebf2}}}}</style>
 </head><body><h1>Local Code Assistant</h1><p>Paste your Access Key to open this node.</p>{msg}
 <form method="post" action="/access"><label for="k">Access Key</label>
-<input id="k" name="key" type="password" autocomplete="off" required pattern="lca_[fp]_.+">
+<input id="k" name="key" type="password" autocomplete="off" spellcheck="false" required>
+<p class="hint">Keys start with <code>lca_f_</code> or <code>lca_p_</code>.</p>
 <button type="submit">Open</button></form></body></html>"""
             self._send(status, page.encode(), "text/html; charset=utf-8",
                        {"Content-Security-Policy": PAGE_CSP, "Cache-Control": "no-store",
@@ -334,10 +336,17 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             if not self._body:
                 return self._access_page("Paste your key and try again.", 400)
             form = urllib.parse.parse_qs(self._body.decode("utf-8", "replace"))
-            key = (form.get("key") or [""])[0].strip()
-            if not looks_like_access_key(key) or org_store.verify_api_key(gw.project_root, key) is None:
+            # A key copied from a terminal or chat often carries spaces, line breaks or quotes.
+            key = "".join((form.get("key") or [""])[0].split()).strip("'\"`")
+            if not looks_like_access_key(key):
+                gw.audit.write("warn", f"malformed key from {self._client()}")
+                return self._access_page(
+                    "That doesn't look like an Access Key. Keys start with lca_f_ or lca_p_ "
+                    "followed by 32 to 64 letters, digits, - or _.", 400)
+            if org_store.verify_api_key(gw.project_root, key) is None:
                 gw.audit.write("warn", f"access refused from {self._client()}")
-                return self._access_page("That key wasn't accepted.", 403)
+                return self._access_page("That key wasn't accepted. It may be revoked, or issued "
+                                         "for a different project folder.", 403)
             sid, sess = self._session()
             if sess is None:
                 sid, sess = gw.sessions.create()
