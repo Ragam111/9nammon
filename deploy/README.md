@@ -86,14 +86,14 @@ The Download page lists the files of the latest GitHub Release. Releases are mad
 Linux x64 and macOS (Apple silicon) on native runners and smoke-tests each binary:
 
 ```bash
-git tag v0.3.4
+git tag v0.3.6
 ```
 
 ```bash
-git push origin v0.3.4
+git push origin v0.3.6
 ```
 
-Until the first tag, the page says there's no release yet instead of showing broken links.
+Bump `VERSION` to match the tag first, so the app reports the same number. Until the first tag, the page says there's no release yet instead of showing broken links.
 
 ## Tunnel
 
