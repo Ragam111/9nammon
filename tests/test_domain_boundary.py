@@ -74,6 +74,26 @@ class BoundaryTests(unittest.TestCase):
             with mock.patch.object(cdb, "DOMAIN_A", a):
                 self.assertEqual(cdb.check_domain_a(), [])
 
+    def test_only_the_core_bridge_may_call_api_and_never_with_cookies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = Path(tmp)
+            (a / "src" / "lib").mkdir(parents=True)
+            (a / "src" / "lib" / "coreApi.ts").write_text(
+                'const r = new Request(`${base}/api/chat`, { credentials: "omit" });\n', encoding="utf-8")
+            (a / "src" / "other.ts").write_text(
+                'fetch(`${base}/api/chat`);\nfetch(u, { credentials: "include" });\ndocument.cookie = "x";\n',
+                encoding="utf-8")
+            with mock.patch.object(cdb, "DOMAIN_A", a):
+                errs = cdb.check_domain_a()
+                self.assertEqual(len(errs), 3, errs)
+                self.assertTrue(all(e.startswith("A4 apps/public-hub/src/other.ts") for e in errs), errs)
+                (a / "src" / "other.ts").unlink()
+                (a / "src" / "lib" / "coreApi.ts").write_text(
+                    'const k = localStorage.getItem("k"); fetch(`${b}/api/x`);\n', encoding="utf-8")
+                errs = cdb.check_domain_a()
+        self.assertEqual(len(errs), 2, errs)
+        self.assertTrue(any("credentials" in e for e in errs) and any("browser storage" in e for e in errs), errs)
+
     def test_detects_catalog_drift(self):
         src = cdb.DOMAIN_A / "src" / "lib" / "catalog.ts"
         with tempfile.TemporaryDirectory() as tmp:

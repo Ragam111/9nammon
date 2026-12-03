@@ -27,8 +27,23 @@ Bind to `127.0.0.1` so the hub is reached only through the tunnel at `chat.lcaco
 `SUBSCRIPTION_API_ORIGIN` goes into the page's CSP `connect-src`. Leave both args empty
 and the access form shows "requests closed" and the CSP allows only `'self'`.
 
-The hub is static, so any static host works: upload `apps/public-hub/dist/` after `npm run build`.
-If you do that, copy the security headers from `nginx.conf` into the host's settings.
+### Plesk / any static host (lcacode.com)
+
+```bash
+bash scripts/build_public_hub.sh
+```
+
+The script runs the boundary check, lint, tests and the build, then writes `dist/public_hub/`:
+`index.html`, `assets/` and an `.htaccess` with the same security headers as `nginx.conf`.
+Its CSP allows the gateway (`VITE_CORE_API_URL`, default `https://core.lcacode.com`) and
+`https://api.github.com` (Download page). The script stops if a `.py`, `.json`, `.env` or
+secret-looking file ends up in the folder.
+
+Upload the **contents** of `dist/public_hub/`, including `.htaccess`, into `httpdocs`. Nothing
+else from the repo goes there. Pages are hash routes (`/#/new`, `/#/access`, `/#/download`),
+so Plesk needs no rewrite rules and the server never redirects.
+In Plesk "nginx only" mode `.htaccess` is ignored: copy its headers into
+Apache & nginx Settings > Additional nginx directives.
 
 ## Gateway (Domain B)
 
@@ -59,7 +74,26 @@ How it behaves:
 | A gateway restart | Sessions are lost, so people paste their key again |
 | `POST /api/keys/issue` | For the subscription service only. Signed with `X-LCA-Signature` (HMAC of the body with `LCA_ISSUANCE_SECRET`). Returns `503` until that secret (32+ characters) is set. The issued key is never logged. |
 
+| `GET /api/whoami`, `POST /api/chat` | The lcacode.com workspace. Bearer key only. Model parameters are checked against the key's tier, one unit of daily quota per answer, one generation at a time (`LCA_CHAT_CONCURRENCY`). |
+| A browser call from another site | Allowed only from `LCA_CORS_ORIGINS` (default `https://lcacode.com,https://www.lcacode.com,https://chat.lcacode.com`). Cross-site calls never use the `lca_sid` cookie, so the key has to be in the header. |
+
 Ports `8420` (worker) and `11434` (Ollama) stay unpublished.
+
+## Desktop downloads
+
+The Download page lists the files of the latest GitHub Release. Releases are made by
+`.github/workflows/build-exe.yml` when a `v*` tag is pushed. It builds Windows x64, Windows ARM64,
+Linux x64 and macOS (Apple silicon) on native runners and smoke-tests each binary:
+
+```bash
+git tag v0.3.4
+```
+
+```bash
+git push origin v0.3.4
+```
+
+Until the first tag, the page says there's no release yet instead of showing broken links.
 
 ## Tunnel
 

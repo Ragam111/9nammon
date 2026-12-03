@@ -1,66 +1,111 @@
 name: build-exe
 
-# build ตัวติดตั้ง GUI ไฟล์เดียว TokenLCAlimit.exe บน Windows runner แล้วแปะเข้า Release
-# - push tag v* (เช่น v0.1.0) → build + สร้าง/อัปเดต Release ให้ดาวน์โหลด .exe ได้เลย
-# - workflow_dispatch (กดเองในแท็บ Actions) → build + แนบเป็น artifact ของ run (ไว้ทดสอบ)
-# หมายเหตุ: ต้อง build บน Windows เท่านั้น (.exe ที่รันบน Windows); runner อื่น build ไม่ได้
+# Build LCA Desktop for every platform the Download page offers, then attach the files to
+# the GitHub Release of the pushed tag.
+# - push tag v* (e.g. v0.2.0) -> build all platforms + create/update that Release
+# - workflow_dispatch          -> build all platforms, keep the files as run artifacts only
+#
+# Asset names are a contract with apps/public-hub/src/lib/releases.ts:
+#   LCA-Desktop-windows-x64.exe, LCA-Desktop-windows-arm64.exe,
+#   LCA-Desktop-linux-x64.tar.gz, LCA-Desktop-macos-arm64.zip, TokenLCAlimit.exe
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
 
-# ต้องเขียน Release ได้ (แนบไฟล์ .exe) — ขอสิทธิ์เท่าที่จำเป็น
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-windows-exe:
-    runs-on: windows-latest
+  build:
+    strategy:
+      fail-fast: false  # one broken platform must not block the others
+      matrix:
+        include:
+          - { id: windows-x64, os: windows-latest, arch: x64 }
+          - { id: windows-arm64, os: windows-11-arm, arch: arm64 }
+          - { id: linux-x64, os: ubuntu-22.04, arch: x64 }       # glibc 2.35: runs on Ubuntu 22.04+
+          - { id: macos-arm64, os: macos-14, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          architecture: ${{ matrix.arch }}
 
-      - name: Install PyInstaller
-        run: pip install "pyinstaller>=6,<7"
+      # The app needs psutil at runtime (sysmanager); without it the packaged binary
+      # crashes on start. Install only what the desktop app imports.
+      - name: Install build tools and runtime deps
+        run: pip install "pyinstaller>=6,<7" "psutil==7.2.2"
 
-      - name: Build TokenLCAlimit.exe (ตัวติดตั้ง)
-        run: pyinstaller --onefile --windowed --name TokenLCAlimit installer_gui.py
+      - name: Build LCA Desktop
+        run: |
+          set -euo pipefail
+          SEP=":"; MODE="--onefile"
+          case "${{ matrix.id }}" in
+            windows-*) SEP=";" ;;
+            macos-*) MODE="--onedir" ;;   # a proper .app bundle on macOS
+          esac
+          pyinstaller $MODE --windowed --name LCA-Desktop \
+            --add-data "app${SEP}app" --add-data "sysmanager${SEP}sysmanager" --add-data "local_coder.py${SEP}." --add-data "VERSION${SEP}." \
+            lca_app.py
+          mkdir -p out
+          case "${{ matrix.id }}" in
+            windows-*) cp dist/LCA-Desktop.exe "out/LCA-Desktop-${{ matrix.id }}.exe" ;;
+            linux-*)   tar -czf "out/LCA-Desktop-${{ matrix.id }}.tar.gz" -C dist LCA-Desktop ;;
+            macos-*)   ditto -c -k --keepParent dist/LCA-Desktop.app "out/LCA-Desktop-${{ matrix.id }}.zip" ;;
+          esac
 
-      - name: Build LCA-Desktop.exe (แอปก้อนเดียว เปิดแชตได้เลย)
-        run: pyinstaller --onefile --windowed --name LCA-Desktop --add-data "app;app" --add-data "sysmanager;sysmanager" --add-data "local_coder.py;." lca_app.py
+      - name: Smoke test (the binary starts and prints its version)
+        if: ${{ !startsWith(matrix.id, 'macos') }}
+        run: |
+          set -euo pipefail
+          case "${{ matrix.id }}" in
+            windows-*) BIN=dist/LCA-Desktop.exe ;;
+            *) BIN=dist/LCA-Desktop ;;
+          esac
+          "$BIN" --version
 
-      # เก็บเป็น artifact ของ run เสมอ — กดดาวน์โหลด .exe ได้แม้ตอนรันเองแบบไม่มี tag
-      - name: Upload installer artifact
-        uses: actions/upload-artifact@v4
+      - name: Build the GUI installer (Windows x64 only)
+        if: matrix.id == 'windows-x64'
+        run: |
+          pyinstaller --onefile --windowed --name TokenLCAlimit installer_gui.py
+          cp dist/TokenLCAlimit.exe out/
+
+      - uses: actions/upload-artifact@v4
         with:
-          name: TokenLCAlimit-exe
-          path: dist/TokenLCAlimit.exe
+          name: LCA-Desktop-${{ matrix.id }}
+          path: out/*
           if-no-files-found: error
 
-      - name: Upload desktop-app artifact
-        uses: actions/upload-artifact@v4
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create the Release and upload files
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          name: LCA-Desktop-exe
-          path: dist/LCA-Desktop.exe
-          if-no-files-found: error
+          path: files
+          merge-multiple: true
 
-      # แปะเข้า Release เฉพาะตอน push tag (ใช้ gh CLI ที่ติดมากับ runner อยู่แล้ว)
-      - name: Attach .exe to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: bash
+      - name: Create or update the Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          NOTES=$'**LCA-Desktop.exe** — แอปก้อนเดียว ดับเบิลคลิกเปิดหน้าต่างแชตได้เลย (ฝัง Python+server มาด้วย)\n- โหมด cloud: ตั้ง connection (OpenAI-compatible + key) ที่ /console แล้วแชตได้เหมือน ChatGPT (ไม่ต้องลง Ollama)\n- โหมด local/ส่วนตัว: ลง Ollama → ข้อมูลไม่ออกเครื่องเลย (bind 127.0.0.1)\n\n**TokenLCAlimit.exe** — ตัวติดตั้งแบบ GUI (วางซอร์ส+launcher; ต้องมี Python+Ollama)\n\n⚠️ การรองรับ CPU/GPU เป็นเรื่องของ Ollama (โหมด local); โหมด cloud ไม่สนฮาร์ดแวร์'
+          ls -la files
+          NOTES=$'Download the file for your system from lcacode.com/#/download or below.\n\n- **LCA-Desktop-windows-x64.exe** / **-windows-arm64.exe**: double-click to open the chat window.\n- **LCA-Desktop-linux-x64.tar.gz**: `tar -xzf` then run `./LCA-Desktop`.\n- **LCA-Desktop-macos-arm64.zip**: unzip, then right-click LCA-Desktop.app > Open the first time.\n- **TokenLCAlimit.exe**: GUI installer for a source install (needs Python + Ollama).\n\nCloud mode: add an OpenAI-compatible connection at /console. Private mode: install Ollama; nothing leaves your machine.\nThe builds are not code-signed yet, so Windows and macOS will warn the first time.'
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/LCA-Desktop.exe dist/TokenLCAlimit.exe --clobber
+            gh release upload "$TAG" files/* --clobber
           else
-            gh release create "$TAG" dist/LCA-Desktop.exe dist/TokenLCAlimit.exe --title "LCA $TAG" --notes "$NOTES"
+            gh release create "$TAG" files/* --title "LCA $TAG" --notes "$NOTES"
           fi
