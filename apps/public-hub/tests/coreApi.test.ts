@@ -68,3 +68,16 @@ test("sendChat posts messages and maps errors", async () => {
   assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(403, {})), { kind: "invalid" });
   assert.deepEqual(await sendChat(BASE, KEY, msgs, down), { kind: "offline" });
 });
+
+// Resolves only when the request is aborted, like a stalled tunnel.
+const hang = (async (input: RequestInfo | URL) => {
+  const signal = input instanceof Request ? input.signal : undefined;
+  return new Promise<Response>((_, reject) => {
+    signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+  });
+}) as typeof fetch;
+
+test("a stalled gateway reads as offline instead of hanging", async () => {
+  assert.deepEqual(await checkKey(BASE, KEY, hang, 20), { kind: "offline" });
+  assert.deepEqual(await sendChat(BASE, KEY, [{ role: "user", content: "hi" }], hang, 20), { kind: "offline" });
+});

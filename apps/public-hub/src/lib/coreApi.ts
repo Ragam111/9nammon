@@ -71,12 +71,37 @@ async function json(res: Response): Promise<Record<string, unknown>> {
 
 const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
 
-export async function checkKey(base: string | null, key: string, fetchImpl: typeof fetch = fetch): Promise<KeyCheck> {
+// A gateway that is down usually refuses at once, but a stalled tunnel can hold a request
+// open. Every call has a deadline so the page shows "offline" instead of spinning.
+export const KEY_CHECK_TIMEOUT_MS = 10_000;
+// The gateway may queue a chat for up to 30 s before a slow local model answers.
+export const CHAT_TIMEOUT_MS = 180_000;
+
+export async function fetchWithTimeout(
+  fetchImpl: typeof fetch,
+  req: Request,
+  ms: number,
+): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetchImpl(new Request(req, { signal: ctrl.signal }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function checkKey(
+  base: string | null,
+  key: string,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = KEY_CHECK_TIMEOUT_MS,
+): Promise<KeyCheck> {
   if (!base) return { kind: "unconfigured" };
   if (!looksLikeAccessKey(key)) return { kind: "invalid" };
   let res: Response;
   try {
-    res = await fetchImpl(request(base, "whoami", key, { method: "GET" }));
+    res = await fetchWithTimeout(fetchImpl, request(base, "whoami", key, { method: "GET" }), timeoutMs);
   } catch {
     return { kind: "offline" };
   }
@@ -95,16 +120,19 @@ export async function sendChat(
   key: string,
   messages: ChatMessage[],
   fetchImpl: typeof fetch = fetch,
+  timeoutMs = CHAT_TIMEOUT_MS,
 ): Promise<ChatResult> {
   if (!base) return { kind: "unconfigured" };
   let res: Response;
   try {
-    res = await fetchImpl(
+    res = await fetchWithTimeout(
+      fetchImpl,
       request(base, "chat", key, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ messages }),
       }),
+      timeoutMs,
     );
   } catch {
     return { kind: "offline" };

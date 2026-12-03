@@ -72,16 +72,27 @@ export function parseRelease(body: unknown): ReleaseState {
   };
 }
 
-export async function latestRelease(repo: string, fetchImpl: typeof fetch = fetch): Promise<ReleaseState> {
+export const RELEASE_TIMEOUT_MS = 10_000;
+
+export async function latestRelease(
+  repo: string,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = RELEASE_TIMEOUT_MS,
+): Promise<ReleaseState> {
   let res: Response;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     res = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, {
       headers: { Accept: "application/vnd.github+json" },
       credentials: "omit",
+      signal: ctrl.signal,
     });
   } catch {
+    clearTimeout(timer);
     return { kind: "error", message: "Couldn't reach GitHub. Check your connection and try again." };
   }
+  clearTimeout(timer);
   if (res.status === 404) return { kind: "none" };
   if (res.status === 403 || res.status === 429) {
     return { kind: "error", message: "GitHub's rate limit was reached. Try again in a few minutes." };

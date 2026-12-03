@@ -57,3 +57,12 @@ test("platform detection and sizes", () => {
   assert.equal(formatSize(52_428_800), "50 MB");
   assert.equal(formatSize(0), "");
 });
+
+test("a stalled GitHub API gives an error state, not a spinner", async () => {
+  const hang = ((_u: RequestInfo | URL, init?: RequestInit) =>
+    new Promise<Response>((_, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+    })) as typeof fetch;
+  const r = await latestRelease("o/r", hang, 20);
+  assert.equal(r.kind, "error");
+});
