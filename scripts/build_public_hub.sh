@@ -106,5 +106,18 @@ if grep -rIlE -- '-----BEGIN [A-Z ]*PRIVATE KEY-----|lca_[fp]_[A-Za-z0-9_-]{32,}
   exit 1
 fi
 
-echo "==> done: upload the CONTENTS of $OUT (including .htaccess) to httpdocs"
-find "$OUT" -type f | sed "s#^$OUT/#  #" | sort
+VERSION_TAG="$(tr -d '[:space:]' < "$ROOT/VERSION" 2>/dev/null || echo dev)"
+ZIP="${ZIP:-$(dirname "$OUT")/lcacode-public-hub-v${VERSION_TAG}.zip}"
+echo "==> zip for Plesk (upload to httpdocs, then Extract): $ZIP"
+python3 - "$OUT" "$ZIP" <<'PY2'
+import sys, zipfile
+from pathlib import Path
+src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+dst.unlink(missing_ok=True)
+with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
+    for f in sorted(p for p in src.rglob("*") if p.is_file()):
+        z.write(f, f.relative_to(src).as_posix())  # paths at the zip root, .htaccess included
+PY2
+
+echo "==> done: upload the CONTENTS of $OUT (including .htaccess) to httpdocs, or the zip above"
+find "$OUT" -type f -printf '  %8s  %P\n' | sort -k2
