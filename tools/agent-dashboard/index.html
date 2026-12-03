@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Ops</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>Agent Ops</h1>
+      <p class="sub" id="goal">Loading…</p>
+    </div>
+    <div class="top-right">
+      <span class="pill" id="branch">—</span>
+      <span class="live" id="live" title="Refreshes every 3 seconds">live</span>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="card span2" aria-labelledby="h-plan">
+      <h2 id="h-plan">One-Plan</h2>
+      <div class="milestones" id="milestones"></div>
+      <div class="table-wrap"><table class="plan">
+        <thead><tr><th>Task</th><th>Owner</th><th>Status</th><th>Verify</th></tr></thead>
+        <tbody id="today"></tbody>
+      </table></div>
+    </section>
+
+    <section class="card" aria-labelledby="h-checks">
+      <h2 id="h-checks">Checks <span class="hint">read-only, run on click</span></h2>
+      <ul class="checks" id="checks"></ul>
+    </section>
+
+    <section class="card" aria-labelledby="h-queue">
+      <h2 id="h-queue">Approval queue <span class="hint">state changes wait for you</span></h2>
+      <div class="queue-add">
+        <select id="action-select" aria-label="Action"></select>
+        <button id="action-queue" type="button">Queue</button>
+      </div>
+      <ul class="queue" id="queue"></ul>
+    </section>
+
+    <section class="card" aria-labelledby="h-activity">
+      <h2 id="h-activity">Activity</h2>
+      <ol class="activity" id="activity"></ol>
+    </section>
+
+    <section class="card" aria-labelledby="h-repo">
+      <h2 id="h-repo">Repository</h2>
+      <p class="mono" id="head"></p>
+      <p class="muted" id="changes"></p>
+      <ol class="log mono" id="log"></ol>
+    </section>
+
+    <section class="card" aria-labelledby="h-ci">
+      <h2 id="h-ci">GitHub Actions</h2>
+      <ul class="ci" id="ci"></ul>
+    </section>
+
+    <section class="card" aria-labelledby="h-config">
+      <h2 id="h-config">Config &amp; flags <span class="hint">names only, never values</span></h2>
+      <ul class="flags" id="flags"></ul>
+      <h3>deploy/core/.env</h3>
+      <ul class="env" id="env"></ul>
+    </section>
+  </main>
+
+  <dialog id="output">
+    <form method="dialog">
+      <h2 id="output-title">Output</h2>
+      <pre id="output-body"></pre>
+      <button type="submit">Close</button>
+    </form>
+  </dialog>
+  <script src="/app.js"></script>
+</body>
+</html>
