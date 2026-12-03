@@ -115,3 +115,20 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+
+  core-image:
+    name: Domain B core image (build, smoke test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compose file is valid
+        working-directory: deploy/core
+        run: TUNNEL_TOKEN=ci docker compose --profile ollama config -q
+
+      - name: Build the image
+        run: docker build -f deploy/core/Dockerfile -t lca-core:local .
+
+      - name: Smoke test (loopback only, keys, CORS, read-only)
+        run: bash scripts/smoke_core_image.sh lca-core:local

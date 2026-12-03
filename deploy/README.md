@@ -9,6 +9,7 @@ Templates only. Nothing here deploys itself, and nothing here holds a secret.
 | `cloudflared/config.example.yml` | B | Tunnel: `core.lcacode.com` → the gated gateway on `127.0.0.1:8421`. Nothing else; the hub is on Plesk, not in the tunnel. |
 | `cloudflare/ZERO_TRUST.md` | A + B | Cloudflare dashboard setup: DNS, tunnel hostname, TLS, WAF, rate limit, Access. Check the result with `python3 scripts/check_edge.py`. |
 | `core/` (`compose.yml`, `Dockerfile`) | B | Layer 2: the gateway, the tunnel and (optionally) Ollama as one loopback-only container pod. No published ports. |
+| `CICD.md` | A + B | Layer 3: what CI checks, the approved FTPS deploy of the hub to Plesk, and `scripts/deploy_core.sh` for the pod. |
 
 ## Public hub (Domain A)
 
