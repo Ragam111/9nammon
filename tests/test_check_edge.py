@@ -116,6 +116,15 @@ class EdgeCheckTests(unittest.TestCase):
         self.assertFalse(any("reachable" in line for line in lines))
         self.assertTrue(all(line.startswith("ok") for line in lines if "retired" in line))
 
+    def test_only_hub_and_only_core(self):
+        items = ce.checks("lcacode.com", "core.lcacode.com")
+        hub = ce.select(items, "hub", "lcacode.com")
+        core = ce.select(items, "core", "lcacode.com")
+        self.assertTrue(hub and all(c.host == "lcacode.com" for c in hub))
+        self.assertTrue(core and not any(c.host == "lcacode.com" for c in core))
+        self.assertEqual(len(hub) + len(core), len(items))
+        self.assertEqual(ce.select(items, "all", "lcacode.com"), items)
+
 
 if __name__ == "__main__":
     unittest.main()

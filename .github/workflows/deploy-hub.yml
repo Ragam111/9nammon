@@ -1,0 +1,115 @@
+# Layer 3, Domain A: build the public hub and (optionally) publish it to Plesk httpdocs.
+#
+# build  : every push to main that touches the hub, or by hand. The Plesk zip is attached
+#          to the run as an artifact, so you can also download it and upload it yourself.
+# deploy : only when the repository variable HUB_DEPLOY is "ftps", and only after someone
+#          approves the "production" environment (Settings > Environments > production >
+#          Required reviewers). Mirrors the build to httpdocs over FTPS, deleting files that
+#          are not in the build (except .well-known/, which Let's Encrypt uses), then runs
+#          scripts/check_edge.py --only hub against the live site.
+#
+# Secrets (Settings > Secrets and variables > Actions, environment "production"):
+#   PLESK_FTP_HOST, PLESK_FTP_USER, PLESK_FTP_PASSWORD
+# Variables: HUB_DEPLOY=ftps (repository), PLESK_FTP_DIR (optional, default "httpdocs")
+# Nothing secret is ever written into the build: the hub is static files only.
+name: Deploy public hub
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/public-hub/**
+      - scripts/build_public_hub.sh
+      - VERSION
+      - .github/workflows/deploy-hub.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-hub
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build hub zip
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      zip: ${{ steps.zip.outputs.name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: apps/public-hub/package-lock.json
+
+      - name: Build (boundary check, lint, test, static-only check, zip)
+        run: bash scripts/build_public_hub.sh
+
+      - id: zip
+        run: echo "name=$(basename dist/lcacode-public-hub-v*.zip .zip)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.zip.outputs.name }}
+          path: dist/lcacode-public-hub-v*.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  deploy:
+    name: Publish to Plesk (FTPS)
+    needs: build
+    if: ${{ vars.HUB_DEPLOY == 'ftps' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: https://lcacode.com
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.zip }}
+
+      - name: Unpack
+        run: |
+          mkdir site
+          unzip -q lcacode-public-hub-v*.zip -d site
+          test -f site/index.html && test -f site/.htaccess && test -d site/assets
+
+      - name: Install lftp
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lftp
+
+      - name: Mirror to httpdocs
+        env:
+          HOST: ${{ secrets.PLESK_FTP_HOST }}
+          FTP_USER: ${{ secrets.PLESK_FTP_USER }}
+          LFTP_PASSWORD: ${{ secrets.PLESK_FTP_PASSWORD }}
+          DIR: ${{ vars.PLESK_FTP_DIR || 'httpdocs' }}
+        run: |
+          [ -n "$HOST" ] && [ -n "$FTP_USER" ] && [ -n "$LFTP_PASSWORD" ] || { echo "::error::set PLESK_FTP_HOST, PLESK_FTP_USER and PLESK_FTP_PASSWORD"; exit 1; }
+          # --delete removes files that are not in the build, so refuse anything but the web root.
+          case "${DIR%/}" in
+            httpdocs|*/httpdocs) ;;
+            *) echo "::error::PLESK_FTP_DIR must end in httpdocs (got '$DIR')"; exit 1 ;;
+          esac
+          # New assets first (no delete), so the old index.html never points at missing files.
+          lftp -u "$FTP_USER" --env-password "$HOST" -e "
+            set ftp:ssl-force true; set ftp:ssl-protect-data true; set ssl:verify-certificate true;
+            set net:max-retries 2; set net:timeout 20;
+            mirror --reverse --verbose site/assets/ ${DIR%/}/assets/;
+            mirror --reverse --delete --verbose --exclude-glob .well-known/ --exclude-glob .well-known site/ ${DIR%/}/;
+            bye"
+
+      - name: Check the live site
+        run: |
+          for i in 1 2 3; do
+            python3 scripts/check_edge.py --only hub && exit 0
+            sleep 20
+          done
+          exit 1

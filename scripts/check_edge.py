@@ -3,6 +3,7 @@
 
     python3 scripts/check_edge.py                 # lcacode.com / core.lcacode.com
     python3 scripts/check_edge.py --site example.com --core core.example.com
+    python3 scripts/check_edge.py --only hub      # just the Plesk site (used after a deploy)
 
 Read-only: it sends no key, no cookie and no login, only plain GET and OPTIONS requests,
 and never follows redirects. Each line says ok, FAIL or skip; the exit status is 1 if any
@@ -182,8 +183,18 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--site", default="lcacode.com")
     ap.add_argument("--core", default="core.lcacode.com")
+    ap.add_argument("--only", choices=("all", "hub", "core"), default="all",
+                    help="hub: only the static site; core: only core. and the retired hosts")
     args = ap.parse_args(argv)
-    return run(checks(args.site, args.core))
+    return run(select(checks(args.site, args.core), args.only, args.site))
+
+
+def select(items: list[Check], only: str, site: str) -> list[Check]:
+    if only == "hub":
+        return [c for c in items if c.host == site]
+    if only == "core":
+        return [c for c in items if c.host != site]
+    return items
 
 
 if __name__ == "__main__":
