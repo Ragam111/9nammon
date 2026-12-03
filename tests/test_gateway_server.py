@@ -287,6 +287,9 @@ class WorkspaceApiTests(unittest.TestCase):
 
         evil = {"Origin": "https://evil.example"}
         self.assertEqual(self.req("OPTIONS", "/api/chat", headers=evil)[0], 403)
+        # chat.lcacode.com is retired: not in the default allowlist any more
+        retired = {"Origin": "https://chat.lcacode.com", "Access-Control-Request-Method": "POST"}
+        self.assertEqual(self.req("OPTIONS", "/api/chat", headers=retired)[0], 403)
         status, headers, _ = self.chat({"messages": [{"role": "user", "content": "hi"}]}, evil)
         self.assertEqual(status, 403)
         self.assertNotIn("Access-Control-Allow-Origin", headers)
