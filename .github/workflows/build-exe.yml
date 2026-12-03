@@ -25,7 +25,7 @@ jobs:
           - { id: windows-x64, os: windows-latest, arch: x64 }
           - { id: windows-arm64, os: windows-11-arm, arch: arm64 }
           - { id: linux-x64, os: ubuntu-22.04, arch: x64 }       # glibc 2.35: runs on Ubuntu 22.04+
-          - { id: macos-arm64, os: macos-14, arch: arm64 }
+          - { id: macos-arm64, os: macos-15, arch: arm64 }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -84,7 +84,9 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/')
+    # Publish whatever platforms built, even if one runner failed: a missing macOS
+    # build should not hold back the Windows and Linux downloads.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/') }}
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -103,6 +105,10 @@ jobs:
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           ls -la files
+          if [ -z "$(ls -A files 2>/dev/null)" ]; then
+            echo "no platform built; nothing to release" >&2
+            exit 1
+          fi
           NOTES=$'Download the file for your system from lcacode.com/#/download or below.\n\n- **LCA-Desktop-windows-x64.exe** / **-windows-arm64.exe**: double-click to open the chat window.\n- **LCA-Desktop-linux-x64.tar.gz**: `tar -xzf` then run `./LCA-Desktop`.\n- **LCA-Desktop-macos-arm64.zip**: unzip, then right-click LCA-Desktop.app > Open the first time.\n- **TokenLCAlimit.exe**: GUI installer for a source install (needs Python + Ollama).\n\nCloud mode: add an OpenAI-compatible connection at /console. Private mode: install Ollama; nothing leaves your machine.\nThe builds are not code-signed yet, so Windows and macOS will warn the first time.'
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" files/* --clobber
