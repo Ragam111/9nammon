@@ -1,24 +1,19 @@
 """Placeholders for work this machine should not load yet.
 
-RAG / a vector database and an MCP server are out of scope. The classes exist
-so callers can depend on a stable name. Every method raises NotImplementedError.
-They do not allocate an index and they do not bind a port.
+An MCP server is out of scope: ``McpEndpoint`` exists so callers can depend on a
+stable name, and every method raises NotImplementedError without binding a port.
+
+``RagIndex`` used to be a stub here. It is now the stdlib BM25 index in
+``lca_core.rag`` (no vector DB, no model). It is re-exported under the old name.
 """
 
 from __future__ import annotations
 
+from lca_core.rag import RagIndex
+
 __all__ = ["McpEndpoint", "RagIndex"]
 
-_RAG = "RAG/vector DB is not enabled (8GB RAM budget)"
 _MCP = "MCP server is not enabled (no extra process)"
-
-
-class RagIndex:
-    def add(self, doc_id: str, text: str) -> None:
-        raise NotImplementedError(_RAG)
-
-    def query(self, text: str, k: int = 3) -> list:
-        raise NotImplementedError(_RAG)
 
 
 class McpEndpoint:

@@ -34,9 +34,9 @@ ROLES: dict[str, Role] = {
         key="new_bot",
         title="New Bot",
         duty="plugins/experimental extensions",
-        modules=("lca_core.stubs",),
-        handlers=("lca_core.stubs:RagIndex",),
-        notes="experimental hooks stay in-process; RAG and MCP stay stubs",
+        modules=("lca_core.stubs", "lca_core.rag"),
+        handlers=("lca_core.rag:RagIndex",),
+        notes="experimental hooks stay in-process; RAG is lexical BM25, MCP stays a stub",
     ),
     "uol_bot": Role(
         key="uol_bot",

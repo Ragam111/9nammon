@@ -6,7 +6,7 @@ Domain B = everything else that runs LCA: server.py, lca_core/, app/, org_store.
 Rules:
   A1  Domain A source imports only files inside apps/public-hub or npm packages.
   A2  Domain A never names a core host, port or module (no localhost gateway, no Ollama,
-      no lca_core, no relative /api/ calls). Its only backend is the external
+      no lca_core, no relative /api/ calls, no nginx proxy_pass). Its only backend is the external
       subscription service.
   B1  No Domain B Python file references Domain A.
   C1  The tier numbers Domain A shows match what the core enforces
@@ -24,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DOMAIN_A = ROOT / "apps" / "public-hub"
-A_SOURCES = ("src", "index.html", "vite.config.ts")
+A_SOURCES = ("src", "index.html", "vite.config.ts", "nginx.conf", "Dockerfile")
 A_EXTS = {".ts", ".tsx", ".js", ".jsx", ".css", ".html"}
 
 IMPORT_RE = re.compile(r"""(?:import|export)\s[^'"]*?from\s*['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)|@import\s+['"]([^'"]+)['"]""")
@@ -34,6 +34,7 @@ FORBIDDEN_A = [
     (re.compile(r"\b(?:server|org_store|lca_app|local_coder)\.py\b"), "core Python file"),
     (re.compile(r"""fetch\(\s*['"`]/api/"""), "same-origin /api call"),
     (re.compile(r"""['"`]/api/"""), "core /api path"),
+    (re.compile(r"^\s*proxy_pass\b"), "reverse proxy (Domain A serves static files only)"),
 ]
 SKIP_DIRS = {".git", "node_modules", "dist", ".venv", "__pycache__", "public-hub"}
 

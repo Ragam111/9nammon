@@ -47,7 +47,7 @@ Status: **exists** = in the repo and tested; **added** = this change; **open** =
 | 4 | Model selection + parameters | `app/providers/registry.py`, `app/model_backend.py`, `app/connections.py` | exists. Tier check on parameters is **open** |
 | 5 | Isolated workspace | `app/agent/tools.py` (`Sandbox`, path-confined), `app/folder_trust.py` | Directory isolation exists. Per-session containers are **open** |
 | 6 | Automated pipeline | `autopilot_loop.py`, `app/job_queue.py`, `app/agent/worker.py`, `app/agent/approvals.py` | exists. Approvals stay on purpose: risky tool calls still wait for a person |
-| 7 | RAG + context | `app/context_manager.py`, `app/chat_search.py` | Context budgeting exists. `lca_core/stubs.RagIndex` is a stub: retrieval is **open** |
+| 7 | RAG + context | `lca_core/rag.py` (`RagIndex`, `index_directory`), `app/context_manager.py`, `app/chat_search.py` | Lexical BM25 retrieval **added** (stdlib, code-aware tokenizer, no vector DB). Context budgeting exists. Wiring retrieval into chat/agent prompts and embedding-based retrieval are **open** |
 | 8 | Security, logging, RBAC | `org_store.py` (roles USER/ADMIN/CEO), `app/secret_store.py`, `lca_core/security.py`, `lca_core/logs.py` | exists |
 | 9 | CI/CD | `.github/workflows/ci.yml`, `build-exe.yml` | exists; this change adds the boundary check and the `public-hub` job |
 | 10 | Telemetry + feedback | `app/usage_store.py`, `app/stats_store.py`, `app/agent_eval.py`, `app/agent/stats.py` | exists. Feeding metrics back into routing is **open** |
@@ -87,6 +87,8 @@ are refused before the key store is touched. A broken key store returns 503 (fai
 - Replace the `RagIndex` stub (Layer 7).
 
 **DevOps / SecOps**
-- Put the tunnel hostname in front of the gated gateway only. Do not expose `:8420` directly.
+- Templates are in `deploy/` (see `deploy/README.md`): `apps/public-hub/Dockerfile` + `nginx.conf` (static, unprivileged nginx, CSP) and `deploy/cloudflared/config.example.yml`.
+- The tunnel template publishes only the gated gateway (`127.0.0.1:8421`) with a 404 catch-all. Do not add rules for `:8420` or `:11434`. Run it only after the gateway calls `AccessGate.check`.
+- Still open: a real hosting target for the hub, a filled tunnel config on the PC, and an image-publish CI step.
 - Payment is not live (`docs/USAGE_BILLING.md`); the hub says so in its footer. Remove that line once billing ships.
 - Per-session container isolation (Layer 5), if directory isolation is not enough.

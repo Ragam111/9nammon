@@ -1,0 +1,18 @@
+# Cloudflare Tunnel for the LCA core (Domain B). Copy to config.yml on the PC and fill
+# the two placeholders. Do not commit the filled file or the credentials JSON.
+#
+# Only the Access-Key-gated gateway (127.0.0.1:8421) is published. Never add rules for
+# the worker (:8420) or Ollama (:11434): they have no Access Key barrier of their own.
+
+tunnel: <TUNNEL_UUID>
+credentials-file: <PATH_TO_TUNNEL_CREDENTIALS_JSON>
+
+ingress:
+  - hostname: node.lcacode.com
+    service: http://127.0.0.1:8421
+    originRequest:
+      # Keep the gateway's origin check meaningful; do not rewrite Host.
+      connectTimeout: 10s
+      noTLSVerify: false
+  # Anything else, including unknown hostnames, gets a 404 at the edge.
+  - service: http_status:404
