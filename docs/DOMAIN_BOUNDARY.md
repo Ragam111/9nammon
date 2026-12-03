@@ -1,0 +1,92 @@
+# Domain A / Domain B boundary
+
+This document maps the LCA Enterprise Architecture Blueprint onto this repository. It
+records what exists, what this change added, and what is still open. No existing file
+was moved: the split is enforced by a check, not by a big-bang reshuffle.
+
+## The two domains
+
+| | Domain A: public hub | Domain B: LCA core |
+|---|---|---|
+| What | Overview, feature matrix, pricing, Access Key request | The product: chat, agents, cluster, gateway |
+| Where | `apps/public-hub/` (React 19 + Vite + Tailwind 4, static build) | `server.py`, `lca_core/`, `app/`, `org_store.py`, `local_dashboard/`, `apps/backend-frontend/` |
+| Talks to | The external subscription API only (`VITE_SUBSCRIPTION_API_URL`) | Local nodes, Ollama, Cloudflare Tunnel (`node.lcacode.com`) |
+| Holds state | None. No cookies (`credentials: "omit"`), no storage | Users, keys, sessions, usage, workspaces |
+| Entry rule | Open to everyone | Every route except `/auth/google` needs an Access Key (`lca_core/access_gate.py`) |
+
+The only link between them is a plain `<a href>` to `VITE_CORE_APP_URL`. A key reaches
+Domain B because the person pastes it there, never through shared code or a shared session.
+
+### How the split is enforced
+
+`scripts/check_domain_boundary.py` runs in CI (`ci.yml`, job `test`) and in the unit
+suite (`tests/test_domain_boundary.py`):
+
+| Rule | Fails when |
+|---|---|
+| A1 | A Domain A import resolves outside `apps/public-hub/` |
+| A2 | Domain A names a core host:port (`:8420`, `:8421`, `:11434`, `:8000`...), `lca_core`, a core `.py` file, or a relative `/api/` path |
+| B1 | Any Domain B Python file mentions `public-hub` / `public_hub` |
+| C1 | The tier limits or unit prices on the pricing page drift from `org_store.TIER_DAILY_LIMIT` / `app/usage_store.TIER_UNIT_PRICE` |
+
+Run it locally:
+
+```bash
+python scripts/check_domain_boundary.py
+```
+
+## The 10 layers
+
+Status: **exists** = in the repo and tested; **added** = this change; **open** = not built.
+
+| # | Layer | Where it lives | Status |
+|---|---|---|---|
+| 1 | Public SaaS perimeter | `apps/public-hub/` | **added**. Needs a real subscription API to issue keys (see Open work) |
+| 2 | Access Key handshake + Cloudflare gateway | `lca_core/access_gate.py` (key check), `org_store.verify_api_key` (key store), `app/cloud_tunnel.py` (tunnel) | Gate **added**; tunnel exists. The gateway file `app_server.py` / `lca_gateway.py` lives on the PC, not in this repo, so it still has to call `AccessGate.check` |
+| 3 | Node telemetry + gateway orchestration | `lca_core/router.py` (`cluster_status`), `app/cluster_router.py`, `app/cluster_sync.py`, `app/cluster_forward.py`, `app/lan_discovery.py` | exists |
+| 4 | Model selection + parameters | `app/providers/registry.py`, `app/model_backend.py`, `app/connections.py` | exists. Tier check on parameters is **open** |
+| 5 | Isolated workspace | `app/agent/tools.py` (`Sandbox`, path-confined), `app/folder_trust.py` | Directory isolation exists. Per-session containers are **open** |
+| 6 | Automated pipeline | `autopilot_loop.py`, `app/job_queue.py`, `app/agent/worker.py`, `app/agent/approvals.py` | exists. Approvals stay on purpose: risky tool calls still wait for a person |
+| 7 | RAG + context | `app/context_manager.py`, `app/chat_search.py` | Context budgeting exists. `lca_core/stubs.RagIndex` is a stub: retrieval is **open** |
+| 8 | Security, logging, RBAC | `org_store.py` (roles USER/ADMIN/CEO), `app/secret_store.py`, `lca_core/security.py`, `lca_core/logs.py` | exists |
+| 9 | CI/CD | `.github/workflows/ci.yml`, `build-exe.yml` | exists; this change adds the boundary check and the `public-hub` job |
+| 10 | Telemetry + feedback | `app/usage_store.py`, `app/stats_store.py`, `app/agent_eval.py`, `app/agent/stats.py` | exists. Feeding metrics back into routing is **open** |
+
+## Wiring the gate into the gateway (Layer 2)
+
+The gateway on the PC owns its request loop. Add the gate before `dispatch`:
+
+```python
+from lca_core.access_gate import AccessGate
+from lca_core.routes import dispatch
+import org_store
+
+gate = AccessGate(lambda raw: org_store.verify_api_key(PROJECT_ROOT, raw))
+
+def handle(method, path, headers, ctx):
+    decision = gate.check(headers, path)
+    if not decision.allowed:
+        return decision.response()          # 401 / 403 / 503, no key echoed
+    return dispatch(method, path, ..., ctx)
+```
+
+Clients send `Authorization: Bearer lca_f_...` (or `X-LCA-Access-Key`). Malformed keys
+are refused before the key store is touched. A broken key store returns 503 (fail closed).
+
+## Open work by stream
+
+**Frontend (Domain A)**
+- Pick and connect the subscription service; set `VITE_SUBSCRIPTION_API_URL`.
+- Hosting for the static build (`npm run build` → `apps/public-hub/dist/`).
+- Thai copy: the core UI is Thai-first; the hub is English-only today.
+
+**Backend (Domain B)**
+- Call `AccessGate.check` from `app_server.py` / `lca_gateway.py` on the PC.
+- The subscription service needs a way to mint keys; today only an ADMIN can call `org_store.create_api_key`. Decide whether it calls an admin endpoint on the core or the core pulls approved requests.
+- Check model parameters against the key's tier (Layer 4).
+- Replace the `RagIndex` stub (Layer 7).
+
+**DevOps / SecOps**
+- Put the tunnel hostname in front of the gated gateway only. Do not expose `:8420` directly.
+- Payment is not live (`docs/USAGE_BILLING.md`); the hub says so in its footer. Remove that line once billing ships.
+- Per-session container isolation (Layer 5), if directory isolation is not enough.

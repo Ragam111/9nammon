@@ -1,0 +1,132 @@
+"""Enforce the Domain A / Domain B split. Exit 1 on any violation.
+
+Domain A = apps/public-hub (public overview + subscription hub).
+Domain B = everything else that runs LCA: server.py, lca_core/, app/, org_store.py ...
+
+Rules:
+  A1  Domain A source imports only files inside apps/public-hub or npm packages.
+  A2  Domain A never names a core host, port or module (no localhost gateway, no Ollama,
+      no lca_core, no relative /api/ calls). Its only backend is the external
+      subscription service.
+  B1  No Domain B Python file references Domain A.
+  C1  The tier numbers Domain A shows match what the core enforces
+      (org_store.TIER_DAILY_LIMIT, app/usage_store.TIER_UNIT_PRICE).
+
+Usage: python scripts/check_domain_boundary.py
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DOMAIN_A = ROOT / "apps" / "public-hub"
+A_SOURCES = ("src", "index.html", "vite.config.ts")
+A_EXTS = {".ts", ".tsx", ".js", ".jsx", ".css", ".html"}
+
+IMPORT_RE = re.compile(r"""(?:import|export)\s[^'"]*?from\s*['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)|@import\s+['"]([^'"]+)['"]""")
+FORBIDDEN_A = [
+    (re.compile(r"(?:127\.0\.0\.1|localhost|0\.0\.0\.0):(?:84\d\d|11434|8000|8001|8010)\b"), "core host:port"),
+    (re.compile(r"\blca_core\b"), "lca_core module"),
+    (re.compile(r"\b(?:server|org_store|lca_app|local_coder)\.py\b"), "core Python file"),
+    (re.compile(r"""fetch\(\s*['"`]/api/"""), "same-origin /api call"),
+    (re.compile(r"""['"`]/api/"""), "core /api path"),
+]
+SKIP_DIRS = {".git", "node_modules", "dist", ".venv", "__pycache__", "public-hub"}
+
+
+def _a_files():
+    for name in A_SOURCES:
+        p = DOMAIN_A / name
+        if p.is_file():
+            yield p
+        elif p.is_dir():
+            yield from (f for f in p.rglob("*") if f.is_file() and f.suffix in A_EXTS)
+
+
+def check_domain_a() -> list[str]:
+    errors = []
+    root = DOMAIN_A.resolve()
+    for f in _a_files():
+        text = f.read_text(encoding="utf-8")
+        rel = Path("apps/public-hub") / f.relative_to(DOMAIN_A)
+        for m in IMPORT_RE.finditer(text):
+            spec = next(g for g in m.groups() if g)
+            if spec.startswith("."):
+                target = (f.parent / spec).resolve()
+                if root not in target.parents and target != root:
+                    errors.append(f"A1 {rel}: import '{spec}' leaves apps/public-hub")
+            elif spec.startswith("/"):
+                errors.append(f"A1 {rel}: absolute import '{spec}'")
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for pattern, label in FORBIDDEN_A:
+                if pattern.search(line):
+                    errors.append(f"A2 {rel}:{lineno}: {label}: {line.strip()[:100]}")
+    return errors
+
+
+def check_domain_b() -> list[str]:
+    errors = []
+    needle = re.compile(r"public[-_]hub")
+    for f in ROOT.rglob("*.py"):
+        if SKIP_DIRS.intersection(f.relative_to(ROOT).parts):
+            continue
+        if f.name in {"check_domain_boundary.py", "test_domain_boundary.py"}:
+            continue
+        for lineno, line in enumerate(f.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if needle.search(line):
+                errors.append(f"B1 {f.relative_to(ROOT)}:{lineno}: references Domain A")
+    return errors
+
+
+def _py_dict(path: Path, name: str) -> dict:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == name for t in node.targets):
+            return ast.literal_eval(node.value)
+    raise LookupError(f"{name} not found in {path}")
+
+
+def _ts_tier(text: str, tier: str, field: str) -> float | None:
+    block = re.search(r'id:\s*"%s"(.*?)\n\s*\}' % re.escape(tier), text, re.S)
+    if not block:
+        return None
+    m = re.search(r"%s:\s*([0-9.]+)" % field, block.group(1))
+    return float(m.group(1)) if m else None
+
+
+def check_catalog() -> list[str]:
+    errors = []
+    limits = _py_dict(ROOT / "org_store.py", "TIER_DAILY_LIMIT")
+    prices = _py_dict(ROOT / "app" / "usage_store.py", "TIER_UNIT_PRICE")
+    catalog = (DOMAIN_A / "src" / "lib" / "catalog.ts").read_text(encoding="utf-8")
+    for tier in sorted(set(limits) | set(prices)):
+        shown_limit = _ts_tier(catalog, tier, "dailyLimit")
+        shown_price = _ts_tier(catalog, tier, "unitPriceThb")
+        if shown_limit is None or shown_price is None:
+            errors.append(f"C1 catalog.ts has no complete entry for tier '{tier}'")
+            continue
+        if shown_limit != limits.get(tier):
+            errors.append(f"C1 tier '{tier}' dailyLimit {shown_limit:g} != org_store {limits.get(tier)}")
+        if abs(shown_price - prices.get(tier, -1)) > 1e-9:
+            errors.append(f"C1 tier '{tier}' unitPriceThb {shown_price:g} != usage_store {prices.get(tier)}")
+    return errors
+
+
+def run() -> list[str]:
+    return check_domain_a() + check_domain_b() + check_catalog()
+
+
+def main() -> int:
+    errors = run()
+    for e in errors:
+        print(e)
+    print("domain boundary: OK" if not errors else f"domain boundary: {len(errors)} violation(s)")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -24,6 +24,9 @@ jobs:
       - name: Lint (pyflakes)
         run: python -m pyflakes app/ server.py local_coder.py 2>&1 || true
 
+      - name: Domain boundary (Domain A / Domain B)
+        run: python scripts/check_domain_boundary.py
+
       - name: Unit tests
         run: python -m unittest discover -s tests -v
 
@@ -90,3 +93,25 @@ jobs:
           name: e2e-test-results
           path: apps/backend-frontend/frontend/test-results/
           if-no-files-found: ignore
+
+  public-hub:
+    name: Domain A public hub (typecheck, lint, test, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/public-hub
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: apps/public-hub/package-lock.json
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
