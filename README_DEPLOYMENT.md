@@ -3,7 +3,7 @@
 คู่มือนี้สำหรับ Windows 10 Pro x64, Intel Core i5-7400 (4C/4T), RAM 8GB, HDD หรือ SSD, การ์ดจอออนบอร์ด
 หน้าเว็บอยู่ใน `local_dashboard/web/`. สัญญาที่ `app_server.py` ต้องทำให้ตรงอยู่ที่ `docs/FRONTEND_BACKEND_CONTRACT.md`
 
-PR นี้ไม่แก้ `start-dashboard.cmd`, ไฟล์ `.ps1`, `dist/`, `downloads/`, `app_server.py`, `local_dashboard/server.py` หรือ `VERSION` (`0.3.4`)
+PR นี้ไม่แก้ `start-dashboard.cmd`, ไฟล์ `.ps1`, `dist/`, `downloads/`, `app_server.py`, `local_dashboard/server.py` หรือ `VERSION`
 
 ## ไฟล์ที่ต้องมีใน `local_dashboard/web/`
 
@@ -85,4 +85,4 @@ PR นี้ไม่แก้ `start-dashboard.cmd`, ไฟล์ `.ps1`, `dist
 - [ ] `#/nodes` เห็นพอร์ต 8420 (โหนดงาน) และ 8421 (แดชบอร์ด) เป็น `up` / `down` / `not implemented`
 - [ ] สลับแท็บเบราว์เซอร์ออกไปอย่างน้อย 10 วินาที แล้วกลับมา: ไม่มีการยิงรัวระหว่างที่แท็บถูกซ่อน
 - [ ] `#/ไม่มีหน้านี้` มีลิงก์กลับภาพรวม
-- [ ] `python -m unittest discover -s tests` ผ่าน และ `VERSION` ยังเป็น `0.3.4`
+- [ ] `python -m unittest discover -s tests` ผ่าน และ `VERSION` ตรงกับ tag ล่าสุด

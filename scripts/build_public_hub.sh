@@ -60,6 +60,14 @@ cat > "$OUT/.htaccess" <<EOF
 Options -Indexes
 DirectoryIndex index.html
 
+# Old or typed path links (/access, /new, /download, /how) go to the hash routes in one hop.
+# The target is "/#/...", which Apache never sees again, so this cannot loop.
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteRule ^(access|new|download)/?$ /#/\$1 [R=302,NE,L]
+  RewriteRule ^how/?$ /#features [R=302,NE,L]
+</IfModule>
+
 <IfModule mod_headers.c>
   Header always set Content-Security-Policy "${CSP}"
   Header always set X-Content-Type-Options "nosniff"

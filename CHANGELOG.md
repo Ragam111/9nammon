@@ -4,6 +4,19 @@
 
 Format: Keep a Changelog, SemVer. วันที่เป็นเวลาไทย (UTC+7)
 
+## [0.3.5] — 2026-12-03 (Desktop releases, lcacode.com workspace)
+
+### Added
+- Desktop builds for Windows x64, Windows ARM64, Linux x64 and macOS (Apple silicon), published
+  to GitHub Releases on a `v*` tag (`.github/workflows/build-exe.yml`).
+- lcacode.com workspace (`#/new`), access panel and download page reading the latest release.
+- Gateway `/api/whoami` and `/api/chat` for the workspace, with a CORS allowlist (`LCA_CORS_ORIGINS`).
+- Retrieved code (RAG) in chat prompts, off by default (`CHAT_RAG_ENABLED`).
+
+### Fixed
+- Gateway `/access` accepts a pasted key with stray spaces or quotes and explains the key shape.
+- macOS build moved to `macos-15`; a failed platform no longer blocks the whole release.
+
 ## [0.3.4] — 2026-11-05 (Test Coverage — router unit tests)
 
 ### Added
