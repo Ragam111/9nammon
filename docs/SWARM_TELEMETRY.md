@@ -54,3 +54,35 @@ Each finding has a `directive`, which the orchestrator passes to the Prompt Engi
 - USD figures are estimates (`authoritative` is false in `pricing.py`). A model with no price row is logged but left unpriced, and `usd_complete` is then false.
 - Telemetry is separate from billing: `usage_store` still meters Access Key usage.
 - The daemon only records and judges. It does not run agents or change prompts.
+
+## The tri-agent loop
+
+```bash
+python -m swarm_telemetry.loop --domain B --workspace lca_core \
+  --objective "Make RagIndex.query faster on 5,000 files" \
+  --provider ollama --model qwen2.5-coder:1.5b --rounds 3
+```
+
+Each round:
+
+1. **Prompt Engineer** compresses the objective, plus the last round's governance directives, into one task spec of at most 150 words.
+2. **Engineer** runs `app/agent/core.run` in a sandbox confined to `--workspace`.
+   - It can read files and list folders directly.
+   - File writes and commands are only *proposed*. They wait at `/dev` until a person approves them, as the rest of LCA already does.
+3. **Governance** reads `/api/governance` for the round. Each finding's directive becomes a constraint for the next Prompt Engineer call.
+
+The loop stops on the first of these:
+
+| Result | Meaning | Exit code |
+|---|---|---|
+| `done` | the Engineer finished and Governance found nothing | 0 |
+| `max_rounds` | `--rounds` used up (20 at most) | 0 |
+| `halted` | Governance flagged `--halt-after` rounds in a row (default 2) | 1 |
+| `telemetry_down` | the daemon could not be reached; no model was called | 1 |
+
+Notes:
+
+- If the daemon isn't running, the loop starts it on `127.0.0.1`.
+- A telemetry URL that isn't on loopback is refused.
+- Domain A runs must use a workspace inside the public-site folder. Domain B runs must use a folder inside the repo, outside it, and not the repo root, because the root would let the sandbox read Domain A.
+- Model calls go through `app/providers`, so API keys come from LCA's existing secret store. Ollama needs no key.
