@@ -145,6 +145,35 @@ def provider_brain(provider: str, model: str, project_root: Path = ROOT) -> Brai
     return call
 
 
+def check_model(provider: str, model: str, project_root: Path = ROOT, lister=None) -> None:
+    """Fail before round 1, with the fix, when a local Ollama model is not installed."""
+    if provider != "ollama":
+        return
+    if lister is None:
+        from app.providers.registry import get_provider
+        lister = get_provider(provider, project_root=project_root).list_models
+    try:
+        rows = lister()
+    except Exception as exc:  # noqa: BLE001
+        raise LoopError(f"cannot reach Ollama ({type(exc).__name__}). Start it with: ollama serve") from None
+    names = set()
+    for r in rows or []:
+        if isinstance(r, str):
+            name = r
+        elif isinstance(r, dict):
+            name = r.get("id") or r.get("name") or r.get("model") or ""
+        else:
+            name = getattr(r, "id", None) or getattr(r, "name", None) or ""
+        if name:
+            names.add(name)
+            if name.endswith(":latest"):
+                names.add(name[:-7])
+    if model not in names:
+        have = ", ".join(sorted(names)[:8]) or "none"
+        raise LoopError(f"Ollama model {model!r} is not installed. Run: ollama pull {model}  "
+                        f"(or pass --model one of: {have})")
+
+
 # --- loop ------------------------------------------------------------------------------------
 
 @dataclass
@@ -309,6 +338,7 @@ def main(argv=None) -> int:
     try:
         import os
         tel = Telemetry(a.telemetry, token=os.environ.get("SWARM_TELEMETRY_TOKEN") or None)
+        check_model(cfg.provider, cfg.model)
         report = run_loop(cfg, provider_brain(cfg.provider, cfg.model), tel)
     except LoopError as exc:
         print(f"swarm loop: {exc}", file=sys.stderr)

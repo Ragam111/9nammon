@@ -48,7 +48,7 @@ Status: **exists** = in the repo and tested; **added** = this change; **open** =
 | 4 | Model selection + parameters | `app/providers/registry.py`, `app/model_backend.py`, `app/connections.py`, `app/tier_params.py` | exists. Tier check **added** (`validate_params`: free caps max_tokens 2048 / num_ctx 8192, paid 8192 / 32768, unknown params rejected); not yet called from `server.py` chat handlers |
 | 5 | Isolated workspace | `app/agent/tools.py` (`Sandbox`, path-confined), `app/folder_trust.py` | Directory isolation exists. Per-session containers are **open** |
 | 6 | Automated pipeline | `autopilot_loop.py`, `app/job_queue.py`, `app/agent/worker.py`, `app/agent/approvals.py` | exists. Approvals stay on purpose: risky tool calls still wait for a person |
-| 7 | RAG + context | `lca_core/rag.py` (`RagIndex`, `index_directory`), `app/context_manager.py`, `app/chat_search.py` | Lexical BM25 retrieval **added** (stdlib, code-aware tokenizer, no vector DB), with a query cache, token-budgeted `context()`, incremental re-indexing and line chunks. Used by the swarm loop's Prompt Engineer. Wiring it into chat and embedding-based retrieval are **open** |
+| 7 | RAG + context | `lca_core/rag.py` (`RagIndex`, `index_directory`), `app/context_manager.py`, `app/chat_search.py` | Lexical BM25 retrieval **added** (stdlib, code-aware tokenizer, no vector DB), with a query cache, token-budgeted `context()`, incremental re-indexing and line chunks. Used by the swarm loop's Prompt Engineer and, when `CHAT_RAG_ENABLED` is on, by every chat turn (`app/chat_rag.py`). Embedding-based retrieval is **open** |
 | 8 | Security, logging, RBAC | `org_store.py` (roles USER/ADMIN/CEO), `app/secret_store.py`, `lca_core/security.py`, `lca_core/logs.py` | exists |
 | 9 | CI/CD | `.github/workflows/ci.yml`, `build-exe.yml` | exists; this change adds the boundary check and the `public-hub` job |
 | 10 | Telemetry + feedback | `swarm_telemetry/` (agent token ledger, governance findings, `docs/SWARM_TELEMETRY.md`), `app/usage_store.py`, `app/stats_store.py`, `app/agent_eval.py` | Ledger, budget checks, hard/soft halting and constraints carried between runs **added**. Writes and commands still wait for a person at `/dev` |
@@ -74,6 +74,20 @@ def handle(method, path, headers, ctx):
 Clients send `Authorization: Bearer lca_f_...` (or `X-LCA-Access-Key`). Malformed keys
 are refused before the key store is touched. A broken key store returns 503 (fail closed).
 
+## Retrieved code in chat (Layer 7)
+
+`app/chat_rag.py` finds the code that best matches the user's last message and adds it to the prompt as one extra system message. It covers `/api/chat`, `/api/chat/stream` and saved conversations (including regenerate and compare). It is off by default, because anyone with an Access Key on `core.lcacode.com` would see excerpts of the indexed folder.
+
+| Key (`config.json` or env) | Default | Meaning |
+|---|---|---|
+| `CHAT_RAG_ENABLED` | off | `1`, `true` or `yes` turns it on |
+| `CHAT_RAG_ROOT` | project root | folder to index |
+| `CHAT_RAG_BUDGET` | 600 | tokens of excerpts per turn; never more than 15% of `num_ctx`, never more than 4000 |
+
+- Not indexed: everything `app/context_manager.py` ignores (its defaults plus the folder's `.lcaignore`), and `.env*`, keys, certificates, databases, logs and `app_server.py`.
+- Guests never get retrieved code. A client can skip it for one request with `"rag": false`.
+- The index is rebuilt in memory at most every 30 s, and only changed files are re-read. If retrieval fails, the turn goes out without it.
+
 ## Open work by stream
 
 **Frontend (Domain A)**
@@ -85,7 +99,6 @@ are refused before the key store is touched. A broken key store returns 503 (fai
 - Copy `deploy/gateway/app_server.example.py` to `app_server.py` on the PC (it already calls the gate).
 - The subscription service needs a way to mint keys; today only an ADMIN can call `org_store.create_api_key`. Decide whether it calls an admin endpoint on the core or the core pulls approved requests.
 - Check model parameters against the key's tier (Layer 4).
-- Feed `RagIndex.context` into chat prompts (Layer 7).
 
 **DevOps / SecOps**
 - Templates are in `deploy/` (see `deploy/README.md`): `apps/public-hub/Dockerfile` + `nginx.conf` (static, unprivileged nginx, CSP) and `deploy/cloudflared/config.example.yml`.

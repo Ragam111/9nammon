@@ -44,6 +44,7 @@ from app import support_store  # noqa: E402  (รับเรื่อง suppor
 from app import dataset_store  # noqa: E402  (เก็บตัวอย่างไว้ทำ dataset fine-tune, SQLite)
 from app import config_manager  # noqa: E402  (อ่าน flag COLLECT_TRAINING_DATA จาก config.json)
 from app import resource_budget  # noqa: E402  (ก้านสมอง: เลือกโมเดล/backend ตาม RAM)
+from app import chat_rag  # noqa: E402  (RAG: แนบโค้ดที่เกี่ยวข้องเข้า chat prompt, ปิดเป็นค่าเริ่มต้น)
 from app import model_backend  # noqa: E402  (adapter: Ollama / OpenAI-compatible สลับด้วย config)
 from app import chat_hub  # noqa: E402  (chat hub: providers + conversation DB; fallback ยังเป็น model_backend)
 from app import cluster_store  # noqa: E402  (ทะเบียน + มอนิเตอร์ health ของหลาย node)
@@ -2100,6 +2101,10 @@ def make_handler(project_root: Path, auth_token: Optional[str],
             # ให้ server แทรกให้เองตาม lang ที่เลือก
             if messages and (not isinstance(messages[0], dict) or messages[0].get("role") != "system"):
                 messages = [{"role": "system", "content": get_system_prompt(lang)}] + messages
+            # Layer 7: retrieved project code as one extra system message (off unless
+            # CHAT_RAG_ENABLED). Saved conversations get it in chat_hub instead.
+            if not hub["conversation_id"] and data.get("rag") is not False:
+                messages = chat_rag.augment(project_root, ident, messages, num_ctx)
             return model, messages, num_ctx, hub
 
         def _chat_finalize(self, ident, model, messages, reply):

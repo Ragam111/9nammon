@@ -378,6 +378,8 @@ def _run_assistant(handler, project_root, ident, *, conversation_id, parent_id, 
     transcript = _transcript(project_root, conversation_id, parent_id, lang)
     if not any(m["role"] in ("user", "assistant") for m in transcript):
         raise ChatStoreError("ยังไม่มีข้อความที่จะส่งให้โมเดล")
+    from app import chat_rag  # lazy: keeps chat_hub importable without lca_core on sys.path
+    transcript = chat_rag.augment(project_root, ident, transcript, num_ctx)
 
     opened = {"sent": False}
 

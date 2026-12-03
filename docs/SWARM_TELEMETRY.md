@@ -91,6 +91,7 @@ The loop stops on the first of these:
 Notes:
 
 - If the daemon isn't running, the loop starts it on `127.0.0.1`.
+- With `--provider ollama`, the loop checks that the model is installed before round 1. If it isn't, it exits with code 2 and prints the `ollama pull` command and the models you do have.
 - A telemetry URL that isn't on loopback is refused.
 - Domain A runs must use a workspace inside the public-site folder. Domain B runs must use a folder inside the repo, outside it, and not the repo root, because the root would let the sandbox read Domain A.
 - Model calls go through `app/providers`, so API keys come from LCA's existing secret store. Ollama needs no key.
