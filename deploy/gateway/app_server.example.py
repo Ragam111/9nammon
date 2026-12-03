@@ -28,7 +28,7 @@ What it does, per request:
    against the key's tier, take one unit of daily quota per answered chat, and
    run one generation at a time (``LCA_CHAT_CONCURRENCY``, default 1).
 7. CORS: only origins in ``LCA_CORS_ORIGINS`` (default: https://lcacode.com,
-   https://www.lcacode.com, https://chat.lcacode.com) may call ``/api/*`` from a
+   https://www.lcacode.com; chat.lcacode.com is retired) may call ``/api/*`` from a
    browser. Cross-origin calls never use the ``lca_sid`` cookie: the key must come
    in the header, so another site cannot ride a logged-in browser.
 
@@ -83,7 +83,7 @@ MAX_MESSAGE_CHARS = 16_000
 MAX_MODEL_NAME = 128
 CHAT_PATH = "/api/chat"
 WHOAMI_PATH = "/api/whoami"
-DEFAULT_CORS_ORIGINS = "https://lcacode.com,https://www.lcacode.com,https://chat.lcacode.com"
+DEFAULT_CORS_ORIGINS = "https://lcacode.com,https://www.lcacode.com"
 CORS_ALLOW_HEADERS = "Authorization, X-LCA-Access-Key, Content-Type"
 CHAT_SYSTEM_PROMPT = ("You are Local Code Assistant, a concise coding assistant. Answer in the user's "
                       "language. Use code blocks for code. Say when you are unsure.")
