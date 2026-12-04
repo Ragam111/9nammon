@@ -1,0 +1,11 @@
+# Copy to %UserProfile%\.wslconfig on Windows (e.g. C:\Users\<you>\.wslconfig),
+# then run `wsl --shutdown` in PowerShell and start WSL again.
+#
+# Budget for an 8 GB PC: leave ~3 GB to Windows, give WSL2 5 GB. Inside it the pod
+# uses at most core 512m + tunnel 128m + Ollama 3g (deploy/core/compose.yml).
+# With 5 GB, app/resource_budget.py can never choose qwen2.5-coder:7b (needs ~6.2 GB
+# free), so the gateway stays on qwen2.5-coder:1.5b / 0.5b.
+[wsl2]
+memory=5GB
+processors=4
+swap=4GB
