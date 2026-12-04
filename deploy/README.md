@@ -133,6 +133,8 @@ The host and the LAN cannot reach either port: test it with `curl http://127.0.0
 on the host, which must fail. `tests/test_core_compose.py` fails if anyone adds `ports:`.
 
 1. Stop the old gateway and any `cloudflared` running on the host.
+   On an 8 GB PC, first copy `core/wslconfig.example` to `%UserProfile%\.wslconfig` (WSL2 capped
+   at 5 GB) and run `wsl --shutdown`; the pod's defaults then fit (Ollama 3g, core 512m, tunnel 128m).
 2. In Zero Trust > Networks > Tunnels > your tunnel, choose **Docker** and copy the long
    token after `--token`. The public hostname stays `core` → `HTTP` `localhost:8421`.
 3. Make the env file and the data folder (both git-ignored):

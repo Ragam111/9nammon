@@ -57,6 +57,16 @@ class CoreComposeTests(unittest.TestCase):
         user = re.search(r'user:\s*"([^"]+)"', self.services["core"]).group(1)
         self.assertNotRegex(user, r"^(0|root)\b|:-0\}", "compose must not run the gateway as root")
 
+    def test_memory_fits_an_8gb_host(self):
+        def gib(v):
+            n, unit = float(v[:-1]), v[-1].lower()
+            return n / 1024 if unit == "m" else n
+        limits = [re.search(r"mem_limit:\s*(?:\$\{OLLAMA_MEM_LIMIT:-)?(\d+[mg])", self.services[s]).group(1)
+                  for s in ("core", "tunnel", "ollama")]
+        self.assertLessEqual(sum(gib(v) for v in limits), 4.0, f"pod defaults {limits} exceed the 8 GB budget")
+        wsl = (CORE / "wslconfig.example").read_text(encoding="utf-8")
+        self.assertIn("memory=5GB", wsl)
+
     def test_images_are_pinned(self):
         for image in re.findall(r"image:\s*(\S+)", self.compose):
             if image == "lca-core:local":
