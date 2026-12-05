@@ -15,6 +15,9 @@ x-hardening: &hardening
   restart: unless-stopped
   security_opt: ["no-new-privileges:true"]
   cap_drop: [ALL]
+  logging:                      # a crash loop must not fill the 8 GB laptop's disk
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
 
 services:
   core:
@@ -30,11 +33,17 @@ services:
     environment:
       LCA_CORS_ORIGINS: ${LCA_CORS_ORIGINS:-https://lcacode.com,https://www.lcacode.com}
       LCA_CHAT_CONCURRENCY: ${LCA_CHAT_CONCURRENCY:-1}
+      LCA_OLLAMA_TIMEOUT_S: ${LCA_OLLAMA_TIMEOUT_S:-95}
       LCA_ISSUANCE_SECRET: ${LCA_ISSUANCE_SECRET:-}
+      # cloudflared's metrics listener in this namespace; /healthz reports tunnel readiness
+      LCA_TUNNEL_METRICS: 127.0.0.1:20241
     volumes:
       - ${LCA_DATA_DIR:-./data}:/data
+    # /healthz fails (503) when org.json and its backup are unreadable or a chat holds the
+    # slot past its timeout. Docker only marks the container unhealthy; scripts/watchdog_core.sh
+    # (cron in WSL) restarts it and re-joins the sidecars to the new namespace.
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8421/access', timeout=3)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8421/healthz', timeout=3)"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -45,6 +54,8 @@ services:
     <<: *hardening
     image: cloudflare/cloudflared:2026.12.0
     network_mode: service:core
+    # The image is distroless (no shell), so it has no healthcheck here: core's /healthz
+    # probes 127.0.0.1:20241/ready in the shared namespace and the watchdog recreates the tunnel.
     command: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:20241", "run"]
     environment:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN in deploy/core/.env (Zero Trust > Tunnels > your tunnel > Docker)}

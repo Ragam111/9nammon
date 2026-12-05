@@ -5,7 +5,8 @@
 #
 # Starts the gateway with a throwaway org (read-only root, no capabilities, non-root),
 # then checks from a sidecar in the same network namespace (where cloudflared sits):
-# 401 without a key, 200 with one, CORS only for lcacode.com. It also checks that the
+# 401 without a key, 200 with one, CORS only for lcacode.com, /healthz, and /api/chat
+# (no Ollama here: a clean 502 that costs no quota; big models refused). It also checks that the
 # gateway cannot be reached from outside its namespace. Cleans up after itself.
 set -euo pipefail
 
@@ -34,13 +35,21 @@ docker run -d --name "$NAME" --user "$USER_ID" --read-only --tmpfs /tmp \
   --cap-drop ALL --security-opt no-new-privileges:true -v "$DATA:/data" "$IMAGE" >/dev/null
 
 PROBE='
-import os, sys, time, urllib.request as u
-def go(path, method="GET", h=None):
-    r = u.Request("http://127.0.0.1:8421" + path, method=method, headers=h or {})
+import json, os, sys, time, urllib.request as u
+def go(path, method="GET", h=None, body=None):
+    r = u.Request("http://127.0.0.1:8421" + path, method=method, headers=h or {}, data=body)
     try:
-        x = u.urlopen(r, timeout=5); return x.status, x.headers
+        x = u.urlopen(r, timeout=15); return x.status, x.headers, x.read()
     except u.HTTPError as e:
-        return e.code, e.headers
+        return e.code, e.headers, e.read()
+def chat(model):
+    body = json.dumps({"messages": [{"role": "user", "content": "hi"}], "model": model}).encode()
+    status, _, data = go("/api/chat", "POST", {"Authorization": "Bearer " + key,
+                                               "Content-Type": "application/json"}, body)
+    return status, json.loads(data or b"{}")
+def used():
+    rec = next(iter(json.load(open("/data/org.json"))["api_keys"].values()))
+    return rec.get("used_today", 0)
 for _ in range(30):
     try:
         go("/access"); break
@@ -50,7 +59,14 @@ else:
     sys.exit("gateway did not start")
 key = open("/data/key.txt").read()
 pre = {"Access-Control-Request-Method": "POST"}
+health = go("/healthz")
+before = used()
+no_model = chat("qwen2.5-coder:1.5b")
 checks = [
+    ("healthz answers 200 with a readable store", health[0] == 200 and json.loads(health[2])["store"] == "ok"),
+    ("chat without Ollama is a clean 502", no_model == (502, {"error": "model_unavailable", "model": "qwen2.5-coder:1.5b"})),
+    ("a failed chat costs no quota", used() == before),
+    ("chat refuses a 7b model", chat("qwen2.5-coder:7b")[0] == 400),
     ("whoami without a key", go("/api/whoami")[0] == 401),
     ("whoami with a key", go("/api/whoami", h={"Authorization": "Bearer " + key})[0] == 200),
     ("preflight from the hub", go("/api/chat", "OPTIONS", {"Origin": "https://lcacode.com", **pre})[1].get("Access-Control-Allow-Origin") == "https://lcacode.com"),

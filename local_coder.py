@@ -235,7 +235,7 @@ def get_tuning_options(num_ctx: int) -> dict:
 
 
 def call_ollama(model: str, messages: list, num_ctx: int = 8192,
-                options: Optional[dict] = None) -> str:
+                options: Optional[dict] = None, timeout: float = 300) -> str:
     opts = get_tuning_options(num_ctx)
     if options:
         opts.update(options)  # เช่น {"temperature": 0} สำหรับ eval ให้ผลนิ่ง (reproducible)
@@ -251,7 +251,7 @@ def call_ollama(model: str, messages: list, num_ctx: int = 8192,
         headers={"Content-Type": "application/json"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=300) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
     except urllib.error.URLError as e:
         print(f"[error] ต่อ Ollama ไม่ได้: {e}")

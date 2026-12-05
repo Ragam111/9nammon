@@ -7,6 +7,8 @@ about a typo instead of getting defaults. Pure, no I/O.
 
 from __future__ import annotations
 
+import math
+
 __all__ = ["ALLOWED_PARAMS", "TIER_LIMITS", "validate_params"]
 
 TIER_LIMITS = {
@@ -20,7 +22,8 @@ _DEFAULTS = {"temperature": 0.2, "top_p": 1.0}
 
 
 def _is_number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    # NaN / Infinity (and 1e400, which parses to inf) are not usable numbers
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def validate_params(tier: str, params: dict | None):

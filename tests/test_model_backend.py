@@ -25,7 +25,7 @@ class OllamaBackendTest(unittest.TestCase):
     def test_generate_passes_through(self):
         b = mb.OllamaBackend()
         with mock.patch.object(mb, "call_ollama",
-                               lambda model, messages, num_ctx=8192, options=None: f"R:{model}"):
+                               lambda model, messages, num_ctx=8192, options=None, timeout=None: f"R:{model}"):
             self.assertEqual(b.generate("qwen2.5-coder:0.5b", [{"role": "user", "content": "hi"}]),
                              "R:qwen2.5-coder:0.5b")
 
@@ -145,7 +145,7 @@ class GetBackendTest(unittest.TestCase):
     def test_module_generate_uses_selected_backend(self):
         # default ollama -> generate() ไปเรียก call_ollama (mock ไว้)
         with mock.patch.object(mb, "call_ollama",
-                               lambda model, messages, num_ctx=8192, options=None: "OK"):
+                               lambda model, messages, num_ctx=8192, options=None, timeout=None: "OK"):
             self.assertEqual(mb.generate(self.root, "m", [{"role": "user", "content": "x"}]), "OK")
 
     def test_module_generate_stream_yields_from_backend(self):

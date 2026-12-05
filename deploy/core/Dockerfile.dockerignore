@@ -12,3 +12,5 @@
 **/*.pyc
 **/.env
 **/org.json
+**/org.json.*
+**/.org.*

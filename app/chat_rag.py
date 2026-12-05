@@ -41,6 +41,8 @@ MAX_QUERY_CHARS = 2000
 EXTRA_IGNORE = (
     ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.crt", "id_rsa*", "id_ed25519*",
     "*.db", "*.sqlite", "*.sqlite3", "*.log", ".lca_sessions*", "app_server.py",
+    # keys, users and quota live here: never hand them to a chat
+    "org.json", "org.json.*", ".org.*", "usage_quotas.json",
 )
 HEADER = ("Relevant code from the project, retrieved for this question. Excerpts may be partial. "
           "Cite the file path when you use one; say so if none of it applies.")

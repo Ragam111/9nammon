@@ -61,6 +61,31 @@ the pod and waits for the healthcheck. If the new gateway is unhealthy, it puts 
 previous image (`lca-core:previous`) back. Ollama is included when `deploy/core/.env` has
 `COMPOSE_PROFILES=ollama`. Then check the edge with `python3 scripts/check_edge.py --only core`.
 
+### Self-healing (watchdog)
+
+The core healthcheck calls `GET /healthz`. It answers 503 when `org.json` and its backup
+`org.json.bak` are both unreadable, or when a chat has held the model slot for more than
+150 s. It also reports whether Ollama is reachable and whether the tunnel is connected,
+but those two never make core unhealthy. Docker only *marks* a container unhealthy; it
+does not restart it. `scripts/watchdog_core.sh` closes that gap:
+
+- core unhealthy or stopped: restart core, then recreate `tunnel` (and `ollama`), which
+  lose their network when core restarts;
+- core healthy but the tunnel not ready: recreate `tunnel`;
+- at most one repair every 5 minutes (`LCA_WATCHDOG_COOLDOWN_S`); `--dry-run` only prints.
+
+Run it every 2 minutes from cron inside WSL (`crontab -e`; with systemd off, start cron
+with `sudo service cron start`):
+
+```bash
+*/2 * * * * cd ~/9nammon-git && bash scripts/watchdog_core.sh >> ~/lca-watchdog.log 2>&1
+```
+
+Chat limits that keep one answer inside Cloudflare's 100 s window: answers stop at 600
+tokens, every tier uses `num_ctx` 8192, only `qwen2.5-coder:1.5b` (default) and
+`qwen2.5-coder:0.5b` are accepted, and the model call times out at 95 s
+(`LCA_OLLAMA_TIMEOUT_S`). Quota is reserved first and refunded when no answer is delivered.
+
 ## Desktop releases
 
 Unchanged: wait until the release commit is on `main`, check `git log --oneline -1`, then
