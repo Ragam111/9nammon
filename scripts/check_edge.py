@@ -95,6 +95,16 @@ def gateway_needs_key(r: Reply):
     return "FAIL", _status(r)
 
 
+def public_health(r: Reply):
+    if r.status in (200, 503) and r.body.lstrip().startswith(b"{"):
+        return "ok", f"{r.status}, the hub can show node status"
+    if r.status in BACKEND_DOWN:
+        return "ok", f"{r.status}, backend off (the hub shows 'offline')"
+    if r.status in (302, 403) and "cloudflareaccess.com" in r.headers.get("location", ""):
+        return "FAIL", "Access login in front of /api/health: add it to the Bypass application (6.1)"
+    return "FAIL", _status(r)
+
+
 def preflight_allowed(origin: str):
     def judge(r: Reply):
         if r.status in BACKEND_DOWN:
@@ -153,6 +163,7 @@ def checks(site: str, core: str) -> list[Check]:
         Check("hub hides .htaccess", site, "/.htaccess", hidden),
         Check("hub hides .env", site, "/.env", hidden),
         Check("core /api/whoami without a key", core, "/api/whoami", gateway_needs_key),
+        Check("core /api/health is public", core, "/api/health", public_health),
         Check("core preflight from the hub", core, "/api/chat", preflight_allowed(hub_origin), "OPTIONS",
               {"Origin": hub_origin, **cors}),
         Check("core preflight from another site", core, "/api/chat", preflight_refused, "OPTIONS",
