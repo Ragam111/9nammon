@@ -29,6 +29,8 @@ Interface หลักที่ server.py เรียกใช้:
     verify_api_key(project_root, raw_key) -> dict | None            # คืน record (ไม่มี hash)
     revoke_api_key(project_root, key_id, actor_role) -> bool
     consume_quota(project_root, key_id) -> tuple[bool, int]         # (ผ่านไหม, เหลือเท่าไร)
+    refund_quota(project_root, key_id) -> None                      # คืน 1 หน่วยเมื่องานล้มเหลว
+    store_health(project_root) -> dict                              # อ่าน org.json ได้ไหม (healthcheck)
     list_api_keys(project_root) -> list[dict]                       # ไม่คืน key/hash
 """
 
@@ -40,22 +42,59 @@ import os
 import secrets
 import tempfile
 import threading
+
+try:  # file lock between processes (gateway container + console/CLI on the same /data)
+    import fcntl
+except ImportError:  # Windows: thread lock only
+    fcntl = None
 from datetime import date, datetime
 from pathlib import Path
 
 ORG_FILE_NAME = "org.json"
+BACKUP_SUFFIX = ".bak"          # org.json.bak = the last good copy before each write
+LOCK_FILE_NAME = ".org.lock"
 
 # server รันบน ThreadingHTTPServer → การ read-modify-write org.json ต้องกันชนกัน
 # ไม่งั้น request พร้อมกันทำให้ quota เพี้ยนหรือเขียนทับกันหาย (lost update)
 _lock = threading.RLock()
+_depth = threading.local()
+
+
+def _file_lock(project_root):
+    """flock on <project_root>/.org.lock, or None when it cannot be taken (no fcntl,
+    read-only folder). Serialises writers in other processes too."""
+    if fcntl is None or not isinstance(project_root, (str, os.PathLike)):
+        return None
+    try:
+        fd = os.open(os.path.join(os.fspath(project_root), LOCK_FILE_NAME), os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
 
 
 def _synchronized(fn):
-    """ครอบฟังก์ชันที่ทำ read-modify-write org.json ให้ทำทีละตัว (atomic ต่อ process)"""
+    """ครอบฟังก์ชันที่ทำ read-modify-write org.json ให้ทำทีละตัว: lock ระหว่าง thread
+    และ flock ระหว่าง process (กัน key ใหม่หายเมื่อ console เขียนพร้อม gateway)"""
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         with _lock:
-            return fn(*args, **kwargs)
+            outer = getattr(_depth, "n", 0) == 0
+            fd = _file_lock(args[0] if args else kwargs.get("project_root")) if outer else None
+            _depth.n = getattr(_depth, "n", 0) + 1
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                _depth.n -= 1
+                if fd is not None:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    finally:
+                        os.close(fd)
     return wrapper
 
 # ลำดับชั้นบทบาท — ตัวเลขมากกว่า = สิทธิ์สูงกว่า
@@ -80,44 +119,91 @@ def _org_path(project_root: Path) -> Path:
     return project_root / ORG_FILE_NAME
 
 
-def _load(project_root: Path) -> dict:
-    """อ่าน org.json — ไม่มีไฟล์คืนโครงว่าง, ไฟล์เสียเตือนแล้วคืนโครงว่าง (ไม่ crash)"""
-    path = _org_path(project_root)
-    if not path.exists():
-        return {"users": {}, "api_keys": {}}
+def _backup_path(project_root: Path) -> Path:
+    return project_root / (ORG_FILE_NAME + BACKUP_SUFFIX)
+
+
+def _read_json(path: Path):
+    """dict จากไฟล์ หรือ None ถ้าอ่าน/parse ไม่ได้ หรือไม่ใช่ object"""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        print(f"[org][warn] อ่าน {ORG_FILE_NAME} ไม่ได้: {e} — ถือว่าว่างเปล่า")
-        return {"users": {}, "api_keys": {}}
-    if not isinstance(data, dict):
-        print(f"[org][warn] {ORG_FILE_NAME} รูปแบบผิด — ถือว่าว่างเปล่า")
-        return {"users": {}, "api_keys": {}}
+    except (OSError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _load_with_source(project_root: Path) -> tuple:
+    """(data, source): source = "org.json" | "backup" | "missing" | "unreadable" """
+    path = _org_path(project_root)
+    if not path.exists() and not _backup_path(project_root).exists():
+        return {"users": {}, "api_keys": {}}, "missing"
+    data = _read_json(path)
+    source = ORG_FILE_NAME
+    if data is None:
+        data = _read_json(_backup_path(project_root))
+        source = "backup"
+        if data is None:
+            print(f"[org][warn] อ่าน {ORG_FILE_NAME} และไฟล์สำรองไม่ได้ — ถือว่าว่างเปล่า")
+            return {"users": {}, "api_keys": {}}, "unreadable"
+        print(f"[org][warn] {ORG_FILE_NAME} เสีย — ใช้ {ORG_FILE_NAME}{BACKUP_SUFFIX} แทน")
     data.setdefault("users", {})
     data.setdefault("api_keys", {})
-    return data
+    return data, source
 
 
-def _save(project_root: Path, data: dict) -> None:
-    # เขียนแบบ atomic (temp + os.replace) เพื่อให้ผู้อ่านพร้อมกันเห็นไฟล์เก่าหรือใหม่เต็มๆ
-    # เสมอ ไม่เห็นไฟล์ครึ่งๆ กลางๆ (กัน JSON พังตอนอ่านชนกับตอนเขียน)
+def store_health(project_root: Path) -> dict:
+    """สำหรับ /healthz: ok=False เมื่อทั้ง org.json และไฟล์สำรองอ่านไม่ได้ (ทุก key จะถูกปฏิเสธ)"""
+    _data, source = _load_with_source(Path(project_root))
+    return {"ok": source != "unreadable", "source": source}
+
+
+def _load(project_root: Path) -> dict:
+    """อ่าน org.json — ไม่มีไฟล์คืนโครงว่าง, ไฟล์เสียใช้ org.json.bak, เสียทั้งคู่คืนโครงว่าง (ไม่ crash)"""
+    return _load_with_source(project_root)[0]
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    """temp + fsync + os.replace + fsync โฟลเดอร์: ไฟดับกลางคันได้ไฟล์เก่าหรือใหม่ ไม่ใช่ 0 byte"""
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".org.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    if hasattr(os, "O_DIRECTORY"):
+        try:
+            dfd = os.open(str(path.parent), os.O_RDONLY | os.O_DIRECTORY)
+        except OSError:
+            return
+        try:
+            os.fsync(dfd)
+        except OSError:
+            pass
+        finally:
+            os.close(dfd)
+
+
+def _save(project_root: Path, data: dict) -> bool:
+    # เขียนแบบ atomic และเก็บสำเนาที่ดีล่าสุดไว้ใน org.json.bak ก่อนแทนที่ (ไม่เอาไฟล์ที่เสียไปทับ
+    # สำเนา) — คืน False ถ้าบันทึกไม่ได้ (เช่นดิสก์เต็ม) ให้ผู้เรียกรู้
     path = _org_path(project_root)
     try:
-        fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".org.", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, path)
-        except OSError:
-            # เก็บกวาด temp ถ้าเขียน/replace ไม่สำเร็จ
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+        current = _read_json(path) if path.exists() else None
+        if current is not None:
+            _write_atomic(_backup_path(project_root), json.dumps(current, ensure_ascii=False, indent=2))
+        _write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2))
+        return True
     except OSError as e:
         # fail loud (Rule 14) แต่ไม่ทำโปรแกรมพัง — ผู้เรียกจะเห็นว่า state ไม่ถูกบันทึก
         print(f"[org][error] เขียน {ORG_FILE_NAME} ไม่ได้: {e}")
+        return False
 
 
 # ---------- password hashing ----------
@@ -372,8 +458,22 @@ def consume_quota(project_root: Path, key_id: str) -> tuple:
         return (False, 0)
 
     rec["used_today"] += 1
-    _save(project_root, data)
+    if not _save(project_root, data):
+        return (False, 0)  # บันทึกการหักไม่ได้ = ไม่ให้ผ่าน (fail closed)
     return (True, limit - rec["used_today"])
+
+
+@_synchronized
+def refund_quota(project_root: Path, key_id: str) -> None:
+    """คืน 1 หน่วยที่ consume_quota หักไว้ เมื่องานนั้นล้มเหลว (backend ล่ม, client หลุด, คิวเต็ม)"""
+    data = _load(project_root)
+    rec = data["api_keys"].get(key_id)
+    if not rec or rec.get("daily_limit", 0) == 0:
+        return
+    if rec.get("usage_date") != _today_str() or rec.get("used_today", 0) <= 0:
+        return
+    rec["used_today"] -= 1
+    _save(project_root, data)
 
 
 @_synchronized

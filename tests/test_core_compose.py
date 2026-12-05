@@ -67,6 +67,15 @@ class CoreComposeTests(unittest.TestCase):
         wsl = (CORE / "wslconfig.example").read_text(encoding="utf-8")
         self.assertIn("memory=5GB", wsl)
 
+    def test_self_healing_hooks(self):
+        self.assertIn("/healthz", self.services["core"], "the healthcheck must test more than /access")
+        self.assertNotIn("8421/access", self.compose)
+        self.assertRegex(self.compose, r"max-size:\s*\"?\d+m")
+        self.assertIn("LCA_TUNNEL_METRICS: 127.0.0.1:20241", self.services["core"])
+        watchdog = (CORE.parent.parent / "scripts" / "watchdog_core.sh").read_text(encoding="utf-8")
+        self.assertIn("--force-recreate", watchdog)
+        self.assertNotRegex(watchdog, r"\b(pull|build|down|rm -rf|volume)\b", "the watchdog only restarts")
+
     def test_images_are_pinned(self):
         for image in re.findall(r"image:\s*(\S+)", self.compose):
             if image == "lca-core:local":

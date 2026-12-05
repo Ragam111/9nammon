@@ -38,6 +38,9 @@ config_versions.json
 config_versions.json.tmp
 # user/role/api-key store (มี hash — ถือเป็น secret)
 org.json
+org.json.bak
+.org.lock
+.org.*.tmp
 # พื้นที่ส่วนตัว/บริษัท + ข้อความ (เนื้อหาส่วนตัว ไม่ commit)
 spaces.json
 todos.json

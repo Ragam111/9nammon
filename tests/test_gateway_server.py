@@ -150,6 +150,12 @@ class GatewayTests(unittest.TestCase):
             status, headers, _ = self.req("GET", f"/auth/google?code=c1&state={state}", headers=h)
             self.assertEqual((status, headers["Location"]), (302, "/#/account"))
             self.assertEqual(self.profiles, [("c1", redirect, "s")])
+            # signing in issues a new session id (no session fixation); the key comes along
+            new = {"Cookie": headers["Set-Cookie"].split(";")[0]}
+            self.assertNotEqual(new, h)
+            self.assertEqual(self.req("GET", "/api/cluster/status", headers=h)[0], 401)
+            self.assertEqual(self.req("GET", "/api/cluster/status", headers=new)[0], 200)
+            h = new
             mine = json.loads(self.req("GET", "/auth/google?mode=status", headers=h)[2])
             self.assertEqual(mine["email"], "dev@example.com")
             # another browser with no session is not signed in
@@ -230,14 +236,14 @@ class WorkspaceApiTests(unittest.TestCase):
         self.assertEqual(self.req("GET", "/api/whoami",
                                   headers={"Authorization": "Bearer lca_f_" + "B" * 43})[0], 403)
 
-        status, _, data = self.chat({"messages": [{"role": "user", "content": "hi"}], "model": "m1"})
+        status, _, data = self.chat({"messages": [{"role": "user", "content": "hi"}], "model": "qwen2.5-coder:1.5b"})
         self.assertEqual(status, 200, data)
         out = json.loads(data)
         self.assertEqual(out["reply"], "hello from the node")
         self.assertEqual(out["remaining"], org_store.TIER_DAILY_LIMIT["free"] - 1)
         sent = self.gen_calls[-1]
         self.assertEqual(sent["messages"][0]["role"], "system")
-        self.assertEqual(sent["options"]["num_predict"], 2048)   # free tier cap
+        self.assertEqual(sent["options"]["num_predict"], app.CHAT_MAX_TOKENS)  # fits Cloudflare's 100 s
         self.assertEqual(sent["num_ctx"], 8192)
 
     def test_chat_validation_and_tier_limits(self):
@@ -267,7 +273,7 @@ class WorkspaceApiTests(unittest.TestCase):
         def down(*a, **kw):
             raise app.model_backend.BackendError("down")
         self.gw.generate = down
-        status, _, data = self.chat({"messages": [{"role": "user", "content": "hi"}], "model": "m1"})
+        status, _, data = self.chat({"messages": [{"role": "user", "content": "hi"}], "model": "qwen2.5-coder:1.5b"})
         self.assertEqual((status, json.loads(data)["error"]), (502, "model_unavailable"))
         self.assertTrue(org_store.has_quota(self.project, self.key_id))
         self.assertEqual(org_store.verify_api_key(self.project, self.key)["key_id"], self.key_id)
@@ -281,7 +287,7 @@ class WorkspaceApiTests(unittest.TestCase):
         self.assertIn("Authorization", headers["Access-Control-Allow-Headers"])
         self.assertNotIn("Access-Control-Allow-Credentials", headers)
 
-        status, headers, _ = self.chat({"messages": [{"role": "user", "content": "hi"}], "model": "m"},
+        status, headers, _ = self.chat({"messages": [{"role": "user", "content": "hi"}], "model": "qwen2.5-coder:1.5b"},
                                        {"Origin": self.HUB})
         self.assertEqual((status, headers["Access-Control-Allow-Origin"]), (200, self.HUB))
 

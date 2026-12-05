@@ -22,7 +22,9 @@ stdlib ล้วน (urllib/socket/json) — ไม่เพิ่ม dependency
 
 from __future__ import annotations
 
+import http.client
 import json
+import os
 import socket
 import sys
 import urllib.error
@@ -38,6 +40,17 @@ from local_coder import call_ollama, get_tuning_options, OLLAMA_URL  # noqa: E40
 from app import config_manager  # noqa: E402
 
 DEFAULT_OPENAI_BASE = "http://127.0.0.1:8000/v1"
+
+
+def _timeout_from_env() -> float:
+    try:
+        return max(5.0, min(float(os.environ.get("LCA_OLLAMA_TIMEOUT_S") or 95), 280.0))
+    except ValueError:
+        return 95.0
+
+
+# One chat answer must finish before Cloudflare gives up (about 100 s, then 524).
+OLLAMA_TIMEOUT_S = _timeout_from_env()
 
 
 class BackendError(Exception):
@@ -82,10 +95,17 @@ class OllamaBackend(Backend):
 
     def generate(self, model, messages, num_ctx=8192, options=None) -> str:
         try:
-            return call_ollama(model, messages, num_ctx, options=options)
+            reply = call_ollama(model, messages, num_ctx, options=options, timeout=OLLAMA_TIMEOUT_S)
         except SystemExit as e:
             # call_ollama ออกแบบมา exit ตอน error (CLI) — ในฐานะ library ต้องไม่ฆ่าโปรเซส
             raise BackendError("เรียก Ollama ไม่สำเร็จ (ตรวจว่า `ollama serve` รันอยู่ไหม)") from e
+        except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError) as e:
+            # Ollama ถูก OOM-kill กลางคำตอบ (RemoteDisconnected), ค้างจน timeout (TimeoutError),
+            # หรือตอบ JSON รูปร่างแปลก (TypeError) — ทั้งหมดคือ "backend ใช้ไม่ได้" ไม่ใช่ traceback
+            raise BackendError(f"Ollama ตอบไม่สำเร็จ: {type(e).__name__}") from e
+        if not isinstance(reply, str):
+            raise BackendError("Ollama ตอบกลับผิดรูปแบบ")
+        return reply
 
     def generate_stream(self, model, messages, num_ctx=8192, options=None):
         # ขอ NDJSON แบบ stream จาก Ollama แล้ว yield content ทีละ chunk (ไม่ print เอง —

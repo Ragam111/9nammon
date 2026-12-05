@@ -26,11 +26,20 @@ What it does, per request:
 6. ``GET /api/whoami`` and ``POST /api/chat`` serve the workspace on the public hub
    (lcacode.com). They need the key as a bearer header, check model parameters
    against the key's tier, take one unit of daily quota per answered chat, and
-   run one generation at a time (``LCA_CHAT_CONCURRENCY``, default 1).
+   run one generation at a time (``LCA_CHAT_CONCURRENCY``, default 1). Quota is
+   reserved before the model runs and refunded if the model fails, the node is
+   busy, or the caller hung up before the answer was ready. Only the small models
+   in ``CHAT_MODELS`` are accepted, with one context size and a bounded answer
+   so a reply finishes inside Cloudflare's 100 s window.
 7. CORS: only origins in ``LCA_CORS_ORIGINS`` (default: https://lcacode.com,
    https://www.lcacode.com; chat.lcacode.com is retired) may call ``/api/*`` from a
    browser. Cross-origin calls never use the ``lca_sid`` cookie: the key must come
    in the header, so another site cannot ride a logged-in browser.
+
+8. ``GET /healthz`` (no key; behind Cloudflare Access on core.) reports the store,
+   the model backend, how long the chat slot has been held and, in the pod, the
+   tunnel. It answers 503 when keys cannot be read or the chat slot is stuck, so
+   the container healthcheck and ``scripts/watchdog_core.sh`` can act on it.
 
 Sessions live in memory: restarting the gateway asks people for their key again.
 """
@@ -43,6 +52,8 @@ import json
 import mimetypes
 import os
 import secrets
+import select
+import socket
 import sys
 import threading
 import time
@@ -58,7 +69,7 @@ REPO_ROOT = HERE if (HERE / "lca_gateway.py").exists() else HERE.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 import org_store  # noqa: E402
-from app import chat_rag, model_backend, resource_budget, usage_store  # noqa: E402
+from app import chat_rag, model_backend, usage_store  # noqa: E402
 from app.tier_params import validate_params  # noqa: E402
 from app.key_issuance import issue_signed  # noqa: E402
 from lca_core.access_gate import looks_like_access_key  # noqa: E402
@@ -89,6 +100,14 @@ CHAT_SYSTEM_PROMPT = ("You are Local Code Assistant, a concise coding assistant.
                       "language. Use code blocks for code. Say when you are unsure.")
 ACCESS_ATTEMPTS = 10          # per client per window
 ACCESS_WINDOW_S = 300
+OAUTH_STARTS = 20             # new-browser Google sign-in starts per client per window
+HEALTH_PATH = "/healthz"
+# This host (8 GB laptop, CPU only) serves these two models only; the first is the default.
+CHAT_MODELS = ("qwen2.5-coder:1.5b", "qwen2.5-coder:0.5b")
+CHAT_NUM_CTX = 8192           # one size for every tier, so Ollama never reloads to resize
+CHAT_MAX_TOKENS = 600         # ~10 tok/s on the i3: the answer ends well before Cloudflare's 100 s
+STUCK_SLOT_S = 150            # a chat holding the slot longer than this is stuck (model timeout is 95 s)
+SOCKET_TIMEOUT_S = 30         # slow or half-open clients lose their thread after this
 
 PAGE_CSP = ("default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
             "frame-ancestors 'none'; base-uri 'none'")
@@ -109,7 +128,10 @@ class Sessions:
         for sid in [s for s, v in self._d.items() if now - v["seen"] > self.idle_s]:
             del self._d[sid]
         while len(self._d) >= self.cap:
-            oldest = min(self._d, key=lambda s: self._d[s]["seen"])
+            # A flood of half-finished sign-ins must not push out people who are logged in.
+            pending = [s for s, v in self._d.items() if not v["key"] and not v["profile"]]
+            pool = pending or list(self._d)
+            oldest = min(pool, key=lambda s: self._d[s]["seen"])
             del self._d[oldest]
 
     def get(self, sid: str | None) -> dict | None:
@@ -181,6 +203,26 @@ def exchange_google_code(code: str, redirect_uri: str, secret: str, timeout: flo
     return {"name": str(info.get("name") or ""), "email": str(info.get("email") or "")}
 
 
+def _http_ok(url: str, timeout: float = 0.5) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return 200 <= r.status < 300
+    except (OSError, ValueError):
+        return False
+
+
+def _reject_constant(name: str):
+    raise ValueError(f"{name} is not allowed")
+
+
+def _encodable(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:  # lone surrogates such as "\ud800"
+        return False
+    return True
+
+
 # --- server ----------------------------------------------------------------------------------
 
 class Gateway:
@@ -194,6 +236,7 @@ class Gateway:
         self.gate = gate_for(self.project_root)
         self.sessions = Sessions()
         self.attempts = Attempts()
+        self.oauth_starts = Attempts(OAUTH_STARTS, ACCESS_WINDOW_S)
         self.exchange = exchange
         self.env = os.environ if env is None else env
         self.cors_origins = frozenset(
@@ -206,6 +249,27 @@ class Gateway:
         self.chat_slots = threading.BoundedSemaphore(slots)
         self.chat_wait_s = 30.0
         self.generate = model_backend.generate
+        self.chat_models = CHAT_MODELS
+        self.default_model = CHAT_MODELS[0]
+        self.slot_started: dict = {}          # token -> monotonic start, for /healthz
+        self.tunnel_metrics = (self.env.get("LCA_TUNNEL_METRICS") or "").strip()
+
+    def health(self) -> tuple[int, dict]:
+        store = org_store.store_health(self.project_root)
+        store_state = {"backup": "backup", "unreadable": "unreadable"}.get(store["source"], "ok")
+        now = time.monotonic()
+        held = max((now - t for t in list(self.slot_started.values())), default=0.0)
+        try:
+            backend_up = bool(model_backend.get_backend(self.project_root).is_available())
+        except Exception:  # noqa: BLE001 — health must answer even if the probe breaks
+            backend_up = False
+        body = {"store": store_state, "model_backend": "up" if backend_up else "down",
+                "chat_slot_held_s": round(held, 1), "default_model": self.default_model}
+        if self.tunnel_metrics:
+            body["tunnel"] = "ready" if _http_ok(f"http://{self.tunnel_metrics}/ready") else "not_ready"
+        failed = store_state == "unreadable" or held > STUCK_SLOT_S
+        body["status"] = "fail" if failed else ("ok" if backend_up and store_state == "ok" else "degraded")
+        return (503 if failed else 200), body
 
     def context(self, sess: dict | None) -> GatewayContext:
         profile = (sess or {}).get("profile") or {}
@@ -223,6 +287,7 @@ def make_handler(gw: Gateway):
     class Handler(BaseHTTPRequestHandler):
         server_version = "lca-gateway"
         protocol_version = "HTTP/1.1"
+        timeout = SOCKET_TIMEOUT_S
 
         def log_message(self, fmt, *args):  # route to the audit log, never log query strings
             pass
@@ -347,9 +412,10 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                 gw.audit.write("warn", f"access refused from {self._client()}")
                 return self._access_page("That key wasn't accepted. It may be revoked, or issued "
                                          "for a different project folder.", 403)
-            sid, sess = self._session()
-            if sess is None:
-                sid, sess = gw.sessions.create()
+            old_sid, old = self._session()
+            gw.sessions.drop(old_sid)  # a new id on every sign-in: a planted cookie gains nothing
+            sid, sess = gw.sessions.create()
+            sess["profile"] = dict((old or {}).get("profile") or {})
             sess["key"] = key
             gw.audit.write("info", f"access granted to key {key[:12]}…")
             self._redirect("/", {"Set-Cookie": self._cookie(sid)})
@@ -374,9 +440,10 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                 profile = gw.exchange(query["code"], redirect_uri, secret)
             except (OSError, ValueError, KeyError, urllib.error.URLError):
                 return self._write_result({"status": 502, "headers": {}, "body": {"error": "sign-in failed"}})
-            if sess is None:
-                sid, sess = gw.sessions.create()
-            sess["profile"], sess["expected_state"] = profile, None
+            gw.sessions.drop(sid)  # new id after sign-in (session fixation)
+            key = (sess or {}).get("key")
+            sid, sess = gw.sessions.create()
+            sess["key"], sess["profile"], sess["expected_state"] = key, profile, None
             self._redirect("/#/account", {"Set-Cookie": self._cookie(sid)})
 
         # ---- CORS + workspace API ----
@@ -403,8 +470,16 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                 "Access-Control-Max-Age": "600"})
 
         def _json(self, status: int, body: dict):
-            self._send(status, json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            self._send(status, json.dumps(body, ensure_ascii=False).encode("utf-8", "replace"),
                        "application/json; charset=utf-8", {"Cache-Control": "no-store"})
+
+        def _client_gone(self) -> bool:
+            """True when the caller already hung up (Cloudflare 524, closed tab)."""
+            try:
+                readable, _, _ = select.select([self.connection], [], [], 0)
+                return bool(readable) and self.connection.recv(1, socket.MSG_PEEK) == b""
+            except (OSError, ValueError):
+                return True
 
         def _identity(self, path: str, sess: dict | None):
             """Gate check for the workspace API. Cross-origin callers must send the key."""
@@ -422,20 +497,20 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             ident = self._identity(WHOAMI_PATH, sess)
             if ident is None:
                 return
-            try:
-                default_model = resource_budget.pick_model(project_root=gw.project_root)["model"]
-            except Exception:  # noqa: BLE001 — a status call must not fail on RAM probing
-                default_model = None
+            # Pinned, not picked by free RAM: switching models on a 3 GB Ollama budget
+            # forces a reload on every flip (resource_budget measures the whole VM).
+            default_model = gw.default_model
             self._json(200, {"username": ident.get("username"), "tier": ident.get("tier"),
-                             "role": ident.get("role"), "default_model": default_model})
+                             "role": ident.get("role"), "default_model": default_model,
+                             "models": list(gw.chat_models)})
 
         def _chat(self, sess):
             ident = self._identity(CHAT_PATH, sess)
             if ident is None:
                 return
             try:
-                data = json.loads(self._body or b"{}")
-            except (ValueError, UnicodeDecodeError):
+                data = json.loads(self._body or b"{}", parse_constant=_reject_constant)
+            except (ValueError, UnicodeDecodeError, RecursionError):
                 return self._json(400, {"error": "bad_json"})
             if not isinstance(data, dict):
                 return self._json(400, {"error": "bad_json"})
@@ -446,7 +521,8 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             for m in msgs:
                 if (not isinstance(m, dict) or m.get("role") not in ("user", "assistant")
                         or not isinstance(m.get("content"), str)
-                        or not 0 < len(m["content"]) <= MAX_MESSAGE_CHARS):
+                        or not 0 < len(m["content"]) <= MAX_MESSAGE_CHARS
+                        or not _encodable(m["content"])):
                     return self._json(400, {"error": "each message needs role user|assistant and content"})
                 clean.append({"role": m["role"], "content": m["content"]})
             if clean[-1]["role"] != "user":
@@ -454,14 +530,28 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             ok, params = validate_params(ident.get("tier") or "free", data.get("params"))
             if not ok:
                 return self._json(400, {"error": params})
+            params["num_ctx"] = CHAT_NUM_CTX
+            params["max_tokens"] = min(params["max_tokens"], CHAT_MAX_TOKENS)
             model = data.get("model")
             if model in (None, "", "auto"):
-                model = resource_budget.pick_model(project_root=gw.project_root)["model"]
+                model = gw.default_model
             elif not isinstance(model, str) or len(model) > MAX_MODEL_NAME or not model.strip():
                 return self._json(400, {"error": "bad model name"})
+            elif model not in gw.chat_models:
+                return self._json(400, {"error": "model_not_allowed", "models": list(gw.chat_models)})
             key_id = ident.get("key_id")
-            if key_id and not org_store.has_quota(gw.project_root, key_id):
-                return self._json(429, {"error": "daily_quota_used"})
+            remaining = None
+            if key_id:
+                # Reserve now (one locked read-modify-write), refund below if no answer is delivered.
+                ok, remaining = org_store.consume_quota(gw.project_root, key_id)
+                if not ok:
+                    return self._json(429, {"error": "daily_quota_used"})
+
+            def refund(why: str):
+                if key_id:
+                    org_store.refund_quota(gw.project_root, key_id)
+                gw.audit.write("warn", f"chat not delivered ({why}); quota refunded")
+
             messages = [{"role": "system", "content": CHAT_SYSTEM_PROMPT}] + clean
             messages = chat_rag.augment(gw.project_root, ident, messages, params["num_ctx"])
             options = {"temperature": params["temperature"], "top_p": params["top_p"],
@@ -469,32 +559,48 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             if params.get("stop"):
                 options["stop"] = params["stop"]
             if not gw.chat_slots.acquire(timeout=gw.chat_wait_s):
+                refund("busy")
                 return self._json(503, {"error": "busy", "detail": "the node is answering someone else"})
+            token = object()
+            gw.slot_started[token] = time.monotonic()
             try:
                 reply = gw.generate(gw.project_root, model, messages, params["num_ctx"], options)
-            except model_backend.BackendError:
+            except Exception as exc:  # noqa: BLE001 — any model failure is a clean 502, never a dropped socket
+                refund(f"model {type(exc).__name__}")
                 return self._json(502, {"error": "model_unavailable", "model": model})
             finally:
+                gw.slot_started.pop(token, None)
                 gw.chat_slots.release()
-            remaining = None
+            if not isinstance(reply, str):
+                refund("bad reply")
+                return self._json(502, {"error": "model_unavailable", "model": model})
+            if self._client_gone():
+                self.close_connection = True
+                return refund("caller hung up")
+            try:
+                self._json(200, {"reply": reply, "model": model, "remaining": remaining})
+            except OSError:
+                self.close_connection = True
+                return refund("write failed")
             if key_id:
-                _ok, remaining = org_store.consume_quota(gw.project_root, key_id)
                 try:
                     usage_store.record_usage(gw.project_root, key_id, ident.get("username"),
                                              ident.get("tier"), endpoint="chat", units=1)
                 except Exception:  # noqa: BLE001 — metering must not break the answer
                     gw.audit.write("warn", "usage record failed")
-            self._json(200, {"reply": reply, "model": model, "remaining": remaining})
 
         # ---- static files ----
         def _static(self, path: str):
             rel = urllib.parse.unquote(path).lstrip("/") or "index.html"
-            target = (gw.web_root / rel).resolve()
-            if gw.web_root not in target.parents and target != gw.web_root:
-                return self._send(404, b"not found")
-            if target.is_dir():
-                target = target / "index.html"
-            if not target.is_file():
+            try:  # "\0" (GET /%00) and over-long names raise instead of returning False
+                target = (gw.web_root / rel).resolve()
+                if gw.web_root not in target.parents and target != gw.web_root:
+                    return self._send(404, b"not found")
+                if target.is_dir():
+                    target = target / "index.html"
+                if not target.is_file():
+                    return self._send(404, b"not found")
+            except (ValueError, OSError):
                 return self._send(404, b"not found")
             ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
             if target.suffix in (".js", ".mjs"):
@@ -508,8 +614,10 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             """Read the whole request body first so an early answer never leaves bytes
             on a keep-alive connection. False means the body was refused."""
             self._body = b""
+            self._refusal = (413, b"request body too large")
             if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
                 self.close_connection = True
+                self._refusal = (411, b"send Content-Length; chunked bodies are not accepted")
                 return False
             try:
                 length = int(self.headers.get("Content-Length") or 0)
@@ -524,7 +632,7 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
 
         def _route(self):
             if not self._read_body():
-                return self._send(413, b"request body too large", extra={"Connection": "close"})
+                return self._send(*self._refusal, extra={"Connection": "close"})
             if not is_loopback_ip(self.client_address[0]):
                 return self._send(403, b"loopback only")
             parts = urllib.parse.urlsplit(self.path)
@@ -538,6 +646,11 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                 return self._send(403, b"origin not allowed")
             sid, sess = self._session()
 
+            if path == HEALTH_PATH:
+                if method not in ("GET", "HEAD"):
+                    return self._send(405, b"method not allowed")
+                status, body = gw.health()
+                return self._json(status, body)
             if path == WHOAMI_PATH:
                 return self._whoami(sess) if method == "GET" else self._send(405, b"method not allowed")
             if path == CHAT_PATH:
@@ -566,6 +679,9 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                 return self._google_callback(query, sid, sess)
 
             if path in API_ROUTES:
+                if (path == "/auth/google" and sess is None and method == "GET"
+                        and not gw.oauth_starts.allow(self._client())):
+                    return self._json(429, {"error": "too_many_sign_in_starts"})
                 headers = self._headers()
                 if (not any(k.lower() == "authorization" for k in headers) and sess and sess.get("key")
                         and not self._cross_origin()):
@@ -599,6 +715,13 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
 
         def do_OPTIONS(self):
             self._route()
+
+        def _not_allowed(self):
+            self.close_connection = True  # the body, if any, is never read
+            self._send(405, b"method not allowed", extra={"Allow": "GET, HEAD, POST, OPTIONS",
+                                                          "Connection": "close"})
+
+        do_PUT = do_DELETE = do_PATCH = _not_allowed
 
     return Handler
 
