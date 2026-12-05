@@ -66,6 +66,8 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
   const [chatError, setChatError] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [recheck, setRecheck] = useState(0);
+  const [model, setModel] = useState<string | null>(null); // null = the node's default
+  const [remaining, setRemaining] = useState<number | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
   // Re-check a stored key once per visit. Never redirects: a bad key shows the panel in place.
@@ -150,9 +152,10 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
     setDraft("");
     setChatError("");
     setSending(true);
-    const result = await sendChat(coreBase, key, withUser.messages as ChatMessage[]);
+    const result = await sendChat(coreBase, key, withUser.messages as ChatMessage[], undefined, undefined, model);
     setSending(false);
     if (result.kind === "ok") {
+      setRemaining(result.remaining);
       const done = append(withUser, { role: "assistant", content: result.reply || "(empty answer)" });
       setCurrent(done);
       setHistory((h) => upsert(h, done));
@@ -166,14 +169,17 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
       return;
     }
     if (result.kind === "offline") setStatus({ kind: "offline" });
+    if (result.kind === "modelNotAllowed") setModel(null);
     setChatError(
       result.kind === "quota"
         ? "You've used today's quota for this key. It resets tomorrow, or upgrade to paid."
         : result.kind === "busy"
-          ? "The node is answering someone else. Try again in a moment."
+          ? "The node is answering someone else. Try again in a moment. This didn't use your quota."
           : result.kind === "model"
-            ? `The model ${result.model || ""} isn't available on the node. Ask the owner to run: ollama pull ${result.model || "<model>"}`
-            : result.kind === "offline"
+            ? `The model ${result.model || ""} didn't answer: it may still be loading, timed out, or isn't installed (ollama pull ${result.model || "<model>"}). This didn't use your quota.`
+            : result.kind === "modelNotAllowed"
+              ? `That model isn't offered by this node. Switched back to the default${result.models.length ? ` (${result.models.join(", ")})` : ""}.`
+              : result.kind === "offline"
               ? "Couldn't reach the node. Check that the PC, gateway and tunnel are running."
               : result.kind === "rejected"
                 ? result.message
@@ -268,6 +274,28 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
             Menu
           </button>
           <h1 className="min-w-0 truncate text-sm font-medium">{current.title}</h1>
+          {status.kind === "connected" && status.me.models.length > 1 && (
+            <label className="flex shrink-0 items-center gap-1 text-xs text-muted">
+              <span className="sr-only sm:not-sr-only">Model</span>
+              <select
+                value={model ?? ""}
+                onChange={(e) => setModel(e.target.value || null)}
+                className="rounded-sm border border-line bg-surface px-1.5 py-0.5 text-fg"
+              >
+                {status.me.models.map((m, i) => (
+                  <option key={m} value={i === 0 ? "" : m}>
+                    {m}
+                    {i === 0 ? " (default)" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {remaining !== null && remaining >= 0 && (
+            <span className="shrink-0 text-xs text-muted" title="Answers left on this key today">
+              {remaining} left today
+            </span>
+          )}
           <output
             className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${STATUS_STYLE[status.kind]}`}
             aria-live="polite"

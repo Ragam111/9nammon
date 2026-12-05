@@ -41,6 +41,10 @@ What it does, per request:
    tunnel. It answers 503 when keys cannot be read or the chat slot is stuck, so
    the container healthcheck and ``scripts/watchdog_core.sh`` can act on it.
 
+9. ``GET /api/health`` is the public, CORS-enabled twin of ``/healthz`` for the hub's
+   "node online" badge. It returns only ``{"status": "ok"|"degraded"|"fail"}``, no key
+   needed, and is cached for a few seconds so it cannot be used to load the node.
+
 Sessions live in memory: restarting the gateway asks people for their key again.
 """
 
@@ -102,6 +106,8 @@ ACCESS_ATTEMPTS = 10          # per client per window
 ACCESS_WINDOW_S = 300
 OAUTH_STARTS = 20             # new-browser Google sign-in starts per client per window
 HEALTH_PATH = "/healthz"
+PUBLIC_HEALTH_PATH = "/api/health"
+PUBLIC_HEALTH_CACHE_S = 5.0
 # This host (8 GB laptop, CPU only) serves these two models only; the first is the default.
 CHAT_MODELS = ("qwen2.5-coder:1.5b", "qwen2.5-coder:0.5b")
 CHAT_NUM_CTX = 8192           # one size for every tier, so Ollama never reloads to resize
@@ -253,6 +259,18 @@ class Gateway:
         self.default_model = CHAT_MODELS[0]
         self.slot_started: dict = {}          # token -> monotonic start, for /healthz
         self.tunnel_metrics = (self.env.get("LCA_TUNNEL_METRICS") or "").strip()
+        self._public_health: tuple[float, int, str] | None = None
+        self._public_health_lock = threading.Lock()
+
+    def public_health(self) -> tuple[int, dict]:
+        """Status word only, cached: anyone on the internet may call this."""
+        now = time.monotonic()
+        with self._public_health_lock:
+            cached = self._public_health
+            if cached is None or now - cached[0] > PUBLIC_HEALTH_CACHE_S:
+                code, body = self.health()
+                cached = self._public_health = (now, code, body["status"])
+        return cached[1], {"status": cached[2]}
 
     def health(self) -> tuple[int, dict]:
         store = org_store.store_health(self.project_root)
@@ -650,6 +668,11 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                 if method not in ("GET", "HEAD"):
                     return self._send(405, b"method not allowed")
                 status, body = gw.health()
+                return self._json(status, body)
+            if path == PUBLIC_HEALTH_PATH:
+                if method not in ("GET", "HEAD"):
+                    return self._send(405, b"method not allowed")
+                status, body = gw.public_health()
                 return self._json(status, body)
             if path == WHOAMI_PATH:
                 return self._whoami(sess) if method == "GET" else self._send(405, b"method not allowed")

@@ -30,6 +30,8 @@ def healthy(host, path, method="GET", headers=None):
         return R(403)
     if path == "/":
         return R(302, ACCESS)
+    if path == "/api/health":
+        return R(200, body=b'{"status": "ok"}')
     if method == "OPTIONS":
         origin = headers["Origin"]
         if origin == "https://lcacode.com":
@@ -81,6 +83,16 @@ class EdgeCheckTests(unittest.TestCase):
         joined = "\n".join(lines)
         self.assertIn("Bypass application", joined)
         self.assertIn("Bypass OPTIONS", joined)
+
+    def test_access_in_front_of_public_health_fails(self):
+        def gated(host, path, method="GET", headers=None):
+            if host == "core.lcacode.com" and path == "/api/health":
+                return R(302, ACCESS)
+            return healthy(host, path, method, headers)
+
+        code, lines = self.verdicts(gated)
+        self.assertEqual(code, 1)
+        self.assertTrue(any("/api/health" in line and "6.1" in line for line in lines))
 
     def test_open_admin_and_wildcard_cors_fail(self):
         def open_(host, path, method="GET", headers=None):

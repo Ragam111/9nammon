@@ -320,6 +320,24 @@ class HealthTests(Base):
         self.gw.slot_started[object()] = time.monotonic() - 10_000
         self.assertEqual(self.req("GET", "/healthz")[0], 503)
 
+    def test_public_health_for_the_hub(self):
+        hub = {"Origin": "https://lcacode.com"}
+        status, headers, data = self.req("GET", "/api/health", headers=hub)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Access-Control-Allow-Origin"), "https://lcacode.com")
+        self.assertEqual(set(json.loads(data)), {"status"})  # nothing beyond the status word
+        self.assertIn(json.loads(data)["status"], ("ok", "degraded"))
+        self.assertEqual(self.req("GET", "/api/health", headers={"Origin": "https://evil.example"})[0], 403)
+        self.assertEqual(self.req("POST", "/api/health", "", hub)[0], 405)
+
+    def test_public_health_is_cached(self):
+        calls = []
+        real = self.gw.health
+        self.gw.health = lambda: (calls.append(1), real())[1]
+        for _ in range(5):
+            self.req("GET", "/api/health")
+        self.assertEqual(len(calls), 1)
+
     def test_access_page_still_works(self):
         self.assertEqual(self.req("GET", "/access")[0], 200)
 

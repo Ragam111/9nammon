@@ -3,13 +3,18 @@
 // It talks only to the gated gateway named in VITE_CORE_API_URL (core.lcacode.com, published
 // by the Cloudflare Tunnel). The Access Key goes in the Authorization header, cookies are
 // never sent (credentials: "omit"), and nothing here knows a host, port or path of the
-// core beyond the two workspace routes below.
+// core beyond the workspace routes below (whoami, chat) and the status-only health route.
 
 export interface Identity {
   username: string | null;
   tier: string | null;
   defaultModel: string | null;
+  /** Models the node accepts (the first is its default). Empty for an older gateway. */
+  models: string[];
 }
+
+/** What the public badge shows before (and without) a key. */
+export type NodeHealth = "online" | "degraded" | "offline" | "unknown";
 
 export type KeyCheck =
   | { kind: "unconfigured" }
@@ -30,6 +35,7 @@ export type ChatResult =
   | { kind: "quota" }
   | { kind: "busy" }
   | { kind: "model"; model: string }
+  | { kind: "modelNotAllowed"; models: string[] }
   | { kind: "rejected"; message: string }
   | { kind: "offline" }
   | { kind: "error"; status: number };
@@ -74,8 +80,10 @@ const str = (v: unknown): string | null => (typeof v === "string" && v ? v : nul
 // A gateway that is down usually refuses at once, but a stalled tunnel can hold a request
 // open. Every call has a deadline so the page shows "offline" instead of spinning.
 export const KEY_CHECK_TIMEOUT_MS = 10_000;
-// The gateway may queue a chat for up to 30 s before a slow local model answers.
-export const CHAT_TIMEOUT_MS = 180_000;
+// The gateway queues a chat for up to 30 s and gives the model 95 s; Cloudflare itself gives
+// up at 100 s. Past this, the answer is never coming (and the gateway refunds the quota).
+export const CHAT_TIMEOUT_MS = 140_000;
+export const HEALTH_TIMEOUT_MS = 6_000;
 
 export async function fetchWithTimeout(
   fetchImpl: typeof fetch,
@@ -109,10 +117,36 @@ export async function checkKey(
   if (res.status === 502 || res.status === 503 || res.status === 504 || res.status === 530) return { kind: "offline" };
   if (!res.ok) return { kind: "error", status: res.status };
   const body = await json(res);
+  const models = Array.isArray(body.models) ? body.models.filter((m): m is string => typeof m === "string" && !!m) : [];
   return {
     kind: "connected",
-    me: { username: str(body.username), tier: str(body.tier), defaultModel: str(body.default_model) },
+    me: { username: str(body.username), tier: str(body.tier), defaultModel: str(body.default_model), models },
   };
+}
+
+/** Public node status for the badge. No key is sent: this route answers only a status word. */
+export async function checkHealth(
+  base: string | null,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = HEALTH_TIMEOUT_MS,
+): Promise<NodeHealth> {
+  if (!base) return "unknown";
+  let res: Response;
+  try {
+    res = await fetchWithTimeout(
+      fetchImpl,
+      new Request(`${base}/api/health`, { method: "GET", credentials: "omit", mode: "cors", cache: "no-store" }),
+      timeoutMs,
+    );
+  } catch {
+    return "offline";
+  }
+  const body = await json(res);
+  if (res.ok && body.status === "ok") return "online";
+  if (res.ok && body.status === "degraded") return "degraded";
+  if (res.status === 503 && body.status === "fail") return "degraded";
+  if (res.status >= 500) return "offline";
+  return "unknown"; // an older gateway without the route (redirect, 401, 404)
 }
 
 export async function sendChat(
@@ -121,6 +155,7 @@ export async function sendChat(
   messages: ChatMessage[],
   fetchImpl: typeof fetch = fetch,
   timeoutMs = CHAT_TIMEOUT_MS,
+  model?: string | null,
 ): Promise<ChatResult> {
   if (!base) return { kind: "unconfigured" };
   let res: Response;
@@ -130,7 +165,7 @@ export async function sendChat(
       request(base, "chat", key, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages }),
+        body: JSON.stringify(model ? { messages, model } : { messages }),
       }),
       timeoutMs,
     );
@@ -150,6 +185,10 @@ export async function sendChat(
   if (res.status === 429) return { kind: "quota" };
   if (res.status === 503 && body.error === "busy") return { kind: "busy" };
   if (res.status === 502 && body.error === "model_unavailable") return { kind: "model", model: str(body.model) ?? "" };
+  if (res.status === 400 && body.error === "model_not_allowed") {
+    const models = Array.isArray(body.models) ? body.models.filter((m): m is string => typeof m === "string") : [];
+    return { kind: "modelNotAllowed", models };
+  }
   if (res.status === 400) return { kind: "rejected", message: str(body.error) ?? "The request wasn't accepted." };
   if (res.status >= 502) return { kind: "offline" };
   return { kind: "error", status: res.status };

@@ -1,9 +1,11 @@
 import { AccessPanel } from "./components/AccessPanel";
 import { Download } from "./components/Download";
 import { Home } from "./components/Home";
+import { useId, useState } from "react";
 import { Workspace } from "./components/Workspace";
 import { coreApiBase } from "./lib/coreApi";
 import { saveKey } from "./lib/keyStore";
+import { type FxMode, loadFxMode, saveFxMode } from "./lib/pixelScene";
 import { href, navigate, useRoute } from "./lib/router";
 import { subscriptionApiBase } from "./lib/subscriptionApi";
 
@@ -14,6 +16,8 @@ const RELEASE_REPO = (import.meta.env.VITE_RELEASE_REPO ?? "").trim() || "Ragam1
 
 export function App() {
   const route = useRoute();
+  const sceneryId = useId();
+  const [scenery, setScenery] = useState<FxMode>(() => loadFxMode());
 
   // The workspace owns the whole viewport (sidebar + chat), like a chat app.
   if (route === "new") return <Workspace coreBase={CORE_API} coreAppUrl={CORE_APP_URL} />;
@@ -56,12 +60,29 @@ export function App() {
           }}
         />
       )}
-      {route === "home" && <Home apiBase={API_BASE} />}
+      {route === "home" && <Home apiBase={API_BASE} scenery={scenery} />}
 
       <footer className="border-t border-line">
-        <p className="mx-auto max-w-5xl px-4 py-6 text-xs text-muted">
-          Prices are planning figures. Payment isn't live yet, so paid keys are issued by hand for now.
-        </p>
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-6 text-xs text-muted">
+          <p>Prices are planning figures. Payment isn't live yet, so paid keys are issued by hand for now.</p>
+          <p className="flex items-center gap-2">
+            <label htmlFor={sceneryId}>Scenery</label>
+            <select
+              id={sceneryId}
+              value={scenery}
+              onChange={(e) => {
+                const mode = e.target.value as FxMode;
+                saveFxMode(mode);
+                setScenery(mode);
+              }}
+              className="rounded-sm border border-line bg-surface px-2 py-1 text-fg"
+            >
+              <option value="off">Off</option>
+              <option value="intro">Intro</option>
+              <option value="live">Live</option>
+            </select>
+          </p>
+        </div>
       </footer>
     </div>
   );

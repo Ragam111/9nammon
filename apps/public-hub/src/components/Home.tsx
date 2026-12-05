@@ -1,15 +1,18 @@
 import { useEffect, useState } from "react";
 import { PILLARS, type TierId } from "../lib/catalog";
+import type { FxMode } from "../lib/pixelScene";
 import { href } from "../lib/router";
 import { AccessForm } from "./AccessForm";
 import { FeatureMatrix } from "./FeatureMatrix";
+import { PixelBackdrop } from "./PixelBackdrop";
 import { Pricing } from "./Pricing";
 
 interface Props {
   apiBase: string | null;
+  scenery?: FxMode;
 }
 
-export function Home({ apiBase }: Props) {
+export function Home({ apiBase, scenery = "off" }: Props) {
   const [tier, setTier] = useState<TierId>("free");
 
   // Arriving from another route with #pricing etc.: scroll once the section exists.
@@ -20,7 +23,9 @@ export function Home({ apiBase }: Props) {
 
   return (
     <main id="top">
-      <section className="mx-auto max-w-5xl px-4 py-16">
+      <section className="relative isolate overflow-hidden">
+        <PixelBackdrop mode={scenery} />
+        <div className="mx-auto max-w-5xl px-4 py-16">
         <h1 className="max-w-2xl text-4xl font-semibold leading-tight">
           An AI coding assistant that runs on your own machine.
         </h1>
@@ -47,6 +52,7 @@ export function Home({ apiBase }: Props) {
             </li>
           ))}
         </ul>
+        </div>
       </section>
 
       <FeatureMatrix />

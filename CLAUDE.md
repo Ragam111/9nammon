@@ -17,9 +17,9 @@ Rules for every Claude session and subagent in this repo. Read this first.
   `127.0.0.1:8421`, run as the pod `deploy/core/compose.yml` (core + tunnel +
   optional ollama, `network_mode: service:core`, no `ports:`). The tunnel publishes
   only `core.lcacode.com`. The root `docker-compose.yml` is a different stack.
-- **Edge**: `deploy/cloudflare/ZERO_TRUST.md`. `/api/whoami` and `/api/chat`
-  **bypass** Cloudflare Access (the Access Key is the barrier, the hub calls them
-  cross-site); everything else on `core.` is behind Access. Check with
+- **Edge**: `deploy/cloudflare/ZERO_TRUST.md`. `/api/whoami`, `/api/chat` and the
+  status-only `/api/health` **bypass** Cloudflare Access (the Access Key is the barrier,
+  the hub calls them cross-site); everything else on `core.` is behind Access. Check with
   `python3 scripts/check_edge.py`.
 - **CI/CD**: `.github/workflows/` (`ci.yml`, `deploy-hub.yml`, `build-exe.yml`),
   `scripts/deploy_core.sh` (pull-based: smoke test, then restart, rollback if

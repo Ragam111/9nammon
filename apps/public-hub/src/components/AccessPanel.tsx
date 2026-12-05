@@ -1,11 +1,27 @@
-import { type FormEvent, useId, useState } from "react";
-import { checkKey, type Identity, looksLikeAccessKey } from "../lib/coreApi";
+import { type FormEvent, useEffect, useId, useState } from "react";
+import { checkHealth, checkKey, type Identity, looksLikeAccessKey, type NodeHealth } from "../lib/coreApi";
 
 interface Props {
   coreBase: string | null;
   onConnected: (key: string, remember: boolean, me: Identity) => void;
   notice?: string;
 }
+
+const HEALTH_DOT = {
+  checking: "bg-line",
+  online: "bg-ok",
+  degraded: "bg-warn",
+  offline: "bg-bad",
+  unknown: "bg-line",
+} as const;
+
+const HEALTH_TEXT = {
+  checking: "Checking the node…",
+  online: "Node online",
+  degraded: "Node online, model not ready yet (answers may fail for a minute)",
+  offline: "Node offline: the owner's PC, gateway or tunnel is down",
+  unknown: "Node status unavailable",
+} as const;
 
 export function AccessPanel({ coreBase, onConnected, notice }: Props) {
   const keyId = useId();
@@ -14,6 +30,16 @@ export function AccessPanel({ coreBase, onConnected, notice }: Props) {
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [health, setHealth] = useState<NodeHealth | "checking">("checking");
+
+  // Public status only (no key): tells a visitor whether the node is up before they paste anything.
+  useEffect(() => {
+    let live = true;
+    checkHealth(coreBase).then((h) => live && setHealth(h));
+    return () => {
+      live = false;
+    };
+  }, [coreBase]);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -42,6 +68,10 @@ export function AccessPanel({ coreBase, onConnected, notice }: Props) {
       <h1 className="text-2xl font-semibold">Open your workspace</h1>
       <p className="mt-2 text-muted">
         Paste your Access Key. It's checked by your node and kept in this browser only.
+      </p>
+      <p className="mt-3 flex items-center gap-2 text-sm" aria-live="polite">
+        <span aria-hidden="true" className={`inline-block size-2 rounded-full ${HEALTH_DOT[health]}`} />
+        <span className="text-muted">{HEALTH_TEXT[health]}</span>
       </p>
       {notice && (
         <p className="mt-4 rounded-md bg-warn-bg p-3 text-sm text-warn" role="status">
