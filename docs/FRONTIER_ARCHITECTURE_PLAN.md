@@ -1,6 +1,7 @@
 # Frontier Architecture: audit, blueprint, migration plan
 
-Status: **proposal, no code changed yet.** Written 2026-12-06 against main `546d741`.
+Status: **approved 2026-12-06** (Auth A, DB A, Asia/Bangkok, existing keys start a fresh window; Hybrid Dual-Window
+Quota, section 5). Written against main `546d741`.
 Rules that still hold: CLAUDE.md (127.0.0.1 only, no `ports:` in `deploy/core/compose.yml`, 3 options before
 changing compose / tunnel / CORS / Access Key auth, Domain A stays static and secret-free, models 1.5b/0.5b only).
 
@@ -91,7 +92,7 @@ Key decisions inside the blueprint:
 | F0 | Decisions in section 4; record them here | this doc | owner picks options |
 | F1 | **Store**: port `wip/sqlite-org-store` onto current main as migration `0012_org_auth` (users, keys) + `0013_quota_usage` (quota_windows, usage_events). One-time import from `org.json` (kept as backup, never deleted). Writer queue. Same public functions so the gateway does not change yet. | `app/org_store.py`, `app/usage_store.py`, `app/db.py`, `app/migrations/*` | all existing org/quota tests pass on SQLite; new tests: import, concurrent consume (no lost update), crash between reserve/settle |
 | F2 | **Tokens**: `generate()` also returns `{prompt_tokens, completion_tokens}` (reuse the parser in `app/providers/ollama.py`); gateway records them. Still counts requests for quota. | `app/model_backend.py`, gateway `_chat` | usage rows carry real token counts |
-| F3 | **Weekly token quota**: window id (Wed 15:00 Asia/Bangkok), reserve/settle in tokens, `remaining_tokens` + `resets_at` in the chat reply and `/api/me`; cron job script + docs. Hub shows "เหลือ N tokens · รีเซ็ตพุธ 15:00". Catalog numbers updated and the boundary check (C1) taught the new fields. | `org_store`, gateway, `scripts/quota_rollover.py`, `apps/public-hub/src/lib/catalog.ts`, `scripts/check_domain_boundary.py` | tests at window edges (14:59:59 / 15:00:00 Bangkok, DST-free), missed-cron case, refund on failure |
+| F3 | **Hybrid Dual-Window Quota** (section 5): 5-hour burst window + weekly window (Wed 15:00 Asia/Bangkok) + 100 requests/day spam cap on free; reserve/settle in tokens; quota telemetry in the chat reply and `GET /api/quota`; cron job script + docs. Hub shows two progress bars with reset times. Catalog numbers updated and the boundary check (C1) taught the new fields. | `org_store`, gateway, `scripts/quota_rollover.py`, `apps/public-hub/src/lib/catalog.ts`, `scripts/check_domain_boundary.py` | tests at window edges (14:59:59 / 15:00:00 Bangkok, DST-free), missed-cron case, refund on failure |
 | F4 | **Middleware split**: L1–L3 as small functions (authn, rate limit, quota) called in order by every `/api/*` route; bounded worker pool; per-key token bucket; fair queue. | gateway, new `lca_core/middleware.py` | load test (locust or a stdlib script) with 50 parallel callers: no thread blow-up, RSS under the 512 MB limit, fair order |
 | F5 | **Unified auth** (option chosen in 4.1): `/auth/*`, `sessions` table (persist across restarts), `/api/me`. | gateway, `org_store`, hub `coreApi.ts`, `AccessPanel` | login once → Workspace and Console both work; logout and key revoke take effect on the next request |
 | F6 | **Key management API** for logged-in users: list / create (full key shown once) / revoke own keys; admin scope for others. Hub Console switches `keyVault` from browser-only to this API (adapter already shaped for it). | gateway `/api/keys*`, `apps/public-hub/src/lib/keyVault.ts` | create → use → revoke round trip; revoked key gets 401 at once |
@@ -121,12 +122,55 @@ anything under `deploy/core`. Data safety: every schema step is a numbered migra
 | B | PostgreSQL container + connection pool | Real multi-node, row locks | +150–300 MB RAM, new container in compose (3-option rule), backups and upgrades to run; overkill while inference is 1 slot |
 | C | Keep `org.json`, add in-memory cache | Smallest change | Does not fix A1/A2; cache + file = two truths |
 
-### 4.3 Quota numbers (product decision, I will not invent them)
+### 4.3 Decisions taken (2026-12-06)
+Auth **A**, database **A**, time zone **Asia/Bangkok** everywhere, existing keys start a **fresh window** on the
+switch day, quota model = Hybrid Dual-Window (section 5). Changing from "100 requests/day" changes what the hub and
+`docs/USAGE_BILLING.md` promise, so F3 updates both and the catalog check in the same PR.
 
-- Weekly token budget per tier, e.g. free = ? tokens/week, paid = ? (or unlimited, metered at ฿/1K tokens).
-- Time zone for "Wednesday 15:00": this plan assumes **Asia/Bangkok**.
-- Keep a request cap as well (e.g. 100/day) or tokens only?
-- What existing keys get on the switch day (fresh window, or carry today's usage).
+## 5. Hybrid Dual-Window Quota (F3)
 
-Changing from "100 requests/day" changes what the hub and `docs/USAGE_BILLING.md` promise, so F3 updates both and the
-catalog check in the same PR.
+Two token windows checked together, plus a request cap on free, so one person cannot hold the single CPU slot
+and everyone sees exactly where they stand. Tokens = `prompt_eval_count + eval_count` reported by Ollama
+(parser in `app/providers/ollama.py`).
+
+| Limit | Free | Paid | Resets |
+|---|---|---|---|
+| Burst window | 15,000 tokens / 5 h | 200,000 tokens / 5 h | 5 h after the window's **first request** |
+| Weekly window | 50,000 tokens / week | 1,000,000 tokens / week | every **Wednesday 15:00 Asia/Bangkok** (= Wed 08:00 UTC) |
+| Spam cap | 100 requests / day | none | 00:00 Asia/Bangkok |
+
+Rules:
+- **Burst window (session-anchored).** A key has no burst window until it sends a request; that request opens one
+  (`burst_start = now`, ends `burst_start + 5 h`). Requests inside it add to the same total. After it ends, the next
+  request opens a new one. Full window → 429 `quota_burst` with `resets_at` = window end.
+- **Weekly window (lazy).** `week_id` = the most recent Wednesday 15:00 Bangkok at or before now. A row with an older
+  `week_id` counts as zero, so the reset is right even if the PC was off at 15:00. Full → 429 `quota_weekly` with
+  `resets_at` = next Wednesday 15:00 Bangkok.
+- **A request must fit both windows.** Reserve `estimate = prompt_tokens_estimate + max_tokens` in both; if either
+  would overflow, reject before the model runs. After the answer, settle both to the real count and release the
+  difference. Model failure, busy, or caller gone: release the whole reservation (today's refund, in tokens).
+  A real count above the estimate is still recorded (the window may end slightly over 100%; next request is refused).
+- **Day cap (free).** The existing `used_today` counter, but the day is Asia/Bangkok, not UTC.
+- **Cron.** `scripts/quota_rollover.py`, scheduled Wednesday 15:00 Asia/Bangkok (WSL cron or the watchdog loop): close
+  the finished week into `usage_events` summaries, prune burst/week rows older than 8 weeks, log one line. Missing a
+  run changes nothing for users.
+- **Switch day.** Existing keys get fresh burst and weekly windows when F3 deploys (no carry-over).
+
+Quota telemetry (no secrets, only the caller's own key):
+- Every `/api/chat` reply gains `quota`; `GET /api/quota` returns the same for the key in the header:
+
+```json
+{"quota": {
+  "burst":  {"used": 4200,  "limit": 15000, "percent": 28, "resets_at": "2026-12-06T19:12:00+07:00"},
+  "weekly": {"used": 18300, "limit": 50000, "percent": 37, "resets_at": "2026-12-09T15:00:00+07:00"},
+  "daily_requests": {"used": 12, "limit": 100, "resets_at": "2026-12-07T00:00:00+07:00"},
+  "blocked_by": null}}
+```
+
+`blocked_by` is `"burst" | "weekly" | "daily_requests" | null`. A 429 carries the same object, so the hub can say
+"ใช้ครบโควตา 5 ชั่วโมงแล้ว ปลดล็อก 19:12 น." The hub shows two progress bars (5 h and weekly) in the Workspace
+sidebar and the Console overview; it calls the endpoint only through `coreApi.ts`.
+
+Tests in F3: window edges (Wed 14:59:59 / 15:00:00 Bangkok), burst opening/closing exactly at 5 h, both windows
+full in either order, settle above/below estimate, refund on failure, PC-off-across-reset, Bangkok midnight for the
+day cap, paid has no day cap, and the boundary check's catalog numbers.
