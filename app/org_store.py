@@ -1,7 +1,8 @@
 """
 org_store.py — ระบบองค์กร: ผู้ใช้ (User) + บทบาท (Role) + API key แบบมี tier/quota
 เก็บใน SQLite (WAL) ต่อโปรเจกต์: ``data/lca.db`` ตาราง org_users / org_api_keys /
-org_user_usage / org_meta (migration ``0012_org_auth``) ผ่าน app/db.py
+org_user_usage / org_meta (migration ``0012_org_auth``) และ usage_events
+(``0013_usage_events``: token จริงต่อคำขอ) ผ่าน app/db.py
 
 ทำไมย้ายจาก org.json:
     org.json ต้อง read-modify-write ทั้งไฟล์ทุกครั้ง (ช้าเมื่อ key เยอะ, verify_api_key ไล่ทุก key)
@@ -36,6 +37,9 @@ Interface หลักที่ server.py เรียกใช้ (เหมื
     revoke_api_key(project_root, key_id, actor_role) -> bool
     consume_quota(project_root, key_id) -> tuple[bool, int]         # (ผ่านไหม, เหลือเท่าไร)
     refund_quota(project_root, key_id) -> RefundResult               # คืน 1 ที่จองไว้เมื่อแชทล้ม
+    record_usage_event(project_root, key_id, owner, tier, model, usage) -> dict  # token จริงต่อคำขอ
+    drop_usage_event(project_root, event_id) -> bool                             # ส่งคำตอบไม่ถึง = ไม่นับ
+    token_totals(project_root, key_id, since_ms, until_ms=None) -> dict          # รวม token ช่วงเวลา (F3)
     store_health(project_root) -> dict                              # อ่าน key store ได้ไหม (healthcheck)
     list_api_keys(project_root) -> list[dict]                       # ไม่คืน key/hash
 """
@@ -576,6 +580,70 @@ def refund_quota(project_root: Path, key_id: str) -> RefundResult:
         print(f"[org][error] คืนโควตาไม่สำเร็จ: {e}")
         return RefundResult.SAVE_FAILED
 
+
+
+def _token_count(value) -> int | None:
+    """จำนวน token จาก backend: int >= 0 เท่านั้น, อย่างอื่น = None (ไม่เดา)"""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def record_usage_event(project_root: Path, key_id: str | None, owner: str | None,
+                       tier: str | None, model: str | None, usage: dict | None,
+                       endpoint: str = "chat", at_ms: int | None = None) -> dict:
+    """บันทึก 1 คำขอที่ส่งคำตอบสำเร็จ พร้อม token จริงจากโมเดล (usage_events, F2)
+
+    usage = {"prompt_tokens": int, "completion_tokens": int}; ค่าที่ไม่มี/ผิดรูป = NULL
+    total_tokens = ผลรวมเมื่อมีครบทั้งสองค่า. เขียนใน transaction เดียว (BEGIN IMMEDIATE)
+    raise error ของ store ให้ผู้เรียกตัดสินใจ (gateway: log warn, ไม่ทำให้คำตอบพัง)
+    """
+    usage = usage if isinstance(usage, dict) else {}
+    prompt = _token_count(usage.get("prompt_tokens"))
+    completion = _token_count(usage.get("completion_tokens"))
+    total = prompt + completion if prompt is not None and completion is not None else None
+    row = {"at_ms": int(time.time() * 1000) if at_ms is None else int(at_ms),
+           "key_id": key_id, "owner": owner, "tier": tier or None,
+           "endpoint": (endpoint or "chat").strip() or "chat", "model": model or None,
+           "prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total}
+
+    def op(conn):
+        cur = conn.execute(
+            "INSERT INTO usage_events(at_ms, key_id, owner, tier, endpoint, model,"
+            " prompt_tokens, completion_tokens, total_tokens) VALUES (?,?,?,?,?,?,?,?,?)",
+            tuple(row.values()))
+        return {"id": cur.lastrowid, **row}
+
+    return _write(project_root, op)
+
+
+
+def drop_usage_event(project_root: Path, event_id: int) -> bool:
+    """ลบ event ที่เพิ่งบันทึก เมื่อส่งคำตอบไม่ถึงผู้เรียก (คู่กับ refund_quota) — ไม่ raise"""
+    try:
+        return _write(project_root, lambda conn: conn.execute(
+            "DELETE FROM usage_events WHERE id=?", (int(event_id),)).rowcount == 1)
+    except _STORE_ERRORS as e:
+        print(f"[org][error] ลบ usage event ไม่สำเร็จ: {type(e).__name__}")
+        return False
+
+def token_totals(project_root: Path, key_id: str, since_ms: int,
+                 until_ms: int | None = None) -> dict:
+    """รวม token และจำนวนคำขอของ key ในช่วง [since_ms, until_ms) — ฐานของ burst/weekly window (F3)
+
+    unknown_requests = คำขอที่ backend ไม่ได้บอกจำนวน token (นับใน requests แต่ไม่อยู่ใน tokens)
+    """
+    sql = ("SELECT COALESCE(SUM(total_tokens), 0) AS tokens,"
+           " COALESCE(SUM(requests), 0) AS requests,"
+           " COALESCE(SUM(CASE WHEN total_tokens IS NULL THEN requests ELSE 0 END), 0) AS unknown"
+           " FROM usage_events WHERE key_id=? AND at_ms >= ?")
+    params: tuple = (key_id, int(since_ms))
+    if until_ms is not None:
+        sql += " AND at_ms < ?"
+        params += (int(until_ms),)
+    r = _read(project_root, sql, params, one=True)
+    return {"tokens": int(r["tokens"]), "requests": int(r["requests"]),
+            "unknown_requests": int(r["unknown"])}
 
 def revoke_api_key(project_root: Path, key_id: str, actor_role: str) -> bool:
     """ยกเลิก API key (ปิดใช้งาน ไม่ลบประวัติ) — ต้องเป็น ADMIN ขึ้นไป"""

@@ -73,7 +73,7 @@ REPO_ROOT = HERE if (HERE / "lca_gateway.py").exists() else HERE.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 import org_store  # noqa: E402
-from app import chat_rag, model_backend, usage_store  # noqa: E402
+from app import chat_rag, model_backend  # noqa: E402
 from app.tier_params import validate_params  # noqa: E402
 from app.key_issuance import issue_signed  # noqa: E402
 from lca_core.access_gate import looks_like_access_key  # noqa: E402
@@ -595,17 +595,24 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             if self._client_gone():
                 self.close_connection = True
                 return refund("caller hung up")
+            # One delivered answer = one usage_events row in lca.db with the model's real token counts
+            # (NULL when the backend did not report them). Written before the reply goes out, so a
+            # caller that has the answer can already see it metered; dropped again if delivery fails.
+            event_id = None
+            if key_id:
+                try:
+                    event_id = org_store.record_usage_event(
+                        gw.project_root, key_id, ident.get("username"), ident.get("tier"), model,
+                        getattr(reply, "usage", None))["id"]
+                except Exception:  # noqa: BLE001 — metering must not break the answer
+                    gw.audit.write("warn", "usage record failed")
             try:
                 self._json(200, {"reply": reply, "model": model, "remaining": remaining})
             except OSError:
                 self.close_connection = True
+                if event_id is not None:
+                    org_store.drop_usage_event(gw.project_root, event_id)
                 return refund("write failed")
-            if key_id:
-                try:
-                    usage_store.record_usage(gw.project_root, key_id, ident.get("username"),
-                                             ident.get("tier"), endpoint="chat", units=1)
-                except Exception:  # noqa: BLE001 — metering must not break the answer
-                    gw.audit.write("warn", "usage record failed")
 
         # ---- static files ----
         def _static(self, path: str):

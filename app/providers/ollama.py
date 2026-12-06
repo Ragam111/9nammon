@@ -41,6 +41,18 @@ def _usage(data: dict) -> dict:
     }
 
 
+def token_counts(data) -> dict:
+    """``{"prompt_tokens", "completion_tokens"}`` from an Ollama reply, or ``{}`` when it sent none.
+
+    Same parser as the provider's usage (``prompt_eval_count`` / ``eval_count``); used by
+    ``model_backend`` so the gateway can record real token counts per request.
+    """
+    usage = _usage(data) if isinstance(data, dict) else {}
+    if not usage:
+        return {}
+    return {"prompt_tokens": usage["input"], "completion_tokens": usage["output"]}
+
+
 def _text(data: dict) -> str:
     message = data.get("message") if isinstance(data, dict) else None
     if isinstance(message, dict) and isinstance(message.get("content"), str):
