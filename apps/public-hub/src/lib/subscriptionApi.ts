@@ -44,15 +44,15 @@ export async function requestAccessKey(
       body: JSON.stringify({ email: email.trim(), tier }),
     });
   } catch {
-    return { kind: "failed", message: "Couldn't reach the subscription service. Try again in a minute." };
+    return { kind: "failed", message: "ติดต่อระบบสมัครใช้งานไม่ได้ ลองใหม่อีกสักครู่" };
   }
   const body = (await res.json().catch(() => ({}))) as { message?: unknown };
   const message = typeof body.message === "string" ? body.message : "";
   if (res.ok) {
-    return { kind: "accepted", message: message || `We sent your key to ${email.trim()}.` };
+    return { kind: "accepted", message: message || `ส่งคีย์ไปที่ ${email.trim()} แล้ว` };
   }
   if (res.status >= 400 && res.status < 500) {
-    return { kind: "rejected", message: message || "The request wasn't accepted. Check the email and try again." };
+    return { kind: "rejected", message: message || "คำขอไม่ผ่าน ตรวจอีเมลแล้วลองใหม่" };
   }
-  return { kind: "failed", message: "The subscription service had a problem. Try again in a minute." };
+  return { kind: "failed", message: "ระบบสมัครใช้งานมีปัญหา ลองใหม่อีกสักครู่" };
 }

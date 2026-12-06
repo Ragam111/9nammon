@@ -28,7 +28,7 @@ Every step: `npm run typecheck && npm run lint && npm test` in apps/public-hub, 
 | 5 | Home in Thai: PILLARS cards, "เริ่มใช้ใน 3 ขั้น" (free limit read from TIERS, not copied), get-started band (Workspace / Download); pricing section stays as the teaser (#/pricing scrolls to it); no invented stats; `tests/catalog.test.ts` | done |
 | 6 | Docs page `#/docs`: Thai guides (start, Access Key, API, limits) from repo facts, GitHub button + per-section links, cURL/Python/JS snippets with Copy (`lib/docs.ts`, `CodeBlock.tsx`); core URLs built by `coreApi.coreUrl` so no other file spells a core path (A4); `allowImportingTsExtensions` (noEmit) so lib files can share values under node tests; `tests/docs.test.ts` | done |
 | 7 | Status page `#/status`: node health (no key) + saved-key check via `coreApi` only, refresh + last-checked time, Thai wording in pure `lib/statusView.ts` (text label beside every color; "unknown" explained as possible Access block or old gateway, not guessed); `tests/statusView.test.ts` | done |
-| 8 | Thai copy: Pricing, Download, Access | todo |
+| 8 | Thai copy: Pricing (+ planning-price note), FeatureMatrix, Download, AccessForm, release and subscription messages; `#/access` as a centered login card (show/hide key, remember, node status line, links to pricing/docs); key errors in `statusView.accessError` (401/403, 429, offline, and "node online but key check blocked" = likely Access not bypassed); logic unchanged | done |
 | 9 | Workspace restyle | todo |
 | 10 | Platform overview + keys (keyVault adapter) + snippets | todo |
 | 11 | Final checks, screenshots, PR | todo |

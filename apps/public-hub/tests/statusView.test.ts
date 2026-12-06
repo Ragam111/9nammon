@@ -23,3 +23,12 @@ test("key states", () => {
   assert.ok(keyLine({ kind: "error", status: 500 }).detail.includes("500"));
   assert.equal(keyLine("none").tone, "muted");
 });
+
+test("access errors tell Access blocking apart from a dead node", async () => {
+  const { accessError } = await import("../src/lib/statusView.ts");
+  assert.match(accessError({ kind: "offline" }, "online"), /Cloudflare Access/);
+  assert.doesNotMatch(accessError({ kind: "offline" }, "offline"), /Cloudflare Access/);
+  assert.match(accessError({ kind: "error", status: 429 }, "online"), /ถี่เกินไป/);
+  assert.match(accessError({ kind: "error", status: 500 }, "online"), /500/);
+  assert.match(accessError({ kind: "invalid" }, "online"), thai);
+});

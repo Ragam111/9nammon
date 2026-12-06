@@ -24,23 +24,23 @@ export interface Tier {
 export const TIERS: readonly Tier[] = [
   {
     id: "free",
-    name: "Free",
+    name: "ฟรี",
     price: "฿0",
-    priceNote: "no card needed",
+    priceNote: "ไม่ต้องใช้บัตร",
     dailyLimit: 100,
     unitPriceThb: 0,
-    summary: "For one person trying LCA on their own machine.",
-    cta: "Get a free key",
+    summary: "สำหรับคนเดียวที่อยากลอง LCA บนเครื่องตัวเอง",
+    cta: "ขอคีย์ฟรี",
   },
   {
     id: "paid",
-    name: "Paid",
+    name: "จ่ายตามการใช้งาน",
     price: "฿0.10",
-    priceNote: "per request, metered",
+    priceNote: "ต่อคำขอ คิดตามที่ใช้จริง",
     dailyLimit: 0,
     unitPriceThb: 0.1,
-    summary: "For daily work with no daily cap.",
-    cta: "Request a paid key",
+    summary: "สำหรับใช้ทำงานทุกวัน ไม่มีเพดานรายวัน",
+    cta: "ขอคีย์แบบจ่ายตามการใช้งาน",
   },
 ];
 
@@ -53,13 +53,13 @@ export interface FeatureRow {
 }
 
 export const FEATURES: readonly FeatureRow[] = [
-  { feature: "Runs local models through Ollama", free: true, paid: true },
-  { feature: "Code stays on your machine", free: true, paid: true },
-  { feature: "Requests a day", free: "100", paid: "No daily cap" },
-  { feature: "Cloud models through your own provider keys", free: true, paid: true },
-  { feature: "Reach your node from outside through Cloudflare Tunnel", free: true, paid: true },
-  { feature: "Usage history per key", free: true, paid: true },
-  { feature: "Metered billing", free: false, paid: true },
+  { feature: "รันโมเดลบนเครื่องผ่าน Ollama", free: true, paid: true },
+  { feature: "โค้ดอยู่บนเครื่องของคุณ", free: true, paid: true },
+  { feature: "คำขอต่อวัน", free: "100", paid: "ไม่จำกัดรายวัน" },
+  { feature: "ใช้โมเดลคลาวด์ด้วยคีย์ผู้ให้บริการของคุณเอง", free: true, paid: true },
+  { feature: "เข้าเครื่องจากข้างนอกผ่าน Cloudflare Tunnel", free: true, paid: true },
+  { feature: "ประวัติการใช้งานแยกตามคีย์", free: true, paid: true },
+  { feature: "คิดเงินตามการใช้งาน", free: false, paid: true },
 ];
 
 // Home page copy (Thai). Only claims the product makes good on today: no customers, no stats.

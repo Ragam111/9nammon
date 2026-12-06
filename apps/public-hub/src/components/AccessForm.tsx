@@ -19,7 +19,7 @@ export function AccessForm({ apiBase, tier, onTierChange }: Props) {
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     if (!isValidEmail(email)) {
-      setEmailError("Enter an email address like name@example.com.");
+      setEmailError("ใส่อีเมลให้ถูกรูปแบบ เช่น name@example.com");
       return;
     }
     setEmailError("");
@@ -30,20 +30,20 @@ export function AccessForm({ apiBase, tier, onTierChange }: Props) {
 
   return (
     <section id="get-access" className="mx-auto max-w-5xl px-4 py-12">
-      <h2 className="text-2xl font-semibold">Get an Access Key</h2>
+      <h2 className="text-2xl">ขอ Access Key</h2>
       <p className="mt-2 max-w-2xl text-muted">
-        Your key goes to your email. You paste it into LCA the first time you open your node.
+        เราส่งคีย์ไปทางอีเมล คุณนำไปวางใน LCA ครั้งแรกที่เปิดใช้
       </p>
 
       {apiBase === null ? (
         <p className="mt-6 max-w-2xl rounded-md bg-warn-bg p-4 text-warn" role="status">
-          Key requests are closed on this site right now. Ask your LCA admin for a key.
+          ตอนนี้เว็บนี้ยังไม่เปิดรับคำขอคีย์ ติดต่อผู้ดูแล LCA ของคุณเพื่อขอคีย์
         </p>
       ) : (
         <form onSubmit={onSubmit} noValidate className="mt-6 grid max-w-md gap-4">
           <div className="grid gap-1">
             <label htmlFor={emailId} className="text-sm font-medium">
-              Email
+              อีเมล
             </label>
             <input
               id={emailId}
@@ -64,7 +64,7 @@ export function AccessForm({ apiBase, tier, onTierChange }: Props) {
           </div>
           <div className="grid gap-1">
             <label htmlFor={tierId} className="text-sm font-medium">
-              Plan
+              แพ็กเกจ
             </label>
             <select
               id={tierId}
@@ -82,9 +82,9 @@ export function AccessForm({ apiBase, tier, onTierChange }: Props) {
           <button
             type="submit"
             disabled={busy}
-            className="rounded-sm bg-accent px-4 py-2 font-medium text-accent-fg disabled:opacity-60"
+            className="rounded-pill bg-accent px-4 py-2 font-medium text-accent-fg hover:opacity-90 disabled:opacity-60"
           >
-            {busy ? "Sending…" : "Send my key"}
+            {busy ? "กำลังส่ง…" : "ส่งคีย์ให้ฉัน"}
           </button>
           {result && result.kind !== "unconfigured" && (
             <p

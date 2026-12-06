@@ -63,3 +63,25 @@ export function keyLine(k: KeyCheck | "checking" | "none"): StatusLine {
       return { tone: "warn", label: "เครื่องตอบข้อผิดพลาด", detail: `รหัส ${k.status} ลองใหม่อีกครั้งในอีกสักครู่` };
   }
 }
+
+/**
+ * Message for a failed key check on #/access. `health` is the public status fetched first:
+ * a node that answers health but not the key check is most likely blocked by Cloudflare
+ * Access on the key route (the browser sees a redirect it may not follow, i.e. "offline").
+ */
+export function accessError(k: Exclude<KeyCheck, { kind: "connected" }>, health: NodeHealth | "checking"): string {
+  switch (k.kind) {
+    case "invalid":
+      return "เครื่องไม่ยอมรับคีย์นี้ ตรวจว่าคัดลอกมาครบ หรือขอคีย์ใหม่จากผู้ดูแล";
+    case "unconfigured":
+      return "เว็บนี้ยังไม่ได้เชื่อมกับเครื่อง LCA (VITE_CORE_API_URL ว่างอยู่)";
+    case "offline":
+      return health === "online"
+        ? "เครื่องออนไลน์ แต่การตรวจคีย์ถูกกั้นไว้ น่าจะเป็น Cloudflare Access ที่ยังไม่ได้ยกเว้นเส้นทางตรวจคีย์ แจ้งผู้ดูแลระบบ"
+        : "ติดต่อเครื่อง LCA ไม่ได้ ตรวจว่าเครื่อง เกตเวย์ และ tunnel เปิดอยู่ แล้วลองใหม่";
+    default:
+      return k.status === 429
+        ? "ตรวจคีย์ถี่เกินไป รอสักครู่แล้วลองใหม่"
+        : `เครื่องตอบกลับข้อผิดพลาด (รหัส ${k.status}) ลองใหม่อีกครั้งในอีกสักครู่`;
+  }
+}
