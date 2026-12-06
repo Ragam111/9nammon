@@ -9,7 +9,6 @@ from __future__ import annotations
 import http.client
 import importlib.util
 import json
-import os
 import socket
 import sys
 import tempfile
@@ -82,14 +81,13 @@ class Base(unittest.TestCase):
         return self.chat_raw(json.dumps(payload), headers)
 
     def used(self) -> int:
-        rec = json.loads((self.project / "org.json").read_text())["api_keys"][self.key_id]
-        return rec.get("used_today", 0) if rec.get("usage_date") == org_store._today_str() else 0
+        rec = next(k for k in org_store.list_api_keys(self.project) if k["key_id"] == self.key_id)
+        return rec["used_today"] if rec["usage_date"] == org_store._today_str() else 0
 
     def set_used(self, n: int):
-        path = self.project / "org.json"
-        data = json.loads(path.read_text())
-        data["api_keys"][self.key_id].update(used_today=n, usage_date=org_store._today_str())
-        path.write_text(json.dumps(data))
+        org_store._write(self.project, lambda conn: conn.execute(
+            "UPDATE org_api_keys SET used_today=?, usage_date=? WHERE key_id=?",
+            (n, org_store._today_str(), self.key_id)))
 
 
 HI = {"messages": [{"role": "user", "content": "hi"}]}
@@ -245,9 +243,25 @@ class RagTests(unittest.TestCase):
     def test_org_and_quota_files_never_indexed(self):
         with tempfile.TemporaryDirectory() as d:
             excluded = chat_rag._excluder(Path(d))
-            for name in ("org.json", "org.json.bak", ".org.lock", "usage_quotas.json", "sub/org.json"):
+            for name in ("org.json", "org.json.bak", ".org.lock", "usage_quotas.json", "sub/org.json",
+                         "data/lca.db", "data/lca.db-wal", "backups/org.json.20261206-101500.bak"):
                 self.assertTrue(excluded(name), name)
             self.assertFalse(excluded("app/main.py"))
+
+
+def _corrupt_db(project: Path) -> None:
+    """Overwrite the key store with garbage, as a failing disk would."""
+    path = project / "data" / "lca.db"
+    for extra in (path.with_name("lca.db-wal"), path.with_name("lca.db-shm")):
+        extra.unlink(missing_ok=True)
+    path.write_bytes(b"not a database" * 100)
+
+
+def _consume_many(project: str, key_id: str, n: int) -> None:
+    sys.path.insert(0, str(ROOT))
+    import org_store as store  # fresh import in the child process
+    for _ in range(n):
+        store.consume_quota(Path(project), key_id)
 
 
 class StoreTests(unittest.TestCase):
@@ -256,33 +270,28 @@ class StoreTests(unittest.TestCase):
         self.p = Path(self.tmp.name)
         org_store.create_user(self.p, "boss", "pw-123456789", "CEO")
         self.issued = org_store.create_api_key(self.p, "boss", "free", actor_role="CEO")
-        org_store.consume_quota(self.p, self.issued["key_id"])  # a second save, so a backup exists
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_backup_and_recovery(self):
-        self.assertTrue((self.p / "org.json.bak").exists())
-        (self.p / "org.json").write_bytes(b"")  # power loss: zero-length file
-        self.assertIsNotNone(org_store.verify_api_key(self.p, self.issued["key"]))
-        health = org_store.store_health(self.p)
-        self.assertTrue(health["ok"])
-        self.assertEqual(health["source"], "backup")
+    def test_store_is_sqlite_wal_with_busy_timeout(self):
+        conn = org_store._open(org_store._prepare(self.p))
+        try:
+            self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
+            self.assertGreaterEqual(conn.execute("PRAGMA busy_timeout").fetchone()[0], 1000)
+        finally:
+            conn.close()
 
-    def test_both_corrupt_is_unhealthy(self):
-        (self.p / "org.json").write_text("{trunc")
-        (self.p / "org.json.bak").write_text("{trunc")
-        self.assertFalse(org_store.store_health(self.p)["ok"])
-
-    def test_corrupt_file_never_becomes_the_backup(self):
-        (self.p / "org.json").write_text("{trunc")
-        org_store.consume_quota(self.p, self.issued["key_id"])  # saves from the backup copy
-        self.assertTrue(json.loads((self.p / "org.json.bak").read_text())["users"])
-
-    def test_fsync_before_replace(self):
-        with mock.patch.object(org_store.os, "fsync", wraps=os.fsync) as fsync:
-            org_store.consume_quota(self.p, self.issued["key_id"])
-        self.assertGreaterEqual(fsync.call_count, 1)
+    def test_corrupt_store_is_unhealthy_and_refuses_keys(self):
+        self.assertTrue(org_store.store_health(self.p)["ok"])
+        _corrupt_db(self.p)
+        for fresh_process in (False, True):
+            if fresh_process:
+                org_store._PREPARED.clear()
+                org_store.db._READY.clear()
+            self.assertEqual(org_store.store_health(self.p), {"ok": False, "source": "unreadable"})
+            self.assertIsNone(org_store.verify_api_key(self.p, self.issued["key"]))  # fail closed
+            self.assertEqual(org_store.consume_quota(self.p, self.issued["key_id"]), (False, 0))
 
     def test_refund(self):
         key_id = self.issued["key_id"]
@@ -291,14 +300,65 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(org_store.consume_quota(self.p, key_id)[1], before)
 
     def test_both_copies_of_the_store_match(self):
-        # the gateway imports ./org_store.py, app.* imports app/org_store.py: same file, same locks
+        # the gateway imports ./org_store.py, app.* imports app/org_store.py: same file, same database
         self.assertEqual((ROOT / "org_store.py").read_bytes(), (ROOT / "app" / "org_store.py").read_bytes())
 
-    def test_cross_process_lock_file(self):
-        if org_store.fcntl is None:
-            self.skipTest("no fcntl on this platform")
-        org_store.consume_quota(self.p, self.issued["key_id"])
-        self.assertTrue((self.p / ".org.lock").exists())
+    def test_two_processes_never_lose_an_update(self):
+        import multiprocessing
+        ctx = multiprocessing.get_context("spawn")
+        procs = [ctx.Process(target=_consume_many, args=(str(self.p), self.issued["key_id"], 30)) for _ in range(2)]
+        for pr in procs:
+            pr.start()
+        for pr in procs:
+            pr.join(60)
+            self.assertEqual(pr.exitcode, 0)
+        rec = next(k for k in org_store.list_api_keys(self.p) if k["key_id"] == self.issued["key_id"])
+        self.assertEqual(rec["used_today"], 60)
+
+
+class ImportTests(unittest.TestCase):
+    """The one-time move from org.json: the original stays, a dated copy goes to backups/."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = Path(self.tmp.name)
+        self.raw = "lca_f_" + "k" * 40
+        self.org = {
+            "users": {"boss": {"role": "CEO", "password": "pbkdf2_sha256$1$aa$bb", "active": True}},
+            "api_keys": {"key1": {"key_hash": org_store._hash_key(self.raw), "prefix": self.raw[:12],
+                                  "owner": "boss", "tier": "free", "daily_limit": 100, "used_today": 7,
+                                  "usage_date": org_store._today_str(), "active": True}},
+        }
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_import_keeps_keys_counters_and_the_original(self):
+        text = json.dumps(self.org)
+        (self.p / "org.json").write_text(text)
+        rec = org_store.verify_api_key(self.p, self.raw)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["owner"], "boss")
+        self.assertEqual(org_store.consume_quota(self.p, "key1"), (True, 92))  # 7 used before + 1
+        self.assertEqual((self.p / "org.json").read_text(), text)            # untouched
+        self.assertEqual(len(list((self.p / "backups").glob("org.json.*.bak"))), 1)
+        self.assertEqual(org_store.init_storage(self.p)["keys"], 1)
+
+    def test_import_runs_once(self):
+        (self.p / "org.json").write_text(json.dumps(self.org))
+        org_store.init_storage(self.p)
+        org_store.revoke_api_key(self.p, "key1", actor_role="CEO")
+        org_store._PREPARED.clear()  # a new process
+        org_store.init_storage(self.p)
+        self.assertIsNone(org_store.verify_api_key(self.p, self.raw))  # not re-imported over the revoke
+
+    def test_unreadable_org_json_is_skipped_not_marked(self):
+        (self.p / "org.json").write_text("{trunc")
+        self.assertIsNone(org_store.init_storage(self.p))
+        self.assertTrue(org_store.store_health(self.p)["ok"])
+        (self.p / "org.json").write_text(json.dumps(self.org))  # fixed by hand
+        org_store._PREPARED.clear()
+        self.assertIsNotNone(org_store.verify_api_key(self.p, self.raw))
 
 
 class HealthTests(Base):
@@ -311,8 +371,7 @@ class HealthTests(Base):
         self.assertNotIn(self.key[:12], data.decode())
 
     def test_corrupt_store_fails_health(self):
-        (self.project / "org.json").write_text("{trunc")
-        (self.project / "org.json.bak").write_text("{trunc")
+        _corrupt_db(self.project)
         status, _, data = self.req("GET", "/healthz")
         self.assertEqual((status, json.loads(data)["store"]), (503, "unreadable"))
 

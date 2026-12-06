@@ -50,3 +50,14 @@ dark accent 6.83, ok 5.56, warn 5.04, bad 5.48.
 Upload `apps/public-hub/dist` to `httpdocs` (or let "Deploy public hub" build the zip), then
 `python3 scripts/check_edge.py`: hub home page ok, `/download` and `/access` redirects ok (new routes are hash routes, no server rules).
 
+
+## Frontier architecture (docs/FRONTIER_ARCHITECTURE_PLAN.md, approved 2026-12-06)
+Decisions: Auth A (core session token), DB A (SQLite WAL), Asia/Bangkok, fresh quota windows on the switch day,
+Hybrid Dual-Window Quota (5 h burst + weekly Wed 15:00 + free 100 req/day).
+
+| Phase | What | State |
+|---|---|---|
+| F1 | Key store `org.json` -> SQLite WAL `data/lca.db` (migration 0012, ported from `wip/sqlite-org-store`); one-time import keeps `org.json` + dated copy in `backups/`; same `org_store` API; every store error fails closed; `/healthz` reads the DB; smoke test reads the DB | PR open |
+| F2 | Token counts from Ollama on the chat path; usage events into `lca.db` | todo |
+| F3 | Hybrid Dual-Window Quota + telemetry + cron | todo |
+| F4–F8 | Middleware split, unified auth, key API, edge, more inference | todo |

@@ -48,8 +48,8 @@ def chat(model):
                                                "Content-Type": "application/json"}, body)
     return status, json.loads(data or b"{}")
 def used():
-    rec = next(iter(json.load(open("/data/org.json"))["api_keys"].values()))
-    return rec.get("used_today", 0)
+    import pathlib, org_store  # keys and counters live in /data/data/lca.db (SQLite, WAL)
+    return org_store.list_api_keys(pathlib.Path("/data"))[0]["used_today"]
 for _ in range(30):
     try:
         go("/access"); break
@@ -64,6 +64,7 @@ before = used()
 no_model = chat("qwen2.5-coder:1.5b")
 checks = [
     ("healthz answers 200 with a readable store", health[0] == 200 and json.loads(health[2])["store"] == "ok"),
+    ("keys live in SQLite on the volume", os.path.isfile("/data/data/lca.db")),
     ("chat without Ollama is a clean 502", no_model == (502, {"error": "model_unavailable", "model": "qwen2.5-coder:1.5b"})),
     ("a failed chat costs no quota", used() == before),
     ("chat refuses a 7b model", chat("qwen2.5-coder:7b")[0] == 400),
@@ -77,7 +78,8 @@ for name, ok in checks:
 sys.exit(0 if all(ok for _, ok in checks) else 1)
 '
 echo "==> checks from inside the pod namespace"
-docker run --rm --network "container:$NAME" --user "$USER_ID" -v "$DATA:/data:ro" \
+# read-write: SQLite in WAL mode writes its -shm index even to read (throwaway data dir)
+docker run --rm --network "container:$NAME" --user "$USER_ID" -v "$DATA:/data" \
   --entrypoint python "$IMAGE" -c "$PROBE"
 
 echo "==> checks from outside"

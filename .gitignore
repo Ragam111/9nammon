@@ -96,3 +96,6 @@ apps/backend-frontend/backend/task-runs/
 
 # Agent Ops Dashboard local state (activity, check output, queue)
 tools/agent-dashboard/state/
+
+# org.json import copies (key hashes): never commit
+backups/
