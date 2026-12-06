@@ -55,6 +55,7 @@ export interface Scene {
   blades: { x: number; len: number; phase: number }[];
   clouds: { x: number; y: number; w: number; speed: number }[];
   stars: { x: number; y: number; twinkle: number }[];
+  field: { x: number; y: number; layer: number; twinkle: number }[]; // cosmic style
 }
 
 /** mulberry32: small, fast, good enough for scenery. */
@@ -114,7 +115,12 @@ export function buildScene(w: number, h: number, seed = 528): Scene {
     if (x < w * 0.6 && y > h * 0.06) continue;
     stars.push({ x, y, twinkle: rand() * Math.PI * 2 });
   }
-  return { w, h, horizon, far, near, blades, clouds, stars };
+  const field = [];
+  for (let i = 0; i < Math.round((w * h) / 140); i++) {
+    const layer = rand() < 0.6 ? 0 : rand() < 0.7 ? 1 : 2;
+    field.push({ x: rand() * w, y: Math.floor(rand() * h), layer, twinkle: rand() * Math.PI * 2 });
+  }
+  return { w, h, horizon, far, near, blades, clouds, stars, field };
 }
 
 const ease = (p: number) => 1 - (1 - p) ** 3;
@@ -196,6 +202,130 @@ function disc(ctx: Ctx2D, cx: number, cy: number, r: number): void {
   }
 }
 
+// ---- other styles ----------------------------------------------------------------------
+//
+// All styles draw on the same small canvas (at most MAX_W x MAX_H scene pixels, upscaled by
+// css with `image-rendering: pixelated`), so devicePixelRatio never raises the cost: the
+// backing store is the scene size, not the screen size.
+
+export type FxStyle = "nature" | "cosmic" | "ascii";
+export const FX_STYLES: readonly FxStyle[] = ["nature", "cosmic", "ascii"];
+
+interface Tones {
+  bg: string[];
+  dim: string;
+  mid: string;
+  bright: string;
+}
+
+const COSMIC_DARK: Tones = { bg: NIGHT.sky, dim: "#1c2638", mid: "#33435e", bright: "#5b7091" };
+const COSMIC_LIGHT: Tones = {
+  bg: ["#e8ecf4", "#ebeef5", "#eef1f6", "#f1f3f7", "#f4f6f8", "#f7f8fa"],
+  dim: "#e0e5ee",
+  mid: "#cdd5e2",
+  bright: "#aebbd0",
+};
+const ASCII_DARK: Tones = { bg: NIGHT.sky, dim: "#152a25", mid: "#1f3d33", bright: "#2d5a48" };
+const ASCII_LIGHT: Tones = { bg: DAY.sky, dim: "#e3ece8", mid: "#cfe0d8", bright: "#b2cfc1" };
+
+function bands(ctx: Ctx2D, w: number, h: number, colors: string[]): void {
+  const band = Math.ceil(h / colors.length);
+  colors.forEach((c, i) => {
+    ctx.fillStyle = c;
+    ctx.fillRect(0, i * band, w, band);
+  });
+}
+
+/** Three parallax layers of stars drifting left; they appear one by one during the intro. */
+export function drawCosmic(ctx: Ctx2D, s: Scene, dark: boolean, intro: number, seconds: number): void {
+  const { w, h } = s;
+  const t = dark ? COSMIC_DARK : COSMIC_LIGHT;
+  bands(ctx, w, h, t.bg);
+  const layers = [t.dim, t.mid, t.bright];
+  const speed = [0.8, 1.8, 3.5];
+  const shown = Math.floor(s.field.length * intro);
+  for (let layer = 0; layer < 3; layer++) {
+    ctx.fillStyle = layers[layer];
+    for (let i = 0; i < shown; i++) {
+      const st = s.field[i];
+      if (st.layer !== layer) continue;
+      const x = Math.floor((((st.x - seconds * speed[layer]) % w) + w) % w);
+      // brighter layers stay out of the hero text column, like the night stars
+      if (layer > 0 && x < w * 0.6 && st.y > h * 0.06) continue;
+      if (layer === 2 && Math.sin(seconds * 1.7 + st.twinkle) < -0.6) continue;
+      ctx.fillRect(x, st.y, 1, 1);
+      if (layer === 2 && st.twinkle > 5.8) ctx.fillRect(x - 1, st.y, 3, 1); // a few cross-shaped stars
+    }
+  }
+}
+
+// 3x5 glyphs, one number per row, 3 bits (left = 4). Density ramp from empty to full.
+const GLYPHS: readonly (readonly number[])[] = [
+  [0, 0, 0, 0, 0], // " "
+  [0, 0, 0, 0, 2], // "."
+  [0, 2, 0, 2, 0], // ":"
+  [0, 0, 7, 0, 0], // "-"
+  [0, 7, 0, 7, 0], // "="
+  [0, 2, 7, 2, 0], // "+"
+  [5, 2, 7, 2, 5], // "*"
+  [5, 7, 5, 7, 5], // "#"
+];
+export const ASCII_CELL = { w: 6, h: 8 }; // glyph plus spacing, in scene pixels
+
+function glyph(ctx: Ctx2D, x: number, y: number, rows: readonly number[]): void {
+  for (let r = 0; r < 5; r++) {
+    const bits = rows[r];
+    if (!bits) continue;
+    if (bits === 7) ctx.fillRect(x, y + r, 3, 1);
+    else if (bits === 5) {
+      ctx.fillRect(x, y + r, 1, 1);
+      ctx.fillRect(x + 2, y + r, 1, 1);
+    } else if (bits === 2) ctx.fillRect(x + 1, y + r, 1, 1);
+    else {
+      for (let c = 0; c < 3; c++) if (bits & (4 >> c)) ctx.fillRect(x + c, y + r, 1, 1);
+    }
+  }
+}
+
+/** Level 0..GLYPHS-1 of the ASCII field at a cell; pure so tests can check the left column. */
+export function asciiLevel(col: number, row: number, cols: number, rows: number, intro: number, seconds: number): number {
+  if (row < rows * (1 - intro)) return 0; // the field rises from the bottom during the intro
+  const v =
+    Math.sin(col * 0.21 + seconds * 0.6) + Math.sin(row * 0.37 - seconds * 0.45) + Math.sin((col + row) * 0.13 + seconds * 0.25);
+  let d = (v + 3) / 6; // 0..1
+  d *= 0.35 + 0.65 * (row / Math.max(1, rows - 1)); // denser toward the bottom, calm sky
+  if (col < cols * 0.6) d *= 0.45; // keep the hero text readable
+  return Math.max(0, Math.min(GLYPHS.length - 1, Math.floor(d * GLYPHS.length * 1.15) - 2));
+}
+
+/** A slow-moving field of ASCII glyphs drawn as pixel art (no font, nothing fetched). */
+export function drawAscii(ctx: Ctx2D, s: Scene, dark: boolean, intro: number, seconds: number): void {
+  const { w, h } = s;
+  const t = dark ? ASCII_DARK : ASCII_LIGHT;
+  bands(ctx, w, h, t.bg);
+  const cols = Math.floor(w / ASCII_CELL.w);
+  const rows = Math.floor(h / ASCII_CELL.h);
+  const tones = [t.dim, t.mid, t.bright];
+  const tick = Math.floor(seconds * 12) / 12; // the field changes 12 times a second: calm and cheap
+  for (let tone = 0; tone < 3; tone++) {
+    ctx.fillStyle = tones[tone];
+    for (let row = 0; row < rows; row++) {
+      for (let col = 0; col < cols; col++) {
+        const lvl = asciiLevel(col, row, cols, rows, intro, tick);
+        if (!lvl || Math.min(2, Math.floor((lvl - 1) / 2.4)) !== tone) continue;
+        glyph(ctx, col * ASCII_CELL.w + 1, row * ASCII_CELL.h + 1, GLYPHS[lvl]);
+      }
+    }
+  }
+}
+
+/** Draw one frame of the chosen style. */
+export function drawStyle(ctx: Ctx2D, s: Scene, style: FxStyle, dark: boolean, intro: number, seconds: number): void {
+  if (style === "cosmic") drawCosmic(ctx, s, dark, intro, seconds);
+  else if (style === "ascii") drawAscii(ctx, s, dark, intro, seconds);
+  else drawFrame(ctx, s, dark ? NIGHT : DAY, intro, seconds);
+}
+
 /**
  * Frame pacing for slow GPUs: aim for 60 FPS; when the average frame interval over the last
  * `window` frames is too long (the machine is struggling), draw every other frame (30 FPS).
@@ -232,6 +362,7 @@ export class Pacer {
 
 const FX_KEY = "lca.scenery";
 const INTRO_SEEN = "lca.scenery.introSeen";
+const STYLE_KEY = "lca.scenery.style";
 
 type StoreLike = Pick<Storage, "getItem" | "setItem">;
 
@@ -256,6 +387,24 @@ export function loadFxMode(local: StoreLike | null = store(() => globalThis.loca
 export function saveFxMode(mode: FxMode, local: StoreLike | null = store(() => globalThis.localStorage)): void {
   try {
     local?.setItem(FX_KEY, mode);
+  } catch {
+    // storage blocked: the choice lasts for this page view only
+  }
+}
+
+/** Pixel nature unless the visitor picked another style. */
+export function loadFxStyle(local: StoreLike | null = store(() => globalThis.localStorage)): FxStyle {
+  try {
+    const v = local?.getItem(STYLE_KEY);
+    return FX_STYLES.includes(v as FxStyle) ? (v as FxStyle) : "nature";
+  } catch {
+    return "nature";
+  }
+}
+
+export function saveFxStyle(style: FxStyle, local: StoreLike | null = store(() => globalThis.localStorage)): void {
+  try {
+    local?.setItem(STYLE_KEY, style);
   } catch {
     // storage blocked: the choice lasts for this page view only
   }

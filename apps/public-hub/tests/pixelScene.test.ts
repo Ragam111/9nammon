@@ -1,18 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  ASCII_CELL,
+  asciiLevel,
   buildScene,
   DAY,
   drawFrame,
+  drawStyle,
+  FX_STYLES,
   INTRO_MS,
   introProgress,
   loadFxMode,
+  loadFxStyle,
   MAX_H,
   MAX_W,
   NIGHT,
   Pacer,
   rng,
   saveFxMode,
+  saveFxStyle,
   sceneSize,
   takeIntro,
 } from "../src/lib/pixelScene.ts";
@@ -138,4 +144,63 @@ test("stars stay out of the hero text column", () => {
   const scene = buildScene(320, 160);
   assert.ok(scene.stars.length > 0);
   assert.ok(scene.stars.every((s) => s.x >= 320 * 0.6 || s.y <= 160 * 0.06));
+});
+
+test("every style stays inside the canvas and within the draw budget", () => {
+  const scene = buildScene(MAX_W, MAX_H);
+  for (const style of FX_STYLES) {
+    for (const dark of [false, true]) {
+      for (const [intro, t] of [
+        [0, 0],
+        [0.5, 3.3],
+        [1, 77.7],
+      ] as const) {
+        const { ctx, calls } = recorder();
+        drawStyle(ctx, scene, style, dark, intro, t);
+        assert.ok(calls.length > 0, style);
+        assert.ok(calls.length < 6000, `${style}: ${calls.length} fillRect calls`);
+        for (const [, x, y, w, h] of calls) {
+          assert.ok([x, y, w, h].every(Number.isFinite), style);
+          // nature clouds wrap in from off-screen and hills rise from below; the canvas clips them
+          if (style !== "nature") assert.ok(x > -2 && x < MAX_W + 2 && y >= 0 && y < MAX_H, `${style} at ${x},${y}`);
+        }
+      }
+    }
+  }
+});
+
+test("styles are off-by-default friendly: nature unless chosen, unknown values ignored", () => {
+  const local = memory();
+  assert.equal(loadFxStyle(local), "nature");
+  saveFxStyle("ascii", local);
+  assert.equal(loadFxStyle(local), "ascii");
+  local.setItem("lca.scenery.style", "webgl");
+  assert.equal(loadFxStyle(local), "nature");
+  assert.equal(loadFxStyle(null), "nature");
+});
+
+test("ascii field is calm behind the hero text and rises during the intro", () => {
+  const cols = Math.floor(MAX_W / ASCII_CELL.w);
+  const rows = Math.floor(MAX_H / ASCII_CELL.h);
+  let left = 0;
+  let right = 0;
+  for (let t = 0; t < 20; t += 1.7)
+    for (let r = 0; r < rows; r++)
+      for (let c = 0; c < cols; c++) {
+        const lvl = asciiLevel(c, r, cols, rows, 1, t);
+        if (c < cols * 0.6) left += lvl;
+        else right += lvl;
+      }
+  assert.ok(left / (cols * 0.6) < right / (cols * 0.4), "left column is sparser");
+  for (let c = 0; c < cols; c++) assert.equal(asciiLevel(c, 0, cols, rows, 0.1, 5), 0, "top row empty early in the intro");
+});
+
+test("cosmic stars appear during the intro", () => {
+  const scene = buildScene(320, 160);
+  const count = (intro: number) => {
+    const { ctx, calls } = recorder();
+    drawStyle(ctx, scene, "cosmic", true, intro, 0);
+    return calls.length;
+  };
+  assert.ok(count(0) < count(1));
 });
