@@ -2,6 +2,7 @@ import { AccessPanel } from "./components/AccessPanel";
 import { Docs } from "./components/Docs";
 import { Download } from "./components/Download";
 import { Home } from "./components/Home";
+import { Platform } from "./components/Platform";
 import { SiteFooter } from "./components/SiteFooter";
 import { SiteHeader } from "./components/SiteHeader";
 import { Status } from "./components/Status";
@@ -10,7 +11,7 @@ import { Workspace } from "./components/Workspace";
 import { coreApiBase } from "./lib/coreApi";
 import { saveKey } from "./lib/keyStore";
 import { type FxMode, type FxStyle, loadFxMode, loadFxStyle, saveFxMode, saveFxStyle } from "./lib/pixelScene";
-import { isHomeRoute, navigate, useRoute } from "./lib/router";
+import { isHomeRoute, isPlatformRoute, navigate, useRoute } from "./lib/router";
 import { subscriptionApiBase } from "./lib/subscriptionApi";
 
 const CORE_APP_URL = (import.meta.env.VITE_CORE_APP_URL ?? "").trim();
@@ -53,6 +54,7 @@ export function App() {
         {route === "download" && <Download repo={RELEASE_REPO} />}
         {route === "docs" && <Docs coreBase={CORE_API} />}
         {route === "status" && <Status coreBase={CORE_API} />}
+        {isPlatformRoute(route) && <Platform route={route} coreBase={CORE_API} />}
         {route === "access" && (
           <AccessPanel
             coreBase={CORE_API}
