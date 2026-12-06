@@ -23,7 +23,7 @@ export function Docs({ coreBase }: { coreBase: string | null }) {
   const shown = snippets.find((s) => s.lang === lang) ?? snippets[0];
 
   return (
-    <main className="mx-auto grid max-w-6xl gap-10 px-4 py-12 lg:grid-cols-[13rem_1fr]">
+    <main className="mx-auto grid max-w-6xl gap-10 px-4 py-12 grid-cols-[minmax(0,1fr)] lg:grid-cols-[13rem_minmax(0,1fr)]">
       <nav aria-label="หัวข้อในคู่มือ" className="lg:sticky lg:top-20 lg:self-start">
         <p className="text-xs font-semibold tracking-wide text-muted uppercase">คู่มือ</p>
         <ul className="mt-3 flex flex-wrap gap-2 text-sm lg:grid lg:gap-1">

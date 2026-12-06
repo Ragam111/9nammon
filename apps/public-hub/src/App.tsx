@@ -82,15 +82,15 @@ export function App() {
           )}
           {scenery !== "off" && (
             <>
-              <label htmlFor={sceneryId}>Motion</label>
+              <label htmlFor={sceneryId}>การเคลื่อนไหว</label>
               <select
                 id={sceneryId}
                 value={scenery}
                 onChange={(e) => setMode(e.target.value as FxMode)}
                 className="rounded-sm border border-line bg-surface px-2 py-1 text-fg"
               >
-                <option value="intro">Intro once</option>
-                <option value="live">Live</option>
+                <option value="intro">เล่นครั้งเดียว</option>
+                <option value="live">เล่นต่อเนื่อง</option>
               </select>
             </>
           )}
@@ -111,16 +111,16 @@ function ScenerySelect({
 }) {
   return (
     <select
-      aria-label="Background scenery"
-      title="Background scenery (off by default)"
+      aria-label="ฉากพื้นหลัง"
+      title="ฉากพื้นหลัง (ปิดไว้เป็นค่าเริ่มต้น)"
       value={value}
       onChange={(e) => onPick(e.target.value as FxStyle | "off")}
       className={`rounded-sm border border-line bg-surface px-1.5 py-1 ${className}`}
     >
-      <option value="off">Scenery: off</option>
-      <option value="nature">Pixel nature</option>
-      <option value="cosmic">Cosmic stars</option>
-      <option value="ascii">ASCII field</option>
+      <option value="off">ฉาก: ปิด</option>
+      <option value="nature">ธรรมชาติพิกเซล</option>
+      <option value="cosmic">ดวงดาว</option>
+      <option value="ascii">ทุ่ง ASCII</option>
     </select>
   );
 }

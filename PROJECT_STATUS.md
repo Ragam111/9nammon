@@ -31,8 +31,22 @@ Every step: `npm run typecheck && npm run lint && npm test` in apps/public-hub, 
 | 8 | Thai copy: Pricing (+ planning-price note), FeatureMatrix, Download, AccessForm, release and subscription messages; `#/access` as a centered login card (show/hide key, remember, node status line, links to pricing/docs); key errors in `statusView.accessError` (401/403, 429, offline, and "node online but key check blocked" = likely Access not bypassed); logic unchanged | done |
 | 9 | Workspace restyle (Thai): sidebar (+ แชตใหม่, ล่าสุด, quota left, Console link), empty state = centered greeting + composer card + chips, conversation with avatar, code blocks with Copy + inline code (`lib/markdown.ts`, text only, never HTML), soft Thai errors (`statusView.chatErrorText`); send/history logic unchanged; checked in Chromium with a faked core (handoff prefill, reply with code, quota) | done |
 | 10 | Developer console `#/platform` (node + active-key status, user/tier, default model, cURL/Python/JS snippets with the active key masked) and `#/platform/keys` (`lib/keyVault.ts`: keys added in this browser, sessionStorage unless "remember", masked `lca_f_••••1234`, verified with `coreApi.checkKey` before saving, Use / Copy / Remove; the page says removal only forgets locally and real revocation is the admin's); full key never rendered (checked in Chromium); `tests/keyVault.test.ts` | done |
-| 11 | Final checks, screenshots, PR | todo |
+| 11 | Final checks (below), screenshots, draft PR; fixed on the way: keys table escaped its scroll box at 360/768 px (absolute `sr-only` header with no positioned ancestor) and grid columns now `minmax(0,1fr)`; scenery picker in Thai | done |
 
 ### Step 1 check (on main + step 1)
 typecheck OK, biome OK, node tests 36/36. Contrast (WCAG): accent on white 5.31, accent on bg 5.04, muted on bg 6.26,
 dark accent 6.83, ok 5.56, warn 5.04, bad 5.48.
+
+### Step 11 check (branch claude/phase5b-hub)
+- `npm run typecheck`, `npm run lint` (biome), `npm test`: OK, node tests 60/60.
+- `python3 -m unittest discover -s tests`: 1666 tests OK. `python3 scripts/check_domain_boundary.py`: OK.
+  `python3 -m unittest tests.test_domain_boundary`: OK. `bash scripts/build_public_hub.sh`: OK.
+- Chromium, faked core: 8 pages (home, docs, status, platform, platform/keys, access, download, new) x 360/768/1280 px x
+  light/dark: no horizontal overflow, no page errors. Handoff prefill, reply with code block + Copy, quota left,
+  add key -> verify -> masked row -> "use this key" -> #/new all work; the full key is never in the DOM.
+- No backend change; no network call outside `src/lib/coreApi.ts` (core URLs for docs come from `coreApi.coreUrl`).
+
+### Operator after merge
+Upload `apps/public-hub/dist` to `httpdocs` (or let "Deploy public hub" build the zip), then
+`python3 scripts/check_edge.py`: hub home page ok, `/download` and `/access` redirects ok (new routes are hash routes, no server rules).
+

@@ -17,7 +17,7 @@ export function Platform({ route, coreBase }: { route: Route; coreBase: string |
     { route: "platform/keys", label: "API Keys" },
   ];
   return (
-    <div className="mx-auto grid max-w-6xl gap-8 px-4 py-10 md:grid-cols-[12rem_1fr]">
+    <div className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] gap-8 px-4 py-10 md:grid-cols-[12rem_minmax(0,1fr)]">
       <nav aria-label="Console" className="md:sticky md:top-20 md:self-start">
         <p className="px-2 text-xs font-semibold text-muted">Console</p>
         <ul className="mt-2 flex gap-1 text-sm md:grid">
@@ -173,7 +173,7 @@ function Keys({ coreBase }: { coreBase: string | null }) {
         />
       )}
 
-      <div className="mt-6 overflow-x-auto rounded-lg border border-line bg-surface-raised">
+      <div className="relative mt-6 overflow-x-auto rounded-lg border border-line bg-surface-raised">
         <table className="w-full min-w-[40rem] text-left text-sm">
           <thead className="border-b border-line bg-surface text-xs text-muted">
             <tr>
