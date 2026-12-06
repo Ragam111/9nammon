@@ -37,7 +37,11 @@ fi
 
 if [ "$YES" != 1 ]; then
   read -r -p "Deploy $(git rev-parse --short "$NEW") to the running pod? [y/N] " answer
-  [ "$answer" = "y" ] || [ "$answer" = "Y" ] || { echo "cancelled, nothing changed"; exit 0; }
+  answer="${answer//[[:space:]]/}"   # a pasted "y" can carry a carriage return or spaces
+  case "$answer" in
+    y|Y|yes|YES|Yes) ;;
+    *) echo "cancelled, nothing changed (answer y to deploy, or run with --yes)"; exit 0 ;;
+  esac
 fi
 
 git merge -q --ff-only "$NEW"
