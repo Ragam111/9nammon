@@ -1,18 +1,47 @@
-// Hash routing: #/new, #/access, #/download. Static hosting (Plesk httpdocs) needs no rewrite
+// Hash routing: #/new, #/access, #/download, #/docs, #/status, #/pricing, #/platform and
+// #/platform/keys. Static hosting (Plesk httpdocs) needs no rewrite
 // rules for this, and the server never redirects, so there is nothing to loop.
 // Anything else (empty, #features, #pricing ...) is the overview page, and plain anchors keep
 // scrolling as before.
 
 import { useEffect, useState } from "react";
 
-export type Route = "home" | "new" | "access" | "download";
+export type Route =
+  | "home"
+  | "new"
+  | "access"
+  | "download"
+  | "docs"
+  | "status"
+  | "pricing" // the Pricing section of the home page, so it can be linked from any page
+  | "platform"
+  | "platform/keys";
 
-const ROUTES: Record<string, Route> = { "/new": "new", "/access": "access", "/download": "download" };
+const ROUTES: Record<string, Route> = {
+  "/new": "new",
+  "/access": "access",
+  "/download": "download",
+  "/docs": "docs",
+  "/status": "status",
+  "/pricing": "pricing",
+  "/platform": "platform",
+  "/platform/keys": "platform/keys",
+};
+
+/** Routes that render the home page (pricing scrolls to its section). */
+export const isHomeRoute = (route: Route): boolean => route === "home" || route === "pricing";
+/** Routes of the developer console, which has its own layout. */
+export const isPlatformRoute = (route: Route): boolean => route === "platform" || route === "platform/keys";
 
 export function parseRoute(hash: string): Route {
   if (!hash.startsWith("#/")) return "home";
-  const path = hash.slice(1).split(/[?#]/)[0].replace(/\/+$/, "");
-  return ROUTES[path] ?? "home";
+  const path = hash
+    .slice(1)
+    .split(/[?#]/)[0]
+    .replace(/\/{2,}/g, "/")
+    .replace(/\/+$/, "")
+    .toLowerCase();
+  return Object.hasOwn(ROUTES, path) ? ROUTES[path] : "home";
 }
 
 export function href(route: Route): string {

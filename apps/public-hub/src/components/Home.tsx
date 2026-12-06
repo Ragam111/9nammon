@@ -11,16 +11,19 @@ interface Props {
   apiBase: string | null;
   scenery?: FxMode;
   sceneryStyle?: FxStyle;
+  /** Section to scroll to on arrival (#/pricing). */
+  section?: string;
 }
 
-export function Home({ apiBase, scenery = "off", sceneryStyle = "nature" }: Props) {
+export function Home({ apiBase, scenery = "off", sceneryStyle = "nature", section }: Props) {
   const [tier, setTier] = useState<TierId>("free");
 
-  // Arriving from another route with #pricing etc.: scroll once the section exists.
+  // Arriving with #/pricing (or an old #pricing link): scroll once the section exists.
   useEffect(() => {
-    const id = globalThis.location?.hash.slice(1);
-    if (id && !id.startsWith("/")) document.getElementById(id)?.scrollIntoView();
-  }, []);
+    const hash = globalThis.location?.hash.slice(1);
+    const id = section ?? (hash && !hash.startsWith("/") ? hash : "");
+    if (id) document.getElementById(id)?.scrollIntoView();
+  }, [section]);
 
   return (
     <main id="top">
