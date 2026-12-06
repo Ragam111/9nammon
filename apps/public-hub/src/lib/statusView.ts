@@ -1,7 +1,7 @@
 // Plain Thai wording for the status page (and, in step 8, the access page). Pure, no I/O:
 // the checks themselves live in coreApi.ts. Every state keeps a text label next to its color.
 
-import type { KeyCheck, NodeHealth } from "./coreApi.ts";
+import type { ChatResult, KeyCheck, NodeHealth } from "./coreApi.ts";
 
 export type Tone = "ok" | "warn" | "bad" | "muted";
 
@@ -83,5 +83,30 @@ export function accessError(k: Exclude<KeyCheck, { kind: "connected" }>, health:
       return k.status === 429
         ? "ตรวจคีย์ถี่เกินไป รอสักครู่แล้วลองใหม่"
         : `เครื่องตอบกลับข้อผิดพลาด (รหัส ${k.status}) ลองใหม่อีกครั้งในอีกสักครู่`;
+  }
+}
+
+/** Soft, plain Thai text for a chat that didn't get an answer. Null for "ok"/"invalid" (handled by the caller). */
+export function chatErrorText(r: ChatResult): string | null {
+  switch (r.kind) {
+    case "ok":
+    case "invalid":
+      return null;
+    case "quota":
+      return "คีย์นี้ใช้ครบโควตาของวันนี้แล้ว จะรีเซ็ตพรุ่งนี้ หรืออัปเกรดเป็นแบบจ่ายตามการใช้งาน";
+    case "busy":
+      return "เครื่องกำลังตอบคนอื่นอยู่ ลองส่งใหม่อีกครู่ ครั้งนี้ไม่นับโควตา";
+    case "model":
+      return `โมเดล ${r.model || ""} ไม่ตอบ อาจกำลังโหลด หมดเวลา หรือยังไม่ได้ติดตั้ง ครั้งนี้ไม่นับโควตา`;
+    case "modelNotAllowed":
+      return `เครื่องนี้ไม่มีโมเดลที่เลือก เปลี่ยนกลับเป็นค่าเริ่มต้นแล้ว${r.models.length ? ` (${r.models.join(", ")})` : ""}`;
+    case "offline":
+      return "ติดต่อเครื่อง LCA ไม่ได้ หรือรอนานเกินไป ตรวจว่าเครื่อง เกตเวย์ และ tunnel เปิดอยู่";
+    case "rejected":
+      return `เครื่องไม่รับคำขอนี้: ${r.message}`;
+    case "unconfigured":
+      return "เว็บนี้ยังไม่ได้เชื่อมกับเครื่อง LCA";
+    default:
+      return `เครื่องตอบกลับข้อผิดพลาด (รหัส ${r.status}) ลองใหม่อีกครั้ง`;
   }
 }

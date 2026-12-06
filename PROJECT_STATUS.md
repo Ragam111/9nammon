@@ -29,7 +29,7 @@ Every step: `npm run typecheck && npm run lint && npm test` in apps/public-hub, 
 | 6 | Docs page `#/docs`: Thai guides (start, Access Key, API, limits) from repo facts, GitHub button + per-section links, cURL/Python/JS snippets with Copy (`lib/docs.ts`, `CodeBlock.tsx`); core URLs built by `coreApi.coreUrl` so no other file spells a core path (A4); `allowImportingTsExtensions` (noEmit) so lib files can share values under node tests; `tests/docs.test.ts` | done |
 | 7 | Status page `#/status`: node health (no key) + saved-key check via `coreApi` only, refresh + last-checked time, Thai wording in pure `lib/statusView.ts` (text label beside every color; "unknown" explained as possible Access block or old gateway, not guessed); `tests/statusView.test.ts` | done |
 | 8 | Thai copy: Pricing (+ planning-price note), FeatureMatrix, Download, AccessForm, release and subscription messages; `#/access` as a centered login card (show/hide key, remember, node status line, links to pricing/docs); key errors in `statusView.accessError` (401/403, 429, offline, and "node online but key check blocked" = likely Access not bypassed); logic unchanged | done |
-| 9 | Workspace restyle | todo |
+| 9 | Workspace restyle (Thai): sidebar (+ แชตใหม่, ล่าสุด, quota left, Console link), empty state = centered greeting + composer card + chips, conversation with avatar, code blocks with Copy + inline code (`lib/markdown.ts`, text only, never HTML), soft Thai errors (`statusView.chatErrorText`); send/history logic unchanged; checked in Chromium with a faked core (handoff prefill, reply with code, quota) | done |
 | 10 | Platform overview + keys (keyVault adapter) + snippets | todo |
 | 11 | Final checks, screenshots, PR | todo |
 

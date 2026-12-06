@@ -32,3 +32,13 @@ test("access errors tell Access blocking apart from a dead node", async () => {
   assert.match(accessError({ kind: "error", status: 500 }, "online"), /500/);
   assert.match(accessError({ kind: "invalid" }, "online"), thai);
 });
+
+test("chat errors are Thai and say when quota was not used", async () => {
+  const { chatErrorText } = await import("../src/lib/statusView.ts");
+  assert.equal(chatErrorText({ kind: "ok", reply: "", model: "", remaining: 1 }), null);
+  assert.equal(chatErrorText({ kind: "invalid" }), null);
+  assert.match(chatErrorText({ kind: "busy" }) ?? "", /ไม่นับโควตา/);
+  assert.match(chatErrorText({ kind: "quota" }) ?? "", thai);
+  assert.match(chatErrorText({ kind: "modelNotAllowed", models: ["a"] }) ?? "", /\(a\)/);
+  assert.match(chatErrorText({ kind: "error", status: 418 }) ?? "", /418/);
+});
