@@ -47,7 +47,9 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 10s
+      # The i3 can take minutes to start Ollama beside core; failed checks in this window do not
+      # count, so `up` no longer marks core unhealthy (and leaves the tunnel down) during boot.
+      start_period: 180s
     mem_limit: 512m
 
   tunnel:
