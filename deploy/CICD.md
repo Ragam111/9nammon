@@ -86,6 +86,20 @@ tokens, every tier uses `num_ctx` 8192, only `qwen2.5-coder:1.5b` (default) and
 `qwen2.5-coder:0.5b` are accepted, and the model call times out at 95 s
 (`LCA_OLLAMA_TIMEOUT_S`). Quota is reserved first and refunded when no answer is delivered.
 
+### Weekly quota rollover (Wednesday 15:00 Asia/Bangkok)
+
+Quota is the Hybrid Dual-Window Quota (`docs/USAGE_BILLING.md`). Windows reset by the
+clock, so nothing breaks if this job is missed; it records last week's per-key totals in
+`quota_weeks` and cleans up. Add it next to the watchdog in `crontab -e`. If `date` in WSL
+prints `+07`:
+
+```bash
+5 15 * * 3 cd ~/9nammon-git && python3 scripts/quota_rollover.py >> ~/lca-quota.log 2>&1
+```
+
+If WSL runs on UTC, use `5 8 * * 3` (08:05 UTC = 15:05 Bangkok). It reads
+`deploy/core/data` by default; pass `--data-dir` when `LCA_DATA_DIR` points elsewhere.
+
 ## Desktop releases
 
 Unchanged: wait until the release commit is on `main`, check `git log --oneline -1`, then

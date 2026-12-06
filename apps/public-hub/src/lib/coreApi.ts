@@ -3,7 +3,9 @@
 // It talks only to the gated gateway named in VITE_CORE_API_URL (core.lcacode.com, published
 // by the Cloudflare Tunnel). The Access Key goes in the Authorization header, cookies are
 // never sent (credentials: "omit"), and nothing here knows a host, port or path of the
-// core beyond the workspace routes below (whoami, chat) and the status-only health route.
+// core beyond the workspace routes below (whoami, chat, quota) and the status-only health route.
+
+import { parseQuota, type Quota } from "./quota.ts";
 
 export interface Identity {
   username: string | null;
@@ -11,6 +13,8 @@ export interface Identity {
   defaultModel: string | null;
   /** Models the node accepts (the first is its default). Empty for an older gateway. */
   models: string[];
+  /** This key's quota windows, or null from a gateway without quota telemetry. */
+  quota: Quota | null;
 }
 
 /** What the public badge shows before (and without) a key. */
@@ -29,10 +33,10 @@ export interface ChatMessage {
 }
 
 export type ChatResult =
-  | { kind: "ok"; reply: string; model: string; remaining: number | null }
+  | { kind: "ok"; reply: string; model: string; remaining: number | null; quota: Quota | null }
   | { kind: "unconfigured" }
   | { kind: "invalid" }
-  | { kind: "quota" }
+  | { kind: "quota"; quota: Quota | null }
   | { kind: "busy" }
   | { kind: "model"; model: string }
   | { kind: "modelNotAllowed"; models: string[] }
@@ -40,7 +44,7 @@ export type ChatResult =
   | { kind: "offline" }
   | { kind: "error"; status: number };
 
-export type CoreRoute = "whoami" | "chat" | "health";
+export type CoreRoute = "whoami" | "chat" | "quota" | "health";
 
 /** Full URL of a core route, for docs and snippets. Only this file spells core paths (rule A4). */
 export function coreUrl(base: string | null, route: CoreRoute): string {
@@ -130,7 +134,13 @@ export async function checkKey(
   const models = Array.isArray(body.models) ? body.models.filter((m): m is string => typeof m === "string" && !!m) : [];
   return {
     kind: "connected",
-    me: { username: str(body.username), tier: str(body.tier), defaultModel: str(body.default_model), models },
+    me: {
+      username: str(body.username),
+      tier: str(body.tier),
+      defaultModel: str(body.default_model),
+      models,
+      quota: parseQuota(body.quota),
+    },
   };
 }
 
@@ -189,10 +199,11 @@ export async function sendChat(
       reply: str(body.reply) ?? "",
       model: str(body.model) ?? "",
       remaining: typeof body.remaining === "number" ? body.remaining : null,
+      quota: parseQuota(body.quota),
     };
   }
   if (res.status === 401 || res.status === 403) return { kind: "invalid" };
-  if (res.status === 429) return { kind: "quota" };
+  if (res.status === 429) return { kind: "quota", quota: parseQuota(body.quota) };
   if (res.status === 503 && body.error === "busy") return { kind: "busy" };
   if (res.status === 502 && body.error === "model_unavailable") return { kind: "model", model: str(body.model) ?? "" };
   if (res.status === 400 && body.error === "model_not_allowed") {

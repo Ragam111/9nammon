@@ -166,7 +166,7 @@ class GatewayTests(Base):
         r = rows[0]
         self.assertEqual((r["key_id"], r["owner"], r["tier"], r["model"]), (self.key_id, "dev", "free", MODEL))
         self.assertEqual((r["prompt_tokens"], r["completion_tokens"], r["total_tokens"]), (210, 64, 274))
-        self.assertEqual(self.used(), 1)  # quota still counts requests in F2
+        self.assertEqual(self.used(), 1)  # one request on the daily counter
 
     def test_backend_without_counts_records_nulls(self):
         status, _, _ = self.chat(HI)  # Base's fake returns a plain "ok"
@@ -174,6 +174,7 @@ class GatewayTests(Base):
         r = self.events()[0]
         self.assertIsNone(r["total_tokens"])
         self.assertEqual(r["requests"], 1)
+        self.assertGreater(r["charged_tokens"], 0)  # F3: unknown counts are charged the reserved estimate
 
     def test_failed_chat_records_nothing(self):
         def down(*a, **k):
@@ -205,7 +206,7 @@ class GatewayTests(Base):
         self.assertEqual(self.used(), 0)
 
     def test_metering_failure_does_not_break_the_answer(self):
-        with mock.patch.object(org_store, "record_usage_event", side_effect=sqlite3.OperationalError("disk")):
+        with mock.patch.object(org_store, "quota_settle", side_effect=sqlite3.OperationalError("disk")):
             status, _, body = self.chat(HI)
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["reply"], "ok")
