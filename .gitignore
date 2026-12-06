@@ -79,6 +79,9 @@ agent_workspace/
 
 # local secrets for docker compose
 .env
+.env.bak
+.env.tmp
+.env.*.bak
 
 
 # agents_team runtime queue

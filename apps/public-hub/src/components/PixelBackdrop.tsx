@@ -1,12 +1,11 @@
 import { useEffect, useRef } from "react";
 import {
   buildScene,
-  DAY,
-  drawFrame,
+  drawStyle,
   type FxMode,
+  type FxStyle,
   INTRO_MS,
   introProgress,
-  NIGHT,
   Pacer,
   type Scene,
   sceneSize,
@@ -15,6 +14,7 @@ import {
 
 interface Props {
   mode: FxMode;
+  style?: FxStyle;
 }
 
 function media(query: string): MediaQueryList | null {
@@ -31,7 +31,7 @@ function media(query: string): MediaQueryList | null {
  * - hidden tab or hero scrolled away: the loop stops until it is visible again
  * - "intro": plays once per tab (about 2.6 s), then stays as a still picture
  */
-export function PixelBackdrop({ mode }: Props) {
+export function PixelBackdrop({ mode, style = "nature" }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -42,7 +42,7 @@ export function PixelBackdrop({ mode }: Props) {
     const reduce = media("(prefers-reduced-motion: reduce)");
     const dark = media("(prefers-color-scheme: dark)");
     const forced = document.documentElement.dataset.theme;
-    const palette = () => (forced === "light" ? DAY : forced === "dark" || dark?.matches ? NIGHT : DAY);
+    const isDark = () => (forced === "light" ? false : forced === "dark" || !!dark?.matches);
 
     let scene: Scene | null = null;
     let raf = 0;
@@ -53,7 +53,7 @@ export function PixelBackdrop({ mode }: Props) {
     const pacer = new Pacer();
 
     const still = () => {
-      if (scene) drawFrame(ctx, scene, palette(), 1, elapsed / 1000);
+      if (scene) drawStyle(ctx, scene, style, isDark(), 1, elapsed / 1000);
     };
     const animating = () =>
       !reduce?.matches && visible && !document.hidden && (mode === "live" || (playIntro && elapsed < INTRO_MS));
@@ -66,7 +66,7 @@ export function PixelBackdrop({ mode }: Props) {
       elapsed += Math.min(dt, 100); // a long stall must not skip the intro
       if (pacer.tick(dt)) {
         const intro = playIntro ? introProgress(elapsed) : 1;
-        drawFrame(ctx, scene, palette(), intro, elapsed / 1000);
+        drawStyle(ctx, scene, style, isDark(), intro, elapsed / 1000);
       }
       raf = requestAnimationFrame(frame);
     };
@@ -119,7 +119,7 @@ export function PixelBackdrop({ mode }: Props) {
       reduce?.removeEventListener?.("change", onMotion);
       dark?.removeEventListener?.("change", onScheme);
     };
-  }, [mode]);
+  }, [mode, style]);
 
   if (mode === "off") return null;
   return (
