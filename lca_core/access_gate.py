@@ -1,6 +1,6 @@
 """L2 — Access Key barrier in front of every Domain B route.
 
-Domain B (the LCA core behind ``node.lcacode.com`` / the :8421 gateway) admits a
+Domain B (the LCA core behind ``core.lcacode.com`` / the :8421 gateway) admits a
 request only when it carries a valid Access Key. This module decides that and
 nothing else. It is stdlib only, opens no socket, and never stores or echoes
 the raw key.

@@ -24,11 +24,8 @@ ingress:
       connectTimeout: 10s
       noTLSVerify: false
 
-  # Retired: node.lcacode.com (old alias of core) and chat.lcacode.com (the hub, now on
-  # Plesk). Remove their DNS records in Cloudflare too. Re-add only if old links still
-  # matter, and then only towards 127.0.0.1:8421 for node.
-  # - hostname: node.lcacode.com
-  #   service: http://127.0.0.1:8421
+  # Retired for good: node.lcacode.com (old alias of core) and chat.lcacode.com (the hub,
+  # now on Plesk). Delete their DNS records in Cloudflare; check_edge.py checks they are gone.
 
   # Anything else, including unknown hostnames, gets a 404 at the edge.
   - service: http_status:404
