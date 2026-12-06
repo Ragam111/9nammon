@@ -1,5 +1,6 @@
 import { type FormEvent, type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import { type ChatMessage, checkKey, type Identity, sendChat } from "../lib/coreApi";
+import type { Quota } from "../lib/quota";
 import { append, type Conversation, loadHistory, newConversation, saveHistory, upsert } from "../lib/history";
 import { clearHandoff, PROMPT_CHIPS, peekHandoff } from "../lib/handoff";
 import { clearKey, loadKey, saveKey } from "../lib/keyStore";
@@ -9,6 +10,7 @@ import { chatErrorText } from "../lib/statusView";
 import { AccessPanel } from "./AccessPanel";
 import { CodeBlock } from "./CodeBlock";
 import { BrandMark } from "./SiteHeader";
+import { QuotaBars } from "./QuotaBars";
 
 type Status =
   | { kind: "checking" }
@@ -85,6 +87,7 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
   const [recheck, setRecheck] = useState(0);
   const [model, setModel] = useState<string | null>(null); // null = the node's default
   const [remaining, setRemaining] = useState<number | null>(null);
+  const [quota, setQuota] = useState<Quota | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
   // Re-check a stored key once per visit. Never redirects: a bad key shows the panel in place.
@@ -95,8 +98,10 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
     setStatus({ kind: "checking" });
     checkKey(coreBase, key).then((r) => {
       if (!live) return;
-      if (r.kind === "connected") setStatus({ kind: "connected", me: r.me });
-      else if (r.kind === "invalid") {
+      if (r.kind === "connected") {
+        setStatus({ kind: "connected", me: r.me });
+        setQuota(r.me.quota);
+      } else if (r.kind === "invalid") {
         clearKey();
         setKey(null);
         setNotice("คีย์ที่บันทึกไว้ใช้ไม่ได้แล้ว วางคีย์ที่ใช้ได้อีกครั้ง");
@@ -132,6 +137,7 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
           saveKey(k, remember);
           setNotice("");
           setStatus({ kind: "connected", me });
+          setQuota(me.quota);
           setKey(k);
         }}
       />
@@ -175,6 +181,7 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
     setSending(false);
     if (result.kind === "ok") {
       setRemaining(result.remaining);
+      if (result.quota) setQuota(result.quota);
       const done = append(withUser, { role: "assistant", content: result.reply || "(ไม่มีคำตอบ)" });
       setCurrent(done);
       setHistory((h) => upsert(h, done));
@@ -189,6 +196,7 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
     }
     if (result.kind === "offline") setStatus({ kind: "offline" });
     if (result.kind === "modelNotAllowed") setModel(null);
+    if (result.kind === "quota" && result.quota) setQuota(result.quota);
     setChatError(chatErrorText(result) ?? "");
     setDraft(text);
   }
@@ -307,8 +315,13 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
           )}
         </nav>
         <div className="grid gap-1 border-t border-line px-3 py-3 text-sm">
-          {remaining !== null && remaining >= 0 && (
-            <p className="px-2 pb-1 text-xs text-muted">เหลือวันนี้ {remaining} คำขอ</p>
+          {quota ? (
+            <div className="px-2 pb-2">
+              <QuotaBars quota={quota} compact />
+            </div>
+          ) : (
+            remaining !== null &&
+            remaining >= 0 && <p className="px-2 pb-1 text-xs text-muted">เหลือวันนี้ {remaining} คำขอ</p>
           )}
           {coreAppUrl && (
             <a href={coreAppUrl} rel="noopener" className="rounded-md px-2 py-1.5 hover:bg-bg">

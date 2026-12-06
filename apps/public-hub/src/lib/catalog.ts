@@ -5,6 +5,8 @@
 //   free -> org_store.TIER_DAILY_LIMIT["free"] = 100 requests a day
 //   paid -> org_store.TIER_DAILY_LIMIT["paid"] = 0 (no daily cap), metered at
 //           usage_store TIER_UNIT_PRICE["paid"] = 0.10 THB per unit (docs/USAGE_BILLING.md)
+//   both -> org_store.TIER_TOKEN_LIMITS: tokens per 5-hour window (burstTokens) and per week
+//           (weeklyTokens, resets Wednesday 15:00 Asia/Bangkok)
 // Domain A copies these numbers instead of importing them: the two domains share no code.
 // scripts/check_domain_boundary.py fails CI if the copies drift.
 
@@ -16,6 +18,8 @@ export interface Tier {
   price: string;
   priceNote: string;
   dailyLimit: number; // 0 means no daily cap
+  burstTokens: number; // tokens per 5-hour window, opened by the first request
+  weeklyTokens: number; // tokens per week, resets Wednesday 15:00 Asia/Bangkok
   unitPriceThb: number;
   summary: string;
   cta: string;
@@ -28,6 +32,8 @@ export const TIERS: readonly Tier[] = [
     price: "฿0",
     priceNote: "ไม่ต้องใช้บัตร",
     dailyLimit: 100,
+    burstTokens: 15000,
+    weeklyTokens: 50000,
     unitPriceThb: 0,
     summary: "สำหรับคนเดียวที่อยากลอง LCA บนเครื่องตัวเอง",
     cta: "ขอคีย์ฟรี",
@@ -38,8 +44,10 @@ export const TIERS: readonly Tier[] = [
     price: "฿0.10",
     priceNote: "ต่อคำขอ คิดตามที่ใช้จริง",
     dailyLimit: 0,
+    burstTokens: 200000,
+    weeklyTokens: 1000000,
     unitPriceThb: 0.1,
-    summary: "สำหรับใช้ทำงานทุกวัน ไม่มีเพดานรายวัน",
+    summary: "สำหรับใช้ทำงานทุกวัน ไม่จำกัดจำนวนคำขอต่อวัน",
     cta: "ขอคีย์แบบจ่ายตามการใช้งาน",
   },
 ];
@@ -56,6 +64,8 @@ export const FEATURES: readonly FeatureRow[] = [
   { feature: "รันโมเดลบนเครื่องผ่าน Ollama", free: true, paid: true },
   { feature: "โค้ดอยู่บนเครื่องของคุณ", free: true, paid: true },
   { feature: "คำขอต่อวัน", free: "100", paid: "ไม่จำกัดรายวัน" },
+  { feature: "token ต่อ 5 ชั่วโมง", free: "15,000", paid: "200,000" },
+  { feature: "token ต่อสัปดาห์ (รีเซ็ตพุธ 15:00 น.)", free: "50,000", paid: "1,000,000" },
   { feature: "ใช้โมเดลคลาวด์ด้วยคีย์ผู้ให้บริการของคุณเอง", free: true, paid: true },
   { feature: "เข้าเครื่องจากข้างนอกผ่าน Cloudflare Tunnel", free: true, paid: true },
   { feature: "ประวัติการใช้งานแยกตามคีย์", free: true, paid: true },
@@ -83,3 +93,8 @@ export const STEPS = [
   { title: "รับ Access Key", body: `ขอคีย์ฟรีวันละ ${TIERS[0].dailyLimit} คำขอ หรือคีย์แบบจ่ายตามการใช้งานเมื่อใช้งานทุกวัน` },
   { title: "เริ่มถามเรื่องโค้ด", body: "เปิด Workspace ใส่คีย์ แล้วถามได้เลย หรือเรียก API จากโปรแกรมของคุณเอง" },
 ] as const;
+
+/** "15,000": thousands separators for token counts. */
+export function formatTokens(n: number): string {
+  return n.toLocaleString("en-US");
+}

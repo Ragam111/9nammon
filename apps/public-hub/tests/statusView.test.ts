@@ -15,7 +15,7 @@ test("every health state has a Thai label and a tone", () => {
 });
 
 test("key states", () => {
-  const me = { username: "nam", tier: "free", defaultModel: null, models: [] };
+  const me = { username: "nam", tier: "free", defaultModel: null, models: [], quota: null };
   assert.equal(keyLine({ kind: "connected", me }).tone, "ok");
   assert.ok(keyLine({ kind: "connected", me }).detail.includes("nam"));
   assert.equal(keyLine({ kind: "invalid" }).tone, "bad");
@@ -38,7 +38,7 @@ test("chat errors are Thai and say when quota was not used", async () => {
   assert.equal(chatErrorText({ kind: "ok", reply: "", model: "", remaining: 1 }), null);
   assert.equal(chatErrorText({ kind: "invalid" }), null);
   assert.match(chatErrorText({ kind: "busy" }) ?? "", /ไม่นับโควตา/);
-  assert.match(chatErrorText({ kind: "quota" }) ?? "", thai);
+  assert.match(chatErrorText({ kind: "quota", quota: null }) ?? "", thai);
   assert.match(chatErrorText({ kind: "modelNotAllowed", models: ["a"] }) ?? "", /\(a\)/);
   assert.match(chatErrorText({ kind: "error", status: 418 }) ?? "", /418/);
 });

@@ -2,6 +2,7 @@
 // the checks themselves live in coreApi.ts. Every state keeps a text label next to its color.
 
 import type { ChatResult, KeyCheck, NodeHealth } from "./coreApi.ts";
+import { quotaBlockedText } from "./quota.ts";
 
 export type Tone = "ok" | "warn" | "bad" | "muted";
 
@@ -93,7 +94,7 @@ export function chatErrorText(r: ChatResult): string | null {
     case "invalid":
       return null;
     case "quota":
-      return "คีย์นี้ใช้ครบโควตาของวันนี้แล้ว จะรีเซ็ตพรุ่งนี้ หรืออัปเกรดเป็นแบบจ่ายตามการใช้งาน";
+      return quotaBlockedText(r.quota);
     case "busy":
       return "เครื่องกำลังตอบคนอื่นอยู่ ลองส่งใหม่อีกครู่ ครั้งนี้ไม่นับโควตา";
     case "model":

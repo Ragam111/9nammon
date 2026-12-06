@@ -33,7 +33,10 @@ test("key shape", () => {
 test("checkKey sends the key as a bearer header, never cookies", async () => {
   const seen: Request[] = [];
   const r = await checkKey(BASE, KEY, fakeFetch(200, { username: "dev", tier: "free", default_model: "m" }, seen));
-  assert.deepEqual(r, { kind: "connected", me: { username: "dev", tier: "free", defaultModel: "m", models: [] } });
+  assert.deepEqual(r, {
+    kind: "connected",
+    me: { username: "dev", tier: "free", defaultModel: "m", models: [], quota: null },
+  });
   assert.equal(seen[0].url, `${BASE}/api/whoami`);
   assert.equal(seen[0].headers.get("Authorization"), `Bearer ${KEY}`);
   assert.equal(seen[0].credentials, "omit");
@@ -55,10 +58,10 @@ test("sendChat posts messages and maps errors", async () => {
   const seen: Request[] = [];
   const msgs = [{ role: "user" as const, content: "hi" }];
   const ok = await sendChat(BASE, KEY, msgs, fakeFetch(200, { reply: "yo", model: "m", remaining: 4 }, seen));
-  assert.deepEqual(ok, { kind: "ok", reply: "yo", model: "m", remaining: 4 });
+  assert.deepEqual(ok, { kind: "ok", reply: "yo", model: "m", remaining: 4, quota: null });
   assert.equal(seen[0].method, "POST");
   assert.deepEqual(await seen[0].json(), { messages: msgs });
-  assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(429, {})), { kind: "quota" });
+  assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(429, {})), { kind: "quota", quota: null });
   assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(503, { error: "busy" })), { kind: "busy" });
   assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(502, { error: "model_unavailable", model: "q" })), {
     kind: "model",

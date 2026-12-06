@@ -25,10 +25,15 @@ What it does, per request:
    environment and stores the profile in that browser's session only.
 6. ``GET /api/whoami`` and ``POST /api/chat`` serve the workspace on the public hub
    (lcacode.com). They need the key as a bearer header, check model parameters
-   against the key's tier, take one unit of daily quota per answered chat, and
-   run one generation at a time (``LCA_CHAT_CONCURRENCY``, default 1). Quota is
-   reserved before the model runs and refunded if the model fails, the node is
-   busy, or the caller hung up before the answer was ready. Only the small models
+   against the key's tier, and run one generation at a time
+   (``LCA_CHAT_CONCURRENCY``, default 1). Quota is the Hybrid Dual-Window Quota
+   (``org_store.TIER_TOKEN_LIMITS``): tokens per 5-hour window (opened by the key's
+   first request) and per week (Wednesday 15:00 Asia/Bangkok), plus a daily request
+   cap on free. The estimate is reserved before the model runs, settled to the real
+   token count with the usage event, and released if the model fails, the node is
+   busy, or the caller hung up. Chat replies, 429s and ``/api/whoami`` carry a
+   ``quota`` object (used, limit, percent, resets_at); ``GET /api/quota`` returns the
+   same for the key in the header. Only the small models
    in ``CHAT_MODELS`` are accepted, with one context size and a bounded answer
    so a reply finishes inside Cloudflare's 100 s window.
 7. CORS: only origins in ``LCA_CORS_ORIGINS`` (default: https://lcacode.com,
@@ -98,6 +103,9 @@ MAX_MESSAGE_CHARS = 16_000
 MAX_MODEL_NAME = 128
 CHAT_PATH = "/api/chat"
 WHOAMI_PATH = "/api/whoami"
+QUOTA_PATH = "/api/quota"
+# quota_reserve blocked_by -> the 429 error code ("daily_quota_used" is the pre-F3 code, kept)
+QUOTA_ERRORS = {"burst": "quota_burst", "weekly": "quota_weekly", "daily_requests": "daily_quota_used"}
 DEFAULT_CORS_ORIGINS = "https://lcacode.com,https://www.lcacode.com"
 CORS_ALLOW_HEADERS = "Authorization, X-LCA-Access-Key, Content-Type"
 CHAT_SYSTEM_PROMPT = ("You are Local Code Assistant, a concise coding assistant. Answer in the user's "
@@ -219,6 +227,21 @@ def _http_ok(url: str, timeout: float = 0.5) -> bool:
 
 def _reject_constant(name: str):
     raise ValueError(f"{name} is not allowed")
+
+
+def _token_estimate(messages: list, num_ctx: int, max_tokens: int) -> int:
+    """Tokens to hold before the model runs: the prompt (about 3 characters per token, which
+    over-counts English and roughly fits Thai, capped at the context size) plus the answer cap."""
+    chars = sum(len(m.get("content") or "") for m in messages)
+    return min(-(-chars // 3) + 4 * len(messages), num_ctx) + max_tokens
+
+
+def _daily_remaining(quota: dict | None) -> int | None:
+    """The pre-F3 `remaining` field: requests left today on free, -1 for no daily cap."""
+    daily = (quota or {}).get("daily_requests")
+    if daily is None:
+        return -1
+    return max(0, daily["limit"] - daily["used"])
 
 
 def _encodable(text: str) -> bool:
@@ -518,9 +541,23 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             # Pinned, not picked by free RAM: switching models on a 3 GB Ollama budget
             # forces a reload on every flip (resource_budget measures the whole VM).
             default_model = gw.default_model
-            self._json(200, {"username": ident.get("username"), "tier": ident.get("tier"),
-                             "role": ident.get("role"), "default_model": default_model,
-                             "models": list(gw.chat_models)})
+            body = {"username": ident.get("username"), "tier": ident.get("tier"),
+                    "role": ident.get("role"), "default_model": default_model,
+                    "models": list(gw.chat_models)}
+            if ident.get("key_id"):
+                body["quota"] = org_store.quota_status(gw.project_root, ident["key_id"])
+            self._json(200, body)
+
+        def _quota(self, sess):
+            ident = self._identity(QUOTA_PATH, sess)
+            if ident is None:
+                return
+            if not ident.get("key_id"):
+                return self._json(400, {"error": "access_key_required"})
+            quota = org_store.quota_status(gw.project_root, ident["key_id"])
+            if quota is None:
+                return self._json(503, {"error": "quota_unavailable"})
+            self._json(200, {"quota": quota})
 
         def _chat(self, sess):
             ident = self._identity(CHAT_PATH, sess)
@@ -558,20 +595,26 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             elif model not in gw.chat_models:
                 return self._json(400, {"error": "model_not_allowed", "models": list(gw.chat_models)})
             key_id = ident.get("key_id")
-            remaining = None
-            if key_id:
-                # Reserve now (one locked read-modify-write), refund below if no answer is delivered.
-                ok, remaining = org_store.consume_quota(gw.project_root, key_id)
-                if not ok:
-                    return self._json(429, {"error": "daily_quota_used"})
-
-            def refund(why: str):
-                if key_id:
-                    org_store.refund_quota(gw.project_root, key_id)
-                gw.audit.write("warn", f"chat not delivered ({why}); quota refunded")
-
             messages = [{"role": "system", "content": CHAT_SYSTEM_PROMPT}] + clean
             messages = chat_rag.augment(gw.project_root, ident, messages, params["num_ctx"])
+            remaining, reservation, quota = None, None, None
+            if key_id:
+                # Hybrid Dual-Window Quota: hold the estimate in the 5-hour and weekly windows (+1 daily
+                # request on free) in one transaction; settle to the real count or release it below.
+                held = org_store.quota_reserve(gw.project_root, key_id,
+                                               _token_estimate(messages, params["num_ctx"], params["max_tokens"]))
+                if not held["ok"]:
+                    if held["blocked_by"] in QUOTA_ERRORS:
+                        return self._json(429, {"error": QUOTA_ERRORS[held["blocked_by"]], "quota": held["quota"]})
+                    return self._json(503, {"error": "quota_unavailable"})
+                reservation, quota = held["reservation"], held["quota"]
+                remaining = _daily_remaining(quota)
+
+            def refund(why: str):
+                if reservation is not None:
+                    org_store.quota_release(gw.project_root, reservation)
+                gw.audit.write("warn", f"chat not delivered ({why}); quota refunded")
+
             options = {"temperature": params["temperature"], "top_p": params["top_p"],
                        "num_predict": params["max_tokens"]}
             if params.get("stop"):
@@ -595,23 +638,27 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             if self._client_gone():
                 self.close_connection = True
                 return refund("caller hung up")
-            # One delivered answer = one usage_events row in lca.db with the model's real token counts
-            # (NULL when the backend did not report them). Written before the reply goes out, so a
-            # caller that has the answer can already see it metered; dropped again if delivery fails.
+            # Settle: the reservation becomes the real token count and one usage_events row, in one
+            # transaction, before the reply goes out; dropped and refunded if delivery fails.
             event_id = None
-            if key_id:
+            if reservation is not None:
                 try:
-                    event_id = org_store.record_usage_event(
-                        gw.project_root, key_id, ident.get("username"), ident.get("tier"), model,
-                        getattr(reply, "usage", None))["id"]
+                    settled = org_store.quota_settle(gw.project_root, reservation, ident.get("username"),
+                                                     ident.get("tier"), model, getattr(reply, "usage", None))
+                    event_id, quota = settled["event_id"], settled["quota"]
                 except Exception:  # noqa: BLE001 — metering must not break the answer
-                    gw.audit.write("warn", "usage record failed")
+                    gw.audit.write("warn", "usage settle failed")
+            body = {"reply": reply, "model": model, "remaining": remaining}
+            if quota is not None:
+                body["quota"] = quota
             try:
-                self._json(200, {"reply": reply, "model": model, "remaining": remaining})
+                self._json(200, body)
             except OSError:
                 self.close_connection = True
                 if event_id is not None:
                     org_store.drop_usage_event(gw.project_root, event_id)
+                    org_store.refund_quota(gw.project_root, key_id)
+                    return gw.audit.write("warn", "chat not delivered (write failed); quota refunded")
                 return refund("write failed")
 
         # ---- static files ----
@@ -685,6 +732,8 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                 return self._whoami(sess) if method == "GET" else self._send(405, b"method not allowed")
             if path == CHAT_PATH:
                 return self._chat(sess) if method == "POST" else self._send(405, b"method not allowed")
+            if path == QUOTA_PATH:
+                return self._quota(sess) if method == "GET" else self._send(405, b"method not allowed")
 
             if path == "/access":
                 if method == "POST":

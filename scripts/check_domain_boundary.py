@@ -17,7 +17,7 @@ Rules:
       "include") or touch document.cookie. coreApi.ts must send credentials: "omit".
   B1  No Domain B Python file references Domain A.
   C1  The tier numbers Domain A shows match what the core enforces
-      (org_store.TIER_DAILY_LIMIT, app/usage_store.TIER_UNIT_PRICE).
+      (org_store.TIER_DAILY_LIMIT, TIER_TOKEN_LIMITS, app/usage_store.TIER_UNIT_PRICE).
 
 Usage: python scripts/check_domain_boundary.py
 """
@@ -166,6 +166,14 @@ def check_catalog() -> list[str]:
             errors.append(f"C1 tier '{tier}' dailyLimit {shown_limit:g} != org_store {limits.get(tier)}")
         if abs(shown_price - prices.get(tier, -1)) > 1e-9:
             errors.append(f"C1 tier '{tier}' unitPriceThb {shown_price:g} != usage_store {prices.get(tier)}")
+    tokens = _py_dict(ROOT / "org_store.py", "TIER_TOKEN_LIMITS")
+    for tier in sorted(tokens):
+        for window, field in (("burst", "burstTokens"), ("weekly", "weeklyTokens")):
+            shown = _ts_tier(catalog, tier, field)
+            if shown is None:
+                errors.append(f"C1 catalog.ts tier '{tier}' has no {field}")
+            elif shown != tokens[tier][window]:
+                errors.append(f"C1 tier '{tier}' {field} {shown:g} != org_store {tokens[tier][window]}")
     return errors
 
 

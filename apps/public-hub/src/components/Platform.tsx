@@ -6,6 +6,7 @@ import { addToVault, loadVault, markUsed, maskKey, removeFromVault, type VaultKe
 import { href, navigate, type Route } from "../lib/router";
 import { accessError, healthLine, keyLine, type Tone } from "../lib/statusView";
 import { CodeBlock } from "./CodeBlock";
+import { QuotaBars } from "./QuotaBars";
 
 const TONE: Record<Tone, string> = { ok: "text-ok", warn: "text-warn", bad: "text-bad", muted: "text-muted" };
 const date = (t: number | null) => (t ? new Date(t).toLocaleDateString("th-TH", { dateStyle: "medium" }) : "-");
@@ -84,13 +85,22 @@ function Overview({ coreBase }: { coreBase: string | null }) {
           </div>
         ))}
       </dl>
+      {ident?.quota ? (
+        <section className="mt-6 rounded-lg border border-line bg-surface-raised p-4" aria-label="โควตา">
+          <h2 className="mb-3 font-sans text-sm font-semibold">โควตาของคีย์นี้</h2>
+          <QuotaBars quota={ident.quota} />
+        </section>
+      ) : (
+        <p className="mt-3 text-sm text-muted">โควตาจะแสดงที่นี่เมื่อเชื่อมต่อคีย์กับเครื่องที่รองรับ</p>
+      )}
       <p className="mt-3 text-sm text-muted">
-        โควตาที่เหลือของวันนี้จะแสดงใน Workspace หลังส่งคำขอแต่ละครั้ง (ค่า remaining ในคำตอบ API)
+        โควตานับเป็น token: หน้าต่าง 5 ชั่วโมง (เริ่มนับที่คำขอแรก) และรายสัปดาห์ที่รีเซ็ตทุกวันพุธ 15:00 น.
+        ทุกคำตอบ API มีค่า quota บอกยอดที่ใช้และเวลารีเซ็ต
       </p>
 
       <h2 className="mt-12 text-2xl">เริ่มเรียก API</h2>
       <p className="mt-2 text-sm text-muted">
-        ส่ง {"{ messages, model, params }"} แล้วได้ {"{ reply, model, remaining }"} กลับมา
+        ส่ง {"{ messages, model, params }"} แล้วได้ {"{ reply, model, remaining, quota }"} กลับมา
         {active ? " ตัวอย่างใช้คีย์ที่ใช้อยู่แบบปิดบัง แทนด้วยคีย์เต็มตอนรันจริง" : " แทน lca_f_xxxxxxxx ด้วยคีย์ของคุณ"}
       </p>
       <div role="tablist" aria-label="ภาษาตัวอย่าง" className="mt-4 flex gap-1">

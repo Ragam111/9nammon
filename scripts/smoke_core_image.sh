@@ -70,6 +70,8 @@ checks = [
     ("chat refuses a 7b model", chat("qwen2.5-coder:7b")[0] == 400),
     ("whoami without a key", go("/api/whoami")[0] == 401),
     ("whoami with a key", go("/api/whoami", h={"Authorization": "Bearer " + key})[0] == 200),
+    ("quota windows are empty after a failed chat", (lambda q: q["burst"]["used"] == 0 and q["weekly"]["used"] == 0)(
+        json.loads(go("/api/quota", h={"Authorization": "Bearer " + key})[2])["quota"])),
     ("preflight from the hub", go("/api/chat", "OPTIONS", {"Origin": "https://lcacode.com", **pre})[1].get("Access-Control-Allow-Origin") == "https://lcacode.com"),
     ("preflight from another site", go("/api/chat", "OPTIONS", {"Origin": "https://evil.example", **pre})[0] == 403),
 ]

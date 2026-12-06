@@ -40,6 +40,11 @@ Interface หลักที่ server.py เรียกใช้ (เหมื
     record_usage_event(project_root, key_id, owner, tier, model, usage) -> dict  # token จริงต่อคำขอ
     drop_usage_event(project_root, event_id) -> bool                             # ส่งคำตอบไม่ถึง = ไม่นับ
     token_totals(project_root, key_id, since_ms, until_ms=None) -> dict          # รวม token ช่วงเวลา (F3)
+    quota_reserve(project_root, key_id, estimate) -> dict    # จอง token 2 หน้าต่าง + คำขอรายวัน (F3)
+    quota_settle(project_root, reservation, owner, tier, model, usage) -> dict  # จองเป็นยอดจริง + event
+    quota_release(project_root, reservation) -> bool          # แชทล้ม/ไม่ว่าง: คืนทั้งหมด
+    quota_status(project_root, key_id) -> dict | None          # telemetry ของ key (ไม่มีความลับ)
+    quota_rollover(project_root) -> dict                       # cron พุธ 15:00: ปิดสัปดาห์ + เก็บกวาด
     store_health(project_root) -> dict                              # อ่าน key store ได้ไหม (healthcheck)
     list_api_keys(project_root) -> list[dict]                       # ไม่คืน key/hash
 """
@@ -56,7 +61,7 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 try:
@@ -72,6 +77,18 @@ IMPORT_META = "org_json_imported"
 # ลำดับชั้นบทบาท — ตัวเลขมากกว่า = สิทธิ์สูงกว่า
 ROLE_LEVEL = {"USER": 1, "ADMIN": 2, "CEO": 3}
 VALID_ROLES = set(ROLE_LEVEL)
+
+# Asia/Bangkok ไม่มี DST — ใช้ offset คงที่ (ไม่ต้องพึ่ง tzdata ใน container slim)
+BANGKOK = timezone(timedelta(hours=7), "Asia/Bangkok")
+
+# Hybrid Dual-Window Quota (F3): token ต่อหน้าต่าง 5 ชั่วโมง และต่อสัปดาห์ (พุธ 15:00 เวลาไทย)
+TIER_TOKEN_LIMITS = {
+    "free": {"burst": 15_000, "weekly": 50_000},
+    "paid": {"burst": 200_000, "weekly": 1_000_000},
+}
+BURST_WINDOW_MS = 5 * 3600 * 1000
+WEEK_MS = 7 * 24 * 3600 * 1000
+RESERVATION_TTL_MS = 15 * 60 * 1000   # จองค้างนานกว่านี้ (process ตายกลางทาง) = ไม่นับ
 
 # tier ของ API key -> โควตาต่อวัน (จำนวน request). 0 = ไม่จำกัด (paid)
 TIER_DAILY_LIMIT = {
@@ -413,7 +430,8 @@ def list_users(project_root: Path) -> list:
 # ---------- api keys ----------
 
 def _today_str() -> str:
-    return date.today().isoformat()
+    """วันปัจจุบันตามเวลา Asia/Bangkok (ตัวนับคำขอรายวันรีเซ็ตเที่ยงคืนไทย ไม่ใช่ UTC)"""
+    return datetime.now(BANGKOK).date().isoformat()
 
 
 def _insert_key(conn, key_id: str, raw_key: str, owner: str, tier: str) -> None:
@@ -644,6 +662,262 @@ def token_totals(project_root: Path, key_id: str, since_ms: int,
     r = _read(project_root, sql, params, one=True)
     return {"tokens": int(r["tokens"]), "requests": int(r["requests"]),
             "unknown_requests": int(r["unknown"])}
+
+
+# ---------- Hybrid Dual-Window Quota (F3) ----------
+# ยอดใช้ของแต่ละหน้าต่าง = SUM(usage_events ที่คิดเงิน) + การจองที่ยังเปิดอยู่ ตั้งแต่ต้นหน้าต่าง
+# จึงไม่มีตัวนับให้รีเซ็ต: ข้ามพุธ 15:00 แล้ว week_start ใหม่ก็เริ่มรวมจาก 0 เอง (แม้เครื่องปิดอยู่)
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _iso_bkk(ms: int | None) -> str | None:
+    if ms is None:
+        return None
+    return datetime.fromtimestamp(ms / 1000, BANGKOK).isoformat(timespec="seconds")
+
+
+def week_start_ms(now_ms: int) -> int:
+    """ต้นสัปดาห์โควตา = พุธ 15:00 Asia/Bangkok ล่าสุดที่ <= now (พุธ 08:00 UTC)"""
+    now = datetime.fromtimestamp(now_ms / 1000, BANGKOK)
+    start = (now - timedelta(days=(now.weekday() - 2) % 7)).replace(hour=15, minute=0, second=0,
+                                                                     microsecond=0)
+    if start > now:
+        start -= timedelta(days=7)
+    return int(start.timestamp() * 1000)
+
+
+def next_midnight_ms(now_ms: int) -> int:
+    """เที่ยงคืนถัดไปตามเวลาไทย (รีเซ็ตตัวนับคำขอรายวันของ free)"""
+    now = datetime.fromtimestamp(now_ms / 1000, BANGKOK)
+    nxt = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return int(nxt.timestamp() * 1000)
+
+
+def _quota_since(conn) -> int:
+    row = conn.execute("SELECT value FROM org_meta WHERE name='quota_since_ms'").fetchone()
+    try:
+        return int(row["value"]) if row else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _window_used(conn, key_id: str, start_ms: int, since_ms: int, now_ms: int) -> int:
+    charged = conn.execute(
+        "SELECT COALESCE(SUM(COALESCE(charged_tokens, total_tokens, 0)), 0) FROM usage_events"
+        " WHERE key_id=? AND at_ms >= ?", (key_id, max(start_ms, since_ms))).fetchone()[0]
+    held = conn.execute(
+        "SELECT COALESCE(SUM(tokens), 0) FROM quota_reservations"
+        " WHERE key_id=? AND at_ms >= ? AND at_ms > ?",
+        (key_id, start_ms, now_ms - RESERVATION_TTL_MS)).fetchone()[0]
+    return int(charged) + int(held)
+
+
+def _meter(used: int, limit: int, resets_ms: int | None) -> dict:
+    percent = min(100, round(used * 100 / limit)) if limit > 0 else 0
+    return {"used": used, "limit": limit, "percent": percent, "resets_at": _iso_bkk(resets_ms)}
+
+
+def _quota_view(conn, key_id: str, now_ms: int) -> dict | None:
+    """telemetry ของ key ณ now — burst / weekly / daily_requests (ไม่มี key/hash)"""
+    key = conn.execute("SELECT tier, daily_limit, used_today, usage_date, active FROM org_api_keys"
+                       " WHERE key_id=?", (key_id,)).fetchone()
+    if key is None:
+        return None
+    limits = TIER_TOKEN_LIMITS.get(key["tier"], TIER_TOKEN_LIMITS["free"])
+    since = _quota_since(conn)
+    row = conn.execute("SELECT start_ms FROM quota_burst WHERE key_id=?", (key_id,)).fetchone()
+    if row is not None and now_ms < row["start_ms"] + BURST_WINDOW_MS:
+        burst = _meter(_window_used(conn, key_id, row["start_ms"], since, now_ms), limits["burst"],
+                       row["start_ms"] + BURST_WINDOW_MS)
+    else:  # ยังไม่มีหน้าต่าง: คำขอถัดไปจะเปิดหน้าต่างใหม่ 5 ชั่วโมง
+        burst = _meter(0, limits["burst"], None)
+    ws = week_start_ms(now_ms)
+    weekly = _meter(_window_used(conn, key_id, ws, since, now_ms), limits["weekly"], ws + WEEK_MS)
+    daily = None
+    if key["daily_limit"] > 0:
+        used = key["used_today"] if key["usage_date"] == _today_str() else 0
+        daily = {"used": used, "limit": key["daily_limit"], "resets_at": _iso_bkk(next_midnight_ms(now_ms))}
+    return {"burst": burst, "weekly": weekly, "daily_requests": daily, "blocked_by": None}
+
+
+def _blocked(view: dict, estimate: int) -> str | None:
+    burst, weekly = view["burst"], view["weekly"]
+    if burst["resets_at"] is not None and burst["used"] + estimate > burst["limit"]:
+        return "burst"
+    if burst["resets_at"] is None and estimate > burst["limit"]:
+        return "burst"
+    if weekly["used"] + estimate > weekly["limit"]:
+        return "weekly"
+    daily = view["daily_requests"]
+    if daily is not None and daily["used"] >= daily["limit"]:
+        return "daily_requests"
+    return None
+
+
+def quota_reserve(project_root: Path, key_id: str, estimate: int, now_ms: int | None = None) -> dict:
+    """จอง token = estimate ในทั้งหน้าต่าง 5 ชั่วโมงและรายสัปดาห์ + หัก 1 คำขอรายวัน (free) — atomic
+
+    คืน {"ok", "reservation", "blocked_by", "quota"}:
+      ok=False + blocked_by "burst" | "weekly" | "daily_requests" = เต็ม (quota บอกเวลาปลดล็อก)
+      ok=False + blocked_by "unavailable" = store ใช้ไม่ได้ (fail closed)
+    """
+    now_ms = _now_ms() if now_ms is None else int(now_ms)
+    estimate = max(0, int(estimate))
+
+    def op(conn):
+        conn.execute("DELETE FROM quota_reservations WHERE key_id=? AND at_ms <= ?",
+                     (key_id, now_ms - RESERVATION_TTL_MS))
+        view = _quota_view(conn, key_id, now_ms)
+        if view is None:
+            return {"ok": False, "reservation": None, "blocked_by": "unavailable", "quota": None}
+        blocked = _blocked(view, estimate)
+        if blocked:
+            view["blocked_by"] = blocked
+            return {"ok": False, "reservation": None, "blocked_by": blocked, "quota": view}
+        daily = 0
+        if view["daily_requests"] is not None:
+            if conn.execute(_CONSUME_SQL, {"today": _today_str(), "key_id": key_id}).fetchone() is None:
+                view["blocked_by"] = "daily_requests"
+                return {"ok": False, "reservation": None, "blocked_by": "daily_requests", "quota": view}
+            daily = 1
+        if view["burst"]["resets_at"] is None:  # เปิดหน้าต่าง 5 ชั่วโมงใหม่ที่คำขอนี้
+            conn.execute("INSERT OR REPLACE INTO quota_burst(key_id, start_ms) VALUES (?,?)",
+                         (key_id, now_ms))
+        cur = conn.execute("INSERT INTO quota_reservations(key_id, at_ms, tokens, daily) VALUES (?,?,?,?)",
+                           (key_id, now_ms, estimate, daily))
+        return {"ok": True, "reservation": cur.lastrowid, "blocked_by": None,
+                "quota": _quota_view(conn, key_id, now_ms)}
+
+    try:
+        return _write(project_root, op)
+    except _STORE_ERRORS as e:
+        print(f"[org][error] จองโควตาไม่สำเร็จ: {type(e).__name__}")
+        return {"ok": False, "reservation": None, "blocked_by": "unavailable", "quota": None}
+
+
+def quota_release(project_root: Path, reservation: int, now_ms: int | None = None) -> bool:
+    """แชทไม่ได้คำตอบ (ล้ม / ไม่ว่าง / ผู้เรียกหายไป): คืน token ที่จอง + คืนคำขอรายวัน
+
+    ถ้าคำขอนี้เป็นคนเปิดหน้าต่าง 5 ชั่วโมงและยังไม่มีอะไรถูกคิดในหน้าต่างนั้น → ปิดหน้าต่างทิ้ง
+    (คำขอที่ล้มไม่ควรเริ่มนับเวลา 5 ชั่วโมง). คืน True เมื่อคืนสำเร็จ — ไม่ raise
+    """
+    now_ms = _now_ms() if now_ms is None else int(now_ms)
+
+    def op(conn):
+        res = conn.execute("SELECT key_id, at_ms, daily FROM quota_reservations WHERE id=?",
+                           (int(reservation),)).fetchone()
+        if res is None:
+            return False
+        conn.execute("DELETE FROM quota_reservations WHERE id=?", (int(reservation),))
+        if res["daily"]:
+            conn.execute("UPDATE org_api_keys SET used_today = used_today - 1"
+                         " WHERE key_id=? AND daily_limit > 0 AND usage_date=? AND used_today > 0",
+                         (res["key_id"], _today_str()))
+        burst = conn.execute("SELECT start_ms FROM quota_burst WHERE key_id=?", (res["key_id"],)).fetchone()
+        if burst is not None and burst["start_ms"] == res["at_ms"]:
+            busy = conn.execute(
+                "SELECT (SELECT COUNT(*) FROM usage_events WHERE key_id=? AND at_ms >= ?)"
+                " + (SELECT COUNT(*) FROM quota_reservations WHERE key_id=? AND at_ms >= ? AND at_ms > ?)",
+                (res["key_id"], burst["start_ms"], res["key_id"], burst["start_ms"],
+                 now_ms - RESERVATION_TTL_MS)).fetchone()[0]
+            if not busy:
+                conn.execute("DELETE FROM quota_burst WHERE key_id=?", (res["key_id"],))
+        return True
+
+    try:
+        return _write(project_root, op)
+    except _STORE_ERRORS as e:
+        print(f"[org][error] คืนโควตาไม่สำเร็จ: {type(e).__name__}")
+        return False
+
+
+def quota_settle(project_root: Path, reservation: int, owner: str | None, tier: str | None,
+                 model: str | None, usage: dict | None, endpoint: str = "chat",
+                 now_ms: int | None = None) -> dict:
+    """แชทได้คำตอบ: เปลี่ยนการจองเป็นยอดจริง + บันทึก usage_events ใน transaction เดียว
+
+    charged_tokens = token จริงจากโมเดล (prompt + completion) หรือ estimate ที่จองไว้ถ้าโมเดลไม่บอก
+    (ยอดจริงเกิน estimate ก็บันทึกตามจริง — หน้าต่างอาจเกิน 100% เล็กน้อย คำขอถัดไปจะถูกปฏิเสธ)
+    คืน {"event_id", "quota"}; raise error ของ store ให้ผู้เรียก log (คำตอบยังส่งได้)
+    """
+    now_ms = _now_ms() if now_ms is None else int(now_ms)
+    usage = usage if isinstance(usage, dict) else {}
+    prompt = _token_count(usage.get("prompt_tokens"))
+    completion = _token_count(usage.get("completion_tokens"))
+    total = prompt + completion if prompt is not None and completion is not None else None
+
+    def op(conn):
+        res = conn.execute("SELECT key_id, tokens FROM quota_reservations WHERE id=?",
+                           (int(reservation),)).fetchone()
+        if res is None:
+            raise ValueError("reservation not found (expired or already settled)")
+        conn.execute("DELETE FROM quota_reservations WHERE id=?", (int(reservation),))
+        charged = total if total is not None else int(res["tokens"])
+        cur = conn.execute(
+            "INSERT INTO usage_events(at_ms, key_id, owner, tier, endpoint, model, prompt_tokens,"
+            " completion_tokens, total_tokens, charged_tokens) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (now_ms, res["key_id"], owner, tier or None, (endpoint or "chat").strip() or "chat",
+             model or None, prompt, completion, total, charged))
+        return {"event_id": cur.lastrowid, "charged_tokens": charged,
+                "quota": _quota_view(conn, res["key_id"], now_ms)}
+
+    return _write(project_root, op)
+
+
+def quota_status(project_root: Path, key_id: str, now_ms: int | None = None) -> dict | None:
+    """telemetry ของ key สำหรับ /api/whoami และ /api/quota — None ถ้าไม่มี key หรืออ่าน store ไม่ได้"""
+    now_ms = _now_ms() if now_ms is None else int(now_ms)
+    try:
+        path = _prepare(project_root)
+        conn = _open(path)
+        try:
+            return _quota_view(conn, key_id, now_ms)
+        finally:
+            conn.close()
+    except _STORE_ERRORS as e:
+        print(f"[org][warn] อ่านโควตาไม่ได้: {type(e).__name__}")
+        return None
+
+
+def quota_rollover(project_root: Path, now_ms: int | None = None, keep_weeks: int = 8) -> dict:
+    """งาน cron พุธ 15:00 (Asia/Bangkok): สรุปสัปดาห์ที่จบแล้วลง quota_weeks + เก็บกวาด
+
+    - ปิดทุกสัปดาห์ที่จบแล้วซึ่งยังไม่มีสรุป (พลาดรอบ cron ก็ตามเก็บได้รอบหน้า; รันซ้ำได้)
+    - ลบการจองที่ค้างเกิน TTL และหน้าต่าง 5 ชั่วโมงที่หมดอายุ
+    - ลบสรุปสัปดาห์ที่เก่ากว่า keep_weeks (usage_events ไม่ถูกลบ)
+    ความถูกต้องของโควตาไม่ขึ้นกับงานนี้: หน้าต่างรีเซ็ตเองตามเวลา
+    """
+    now_ms = _now_ms() if now_ms is None else int(now_ms)
+    current = week_start_ms(now_ms)
+
+    def op(conn):
+        since = _quota_since(conn)
+        oldest = current - keep_weeks * WEEK_MS
+        closed = 0
+        week = max(oldest, week_start_ms(since) if since else oldest)
+        while week < current:
+            rows = conn.execute(
+                "SELECT key_id, COALESCE(SUM(COALESCE(charged_tokens, total_tokens, 0)), 0) AS tokens,"
+                " COALESCE(SUM(requests), 0) AS requests FROM usage_events"
+                " WHERE key_id IS NOT NULL AND at_ms >= ? AND at_ms < ? GROUP BY key_id",
+                (max(week, since), week + WEEK_MS)).fetchall()
+            for r in rows:
+                closed += conn.execute(
+                    "INSERT OR IGNORE INTO quota_weeks(key_id, week_start_ms, tokens, requests, closed_at_ms)"
+                    " VALUES (?,?,?,?,?)", (r["key_id"], week, int(r["tokens"]), int(r["requests"]),
+                                            now_ms)).rowcount
+            week += WEEK_MS
+        stale = conn.execute("DELETE FROM quota_reservations WHERE at_ms <= ?",
+                             (now_ms - RESERVATION_TTL_MS,)).rowcount
+        expired = conn.execute("DELETE FROM quota_burst WHERE start_ms + ? <= ?",
+                               (BURST_WINDOW_MS, now_ms)).rowcount
+        pruned = conn.execute("DELETE FROM quota_weeks WHERE week_start_ms < ?", (oldest,)).rowcount
+        return {"week_start": _iso_bkk(current), "weeks_closed": closed, "stale_reservations": stale,
+                "expired_bursts": expired, "pruned_weeks": pruned}
+
+    return _write(project_root, op)
 
 def revoke_api_key(project_root: Path, key_id: str, actor_role: str) -> bool:
     """ยกเลิก API key (ปิดใช้งาน ไม่ลบประวัติ) — ต้องเป็น ADMIN ขึ้นไป"""

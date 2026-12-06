@@ -1,4 +1,4 @@
-import { TIERS, type TierId } from "../lib/catalog";
+import { formatTokens, TIERS, type TierId } from "../lib/catalog";
 
 export function Pricing({ onChoose }: { onChoose: (tier: TierId) => void }) {
   return (
@@ -14,9 +14,11 @@ export function Pricing({ onChoose }: { onChoose: (tier: TierId) => void }) {
               <span className="text-sm text-muted">{t.priceNote}</span>
             </p>
             <p className="mt-3 text-sm text-muted">{t.summary}</p>
-            <p className="mt-3 text-sm">
-              {t.dailyLimit > 0 ? `วันละ ${t.dailyLimit} คำขอ` : "ไม่มีเพดานรายวัน"}
-            </p>
+            <ul className="mt-3 space-y-1 text-sm">
+              <li>{t.dailyLimit > 0 ? `วันละ ${t.dailyLimit} คำขอ` : "ไม่จำกัดจำนวนคำขอต่อวัน"}</li>
+              <li>{formatTokens(t.burstTokens)} token ต่อ 5 ชั่วโมง</li>
+              <li>{formatTokens(t.weeklyTokens)} token ต่อสัปดาห์ (รีเซ็ตพุธ 15:00 น.)</li>
+            </ul>
             <button
               type="button"
               onClick={() => {
