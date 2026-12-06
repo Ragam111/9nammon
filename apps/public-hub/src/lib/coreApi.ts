@@ -219,3 +219,60 @@ export async function sendChat(
   if (res.status >= 502) return { kind: "offline" };
   return { kind: "error", status: res.status };
 }
+
+// ---------- developer login (F5): hardware security keys / passkeys ----------
+// The browser does the WebAuthn ceremony; these calls only carry its JSON to the gateway.
+// The developer session token (lca_dev_...) goes in the Authorization header like an Access
+// Key, never as a cookie, and this file does not store it (see devSession.ts).
+
+export type DevRoute =
+  | "me"
+  | "logout"
+  | "keys/remove"
+  | "enroll/options"
+  | "enroll/finish"
+  | "login/options"
+  | "login/finish";
+
+export type DevResult =
+  | { kind: "ok"; status: number; body: Record<string, unknown> }
+  | { kind: "refused"; status: number; error: string }
+  | { kind: "offline" }
+  | { kind: "unconfigured" };
+
+export const DEV_TIMEOUT_MS = 15_000;
+
+export async function devCall(
+  base: string | null,
+  route: DevRoute,
+  token: string | null,
+  body?: Record<string, unknown>,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = DEV_TIMEOUT_MS,
+): Promise<DevResult> {
+  if (!base) return { kind: "unconfigured" };
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body) headers["Content-Type"] = "application/json";
+  let res: Response;
+  try {
+    res = await fetchWithTimeout(
+      fetchImpl,
+      new Request(`${base}/api/dev/${route}`, {
+        method: route === "me" ? "GET" : "POST",
+        credentials: "omit",
+        mode: "cors",
+        cache: "no-store",
+        headers,
+        body: route === "me" ? undefined : JSON.stringify(body ?? {}),
+      }),
+      timeoutMs,
+    );
+  } catch {
+    return { kind: "offline" };
+  }
+  const data = await json(res);
+  if (res.ok) return { kind: "ok", status: res.status, body: data };
+  if (res.status === 502 || res.status === 504 || res.status === 530) return { kind: "offline" };
+  return { kind: "refused", status: res.status, error: str(data.error) ?? `http_${res.status}` };
+}

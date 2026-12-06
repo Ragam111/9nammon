@@ -1,4 +1,5 @@
 import { AccessPanel } from "./components/AccessPanel";
+import { DevPortal } from "./components/DevPortal";
 import { Docs } from "./components/Docs";
 import { Download } from "./components/Download";
 import { Home } from "./components/Home";
@@ -54,6 +55,7 @@ export function App() {
         {route === "download" && <Download repo={RELEASE_REPO} />}
         {route === "docs" && <Docs coreBase={CORE_API} />}
         {route === "status" && <Status coreBase={CORE_API} />}
+        {route === "dev" && <DevPortal coreBase={CORE_API} />}
         {isPlatformRoute(route) && <Platform route={route} coreBase={CORE_API} />}
         {route === "access" && (
           <AccessPanel
