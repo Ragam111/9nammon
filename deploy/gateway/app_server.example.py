@@ -33,7 +33,11 @@ What it does, per request:
    token count with the usage event, and released if the model fails, the node is
    busy, or the caller hung up. Chat replies, 429s and ``/api/whoami`` carry a
    ``quota`` object (used, limit, percent, resets_at); ``GET /api/quota`` returns the
-   same for the key in the header. Only the small models
+   same for the key in the header. F4 (``lca_core/middleware.py``): every ``/api/*`` route
+   runs L1 the key, L2 a token bucket per key (429 ``rate_limited`` with ``Retry-After``),
+   then chat runs L3 the quota and waits its turn in a queue served round robin across
+   keys. The server has a fixed pool of ``LCA_MAX_WORKERS`` threads (default 32) plus a
+   short queue; past that a caller gets an immediate 503. Only the small models
    in ``CHAT_MODELS`` are accepted, with one context size and a bounded answer
    so a reply finishes inside Cloudflare's 100 s window.
 7. CORS: only origins in ``LCA_CORS_ORIGINS`` (default: https://lcacode.com,
@@ -58,6 +62,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import math
 import mimetypes
 import os
 import secrets
@@ -69,7 +74,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -85,6 +90,7 @@ from lca_core.access_gate import looks_like_access_key  # noqa: E402
 from lca_core.constants import AUTH_REDIRECT_URIS, DASHBOARD_PORT, GOOGLE_CLIENT_ID  # noqa: E402
 from lca_core.executor import get_executor, shutdown_executor  # noqa: E402
 from lca_core.logs import AuditLog  # noqa: E402
+from lca_core.middleware import BoundedWorkersMixIn, FairSlots, TokenBuckets, caller_id  # noqa: E402
 from lca_core.router import tcp_probe  # noqa: E402
 from lca_core.routes import GatewayContext  # noqa: E402
 from lca_core.security import is_loopback_ip  # noqa: E402
@@ -275,8 +281,14 @@ class Gateway:
             slots = max(1, int(self.env.get("LCA_CHAT_CONCURRENCY") or 1))
         except ValueError:
             slots = 1
-        self.chat_slots = threading.BoundedSemaphore(slots)
+        self.chat_slots = FairSlots(slots)    # F4: round robin across keys, bounded queue
         self.chat_wait_s = 30.0
+        self.rate_limits = TokenBuckets()      # F4: L2, one bucket per key
+        try:
+            self.max_workers = max(4, int(self.env.get("LCA_MAX_WORKERS") or 32))
+        except ValueError:
+            self.max_workers = 32
+        self.server = None                     # set by build_server, for /healthz
         self.generate = model_backend.generate
         self.chat_models = CHAT_MODELS
         self.default_model = CHAT_MODELS[0]
@@ -305,7 +317,11 @@ class Gateway:
         except Exception:  # noqa: BLE001 — health must answer even if the probe breaks
             backend_up = False
         body = {"store": store_state, "model_backend": "up" if backend_up else "down",
-                "chat_slot_held_s": round(held, 1), "default_model": self.default_model}
+                "chat_slot_held_s": round(held, 1), "chat_waiting": self.chat_slots.waiting,
+                "default_model": self.default_model}
+        if self.server is not None:
+            body["workers"] = {"active": self.server.active, "max": self.server.max_workers,
+                               "refused": self.server.refused}
         if self.tunnel_metrics:
             body["tunnel"] = "ready" if _http_ok(f"http://{self.tunnel_metrics}/ready") else "not_ready"
         failed = store_state == "unreadable" or held > STUCK_SLOT_S
@@ -510,9 +526,14 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                 "Access-Control-Allow-Headers": CORS_ALLOW_HEADERS,
                 "Access-Control-Max-Age": "600"})
 
-        def _json(self, status: int, body: dict):
+        def _json(self, status: int, body: dict, extra: dict | None = None):
             self._send(status, json.dumps(body, ensure_ascii=False).encode("utf-8", "replace"),
-                       "application/json; charset=utf-8", {"Cache-Control": "no-store"})
+                       "application/json; charset=utf-8", {"Cache-Control": "no-store", **(extra or {})})
+
+        def _rate_limited(self, wait_s: float):
+            after = max(1, math.ceil(wait_s)) if math.isfinite(wait_s) else 60
+            return self._json(429, {"error": "rate_limited", "retry_after": after},
+                              {"Retry-After": str(after)})
 
         def _client_gone(self) -> bool:
             """True when the caller already hung up (Cloudflare 524, closed tab)."""
@@ -534,8 +555,33 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                 return None
             return decision.identity
 
+        def _guard(self, path: str, sess: dict | None):
+            """L1 then L2 for every /api/* route: the Access Key, then the key's token bucket.
+            Returns the identity, or None after answering 401/403/429. Chat adds L3 (quota)."""
+            ident = self._identity(path, sess)
+            if ident is None:
+                return None
+            wait = gw.rate_limits.take(caller_id(ident, self._client()), ident.get("tier"))
+            if wait > 0:
+                self._rate_limited(wait)
+                return None
+            return ident
+
+        def _reserve_quota(self, ident: dict, messages: list, params: dict):
+            """L3: hold the estimate in the 5-hour and weekly windows (+1 daily request on free) in
+            one transaction. Returns (reservation, quota), or None after answering 429/503."""
+            held = org_store.quota_reserve(gw.project_root, ident["key_id"],
+                                           _token_estimate(messages, params["num_ctx"], params["max_tokens"]))
+            if held["ok"]:
+                return held["reservation"], held["quota"]
+            if held["blocked_by"] in QUOTA_ERRORS:
+                self._json(429, {"error": QUOTA_ERRORS[held["blocked_by"]], "quota": held["quota"]})
+            else:
+                self._json(503, {"error": "quota_unavailable"})
+            return None
+
         def _whoami(self, sess):
-            ident = self._identity(WHOAMI_PATH, sess)
+            ident = self._guard(WHOAMI_PATH, sess)
             if ident is None:
                 return
             # Pinned, not picked by free RAM: switching models on a 3 GB Ollama budget
@@ -549,7 +595,7 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             self._json(200, body)
 
         def _quota(self, sess):
-            ident = self._identity(QUOTA_PATH, sess)
+            ident = self._guard(QUOTA_PATH, sess)
             if ident is None:
                 return
             if not ident.get("key_id"):
@@ -560,9 +606,11 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             self._json(200, {"quota": quota})
 
         def _chat(self, sess):
-            ident = self._identity(CHAT_PATH, sess)
+            ident = self._guard(CHAT_PATH, sess)
             if ident is None:
                 return
+            if not gw.chat_slots.admits(caller_id(ident, self._client())):
+                return self._rate_limited(5)   # this key already has its share queued
             try:
                 data = json.loads(self._body or b"{}", parse_constant=_reject_constant)
             except (ValueError, UnicodeDecodeError, RecursionError):
@@ -598,16 +646,11 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             messages = [{"role": "system", "content": CHAT_SYSTEM_PROMPT}] + clean
             messages = chat_rag.augment(gw.project_root, ident, messages, params["num_ctx"])
             remaining, reservation, quota = None, None, None
-            if key_id:
-                # Hybrid Dual-Window Quota: hold the estimate in the 5-hour and weekly windows (+1 daily
-                # request on free) in one transaction; settle to the real count or release it below.
-                held = org_store.quota_reserve(gw.project_root, key_id,
-                                               _token_estimate(messages, params["num_ctx"], params["max_tokens"]))
-                if not held["ok"]:
-                    if held["blocked_by"] in QUOTA_ERRORS:
-                        return self._json(429, {"error": QUOTA_ERRORS[held["blocked_by"]], "quota": held["quota"]})
-                    return self._json(503, {"error": "quota_unavailable"})
-                reservation, quota = held["reservation"], held["quota"]
+            if key_id:  # L3; settled to the real count or released below
+                held = self._reserve_quota(ident, messages, params)
+                if held is None:
+                    return
+                reservation, quota = held
                 remaining = _daily_remaining(quota)
 
             def refund(why: str):
@@ -619,7 +662,11 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                        "num_predict": params["max_tokens"]}
             if params.get("stop"):
                 options["stop"] = params["stop"]
-            if not gw.chat_slots.acquire(timeout=gw.chat_wait_s):
+            turn = gw.chat_slots.acquire(caller_id(ident, self._client()), gw.chat_wait_s)
+            if turn == "too_many":
+                refund("too many queued for this key")
+                return self._rate_limited(5)
+            if turn != "ok":
                 refund("busy")
                 return self._json(503, {"error": "busy", "detail": "the node is answering someone else"})
             token = object()
@@ -810,10 +857,15 @@ def default_data_dir() -> Path:
     return Path(base) / "LocalCodeAssistant" / "data"
 
 
-def build_server(gw: Gateway, host: str = "127.0.0.1", port: int = DASHBOARD_PORT) -> ThreadingHTTPServer:
+class GatewayServer(BoundedWorkersMixIn, HTTPServer):
+    """The HTTP server with a fixed worker pool (F4): at most ``LCA_MAX_WORKERS`` handler threads."""
+
+
+def build_server(gw: Gateway, host: str = "127.0.0.1", port: int = DASHBOARD_PORT) -> GatewayServer:
     if not is_loopback_ip(host):
         raise ValueError(f"refusing to bind {host}: the gateway is loopback-only, publish it with the tunnel")
-    return ThreadingHTTPServer((host, port), make_handler(gw))
+    gw.server = GatewayServer((host, port), make_handler(gw), max_workers=gw.max_workers)
+    return gw.server
 
 
 def main(argv=None) -> int:

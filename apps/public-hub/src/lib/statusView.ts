@@ -95,6 +95,8 @@ export function chatErrorText(r: ChatResult): string | null {
       return null;
     case "quota":
       return quotaBlockedText(r.quota);
+    case "rateLimited":
+      return `ส่งถี่เกินไป รอ ${r.retryAfter} วินาทีแล้วลองใหม่ ครั้งนี้ไม่นับโควตา`;
     case "busy":
       return "เครื่องกำลังตอบคนอื่นอยู่ ลองส่งใหม่อีกครู่ ครั้งนี้ไม่นับโควตา";
     case "model":

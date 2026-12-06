@@ -37,6 +37,7 @@ export type ChatResult =
   | { kind: "unconfigured" }
   | { kind: "invalid" }
   | { kind: "quota"; quota: Quota | null }
+  | { kind: "rateLimited"; retryAfter: number }
   | { kind: "busy" }
   | { kind: "model"; model: string }
   | { kind: "modelNotAllowed"; models: string[] }
@@ -203,6 +204,10 @@ export async function sendChat(
     };
   }
   if (res.status === 401 || res.status === 403) return { kind: "invalid" };
+  if (res.status === 429 && body.error === "rate_limited") {
+    const after = typeof body.retry_after === "number" && body.retry_after > 0 ? Math.ceil(body.retry_after) : 5;
+    return { kind: "rateLimited", retryAfter: after };
+  }
   if (res.status === 429) return { kind: "quota", quota: parseQuota(body.quota) };
   if (res.status === 503 && body.error === "busy") return { kind: "busy" };
   if (res.status === 502 && body.error === "model_unavailable") return { kind: "model", model: str(body.model) ?? "" };
