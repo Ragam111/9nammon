@@ -66,10 +66,12 @@ if ! bash "$ROOT/scripts/smoke_core_image.sh" lca-core:local; then
 fi
 
 echo "==> restart the pod"
-docker compose up -d
+# `up` exits non-zero when core is not healthy in time (the tunnel waits on it). Under set -e
+# that used to end the script before the logs and the rollback below; decide on the healthcheck.
+docker compose up -d || echo "!! compose up reported an error; waiting for the healthcheck" >&2
 
-healthy() {
-  for _ in $(seq 1 30); do
+healthy() {   # up to ~3 minutes: on the i3 the first checks can time out while Ollama loads
+  for _ in $(seq 1 60); do
     state="$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q core)" 2>/dev/null || true)"
     [ "$state" = healthy ] && return 0
     sleep 3
@@ -78,6 +80,7 @@ healthy() {
 }
 
 if healthy; then
+  docker compose up -d || true   # start what waited on core (the tunnel)
   echo "==> deployed $(git -C "$ROOT" log --oneline -1)"
   echo "    check the edge: python3 scripts/check_edge.py --only core"
   exit 0
@@ -88,8 +91,8 @@ docker compose logs --tail 40 core >&2 || true
 if [ -n "$PREV_ID" ]; then
   echo "==> rolling back to the previous image" >&2
   docker tag lca-core:previous lca-core:local
-  docker compose up -d --no-build core
-  healthy && echo "==> previous image is back and healthy" >&2
+  docker compose up -d --no-build || true
+  healthy && docker compose up -d --no-build >/dev/null 2>&1 && echo "==> previous image is back and healthy" >&2
 fi
 echo "   code is at $(git -C "$ROOT" rev-parse --short HEAD); the previous commit was ${OLD:0:7}" >&2
 echo "   the running pod uses the previous image; fix forward, or check out ${OLD:0:7} and run this again" >&2
