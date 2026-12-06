@@ -57,7 +57,7 @@ Hybrid Dual-Window Quota (5 h burst + weekly Wed 15:00 + free 100 req/day).
 
 | Phase | What | State |
 |---|---|---|
-| F1 | Key store `org.json` -> SQLite WAL `data/lca.db` (migration 0012, ported from `wip/sqlite-org-store`); one-time import keeps `org.json` + dated copy in `backups/`; same `org_store` API; every store error fails closed; `/healthz` reads the DB; smoke test reads the DB | PR open |
-| F2 | Token counts from Ollama on the chat path; usage events into `lca.db` | todo |
+| F1 | Key store `org.json` -> SQLite WAL `data/lca.db` (migration 0012, ported from `wip/sqlite-org-store`); one-time import keeps `org.json` + dated copy in `backups/`; same `org_store` API; every store error fails closed; `/healthz` reads the DB; smoke test reads the DB | merged `ba1ff4a` (#271), deployed 2026-12-06 (no old `org.json` on the server: started empty) |
+| F2 | Real token counts on the chat path: `call_ollama` keeps `prompt_eval_count`/`eval_count`, `model_backend.generate()` returns `Reply` (a `str` with `.usage`, parsed by `app/providers/ollama.token_counts`; OpenAI-compatible `usage` too); gateway writes one `usage_events` row per delivered answer to `lca.db` (migration 0013, index `(key_id, at_ms)`) before the reply goes out and drops it if delivery fails; `org_store.token_totals()` sums a key's tokens over a time range for F3. Quota still counts requests. | PR open |
 | F3 | Hybrid Dual-Window Quota + telemetry + cron | todo |
 | F4–F8 | Middleware split, unified auth, key API, edge, more inference | todo |

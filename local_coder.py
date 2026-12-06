@@ -234,6 +234,15 @@ def get_tuning_options(num_ctx: int) -> dict:
     return {"num_ctx": num_ctx, "num_thread": threads, "keep_alive": "5m"}
 
 
+class OllamaText(str):
+    """คำตอบจาก call_ollama (ใช้เหมือน str ทุกอย่าง) + ``meta`` = ตัวนับ token ดิบจาก Ollama
+    (``prompt_eval_count`` / ``eval_count``) ให้ model_backend แปลงเป็น token จริงต่อคำขอ"""
+    meta: dict = {}
+
+
+_TOKEN_FIELDS = ("prompt_eval_count", "eval_count")
+
+
 def call_ollama(model: str, messages: list, num_ctx: int = 8192,
                 options: Optional[dict] = None, timeout: float = 300) -> str:
     opts = get_tuning_options(num_ctx)
@@ -260,11 +269,16 @@ def call_ollama(model: str, messages: list, num_ctx: int = 8192,
 
     try:
         data = json.loads(raw)
-        return data["message"]["content"]
+        content = data["message"]["content"]
     except (json.JSONDecodeError, KeyError) as e:
         print(f"[error] ตอบกลับจาก Ollama ผิดรูปแบบ: {e}")
         print(f"[debug] raw response (ตัดให้สั้น): {raw[:200]}")
         sys.exit(1)
+    if not isinstance(content, str):
+        return content  # รูปแบบแปลก: ให้ผู้เรียกตัดสิน (model_backend แปลงเป็น BackendError)
+    text = OllamaText(content)
+    text.meta = {k: data[k] for k in _TOKEN_FIELDS if isinstance(data, dict) and k in data}
+    return text
 
 
 def stream_chat(model: str, messages: list, num_ctx: int = 8192,

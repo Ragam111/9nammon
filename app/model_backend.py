@@ -38,6 +38,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from local_coder import call_ollama, get_tuning_options, OLLAMA_URL  # noqa: E402
 from app import config_manager  # noqa: E402
+from app.providers.base import first_int  # noqa: E402
+from app.providers.ollama import token_counts as ollama_token_counts  # noqa: E402
 
 DEFAULT_OPENAI_BASE = "http://127.0.0.1:8000/v1"
 
@@ -51,6 +53,29 @@ def _timeout_from_env() -> float:
 
 # One chat answer must finish before Cloudflare gives up (about 100 s, then 524).
 OLLAMA_TIMEOUT_S = _timeout_from_env()
+
+
+class Reply(str):
+    """คำตอบจาก generate(): ใช้เหมือน str เดิมทุกอย่าง + ``usage`` = token จริงจาก backend
+
+    usage = {"prompt_tokens": int, "completion_tokens": int} หรือ {} ถ้า backend ไม่บอก
+    (ผู้เรียกเดิมไม่ต้องแก้; gateway อ่าน ``getattr(reply, "usage", {})`` ไปบันทึก)"""
+
+    def __new__(cls, text: str, usage: Optional[dict] = None):
+        obj = super().__new__(cls, text)
+        obj.usage = dict(usage or {})
+        return obj
+
+
+def _openai_token_counts(data) -> dict:
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(usage, dict):
+        return {}
+    prompt = first_int(usage, "prompt_tokens")
+    completion = first_int(usage, "completion_tokens")
+    if prompt is None and completion is None:
+        return {}
+    return {"prompt_tokens": prompt, "completion_tokens": completion}
 
 
 class BackendError(Exception):
@@ -105,7 +130,7 @@ class OllamaBackend(Backend):
             raise BackendError(f"Ollama ตอบไม่สำเร็จ: {type(e).__name__}") from e
         if not isinstance(reply, str):
             raise BackendError("Ollama ตอบกลับผิดรูปแบบ")
-        return reply
+        return Reply(reply, ollama_token_counts(getattr(reply, "meta", None)))
 
     def generate_stream(self, model, messages, num_ctx=8192, options=None):
         # ขอ NDJSON แบบ stream จาก Ollama แล้ว yield content ทีละ chunk (ไม่ print เอง —
@@ -177,9 +202,13 @@ class OpenAICompatBackend(Backend):
         except urllib.error.URLError as e:
             raise BackendError(f"ต่อ OpenAI-compatible backend ไม่ได้: {e}") from e
         try:
-            return json.loads(raw)["choices"][0]["message"]["content"]
+            data = json.loads(raw)
+            content = data["choices"][0]["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError) as e:
             raise BackendError(f"response จาก backend ผิดรูปแบบ: {e}") from e
+        if not isinstance(content, str):
+            return content  # เหมือนเดิม: ผู้เรียกตรวจรูปแบบเอง (gateway → 502)
+        return Reply(content, _openai_token_counts(data))
 
     def generate_stream(self, model, messages, num_ctx=8192, options=None):
         # OpenAI streaming = Server-Sent Events: แต่ละบรรทัดขึ้นต้น "data: " ตามด้วย JSON
