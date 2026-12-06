@@ -50,7 +50,9 @@ class CoreImageJobTests(unittest.TestCase):
         script = (ROOT / "scripts" / "deploy_core.sh").read_text(encoding="utf-8")
         self.assertIn("read -r -p", script)
         self.assertIn("--ff-only", script)
-        self.assertLess(script.index("smoke_core_image.sh"), script.index("docker compose up -d\n"))
+        restart = script.index("docker compose up -d ||")  # a failed `up` must not skip the rollback
+        self.assertLess(script.index("smoke_core_image.sh"), restart)
+        self.assertLess(restart, script.index("rolling back to the previous image"))
         self.assertIn("lca-core:previous", script)
 
 
