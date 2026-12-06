@@ -4,6 +4,7 @@ import { Download } from "./components/Download";
 import { Home } from "./components/Home";
 import { SiteFooter } from "./components/SiteFooter";
 import { SiteHeader } from "./components/SiteHeader";
+import { Status } from "./components/Status";
 import { useId, useState } from "react";
 import { Workspace } from "./components/Workspace";
 import { coreApiBase } from "./lib/coreApi";
@@ -51,6 +52,7 @@ export function App() {
       <div className="flex-1">
         {route === "download" && <Download repo={RELEASE_REPO} />}
         {route === "docs" && <Docs coreBase={CORE_API} />}
+        {route === "status" && <Status coreBase={CORE_API} />}
         {route === "access" && (
           <AccessPanel
             coreBase={CORE_API}
