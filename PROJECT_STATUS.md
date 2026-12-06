@@ -26,7 +26,7 @@ Every step: `npm run typecheck && npm run lint && npm test` in apps/public-hub, 
 | 3 | SiteHeader (+ Console / API Keys, `<details>` menu on phones) and 4-column footer; links as data in `lib/siteNav.ts` with tests | done |
 | 4 | Hero prompt box (Thai, chips) + handoff to `#/new`: sessionStorage, prefill only, cleared on open (peek + clear, StrictMode safe); tests | done |
 | 5 | Home in Thai: PILLARS cards, "เริ่มใช้ใน 3 ขั้น" (free limit read from TIERS, not copied), get-started band (Workspace / Download); pricing section stays as the teaser (#/pricing scrolls to it); no invented stats; `tests/catalog.test.ts` | done |
-| 6 | Docs page | todo |
+| 6 | Docs page `#/docs`: Thai guides (start, Access Key, API, limits) from repo facts, GitHub button + per-section links, cURL/Python/JS snippets with Copy (`lib/docs.ts`, `CodeBlock.tsx`); core URLs built by `coreApi.coreUrl` so no other file spells a core path (A4); `allowImportingTsExtensions` (noEmit) so lib files can share values under node tests; `tests/docs.test.ts` | done |
 | 7 | Status page (coreApi only) | todo |
 | 8 | Thai copy: Pricing, Download, Access | todo |
 | 9 | Workspace restyle | todo |

@@ -1,4 +1,5 @@
 import { AccessPanel } from "./components/AccessPanel";
+import { Docs } from "./components/Docs";
 import { Download } from "./components/Download";
 import { Home } from "./components/Home";
 import { SiteFooter } from "./components/SiteFooter";
@@ -49,6 +50,7 @@ export function App() {
 
       <div className="flex-1">
         {route === "download" && <Download repo={RELEASE_REPO} />}
+        {route === "docs" && <Docs coreBase={CORE_API} />}
         {route === "access" && (
           <AccessPanel
             coreBase={CORE_API}
