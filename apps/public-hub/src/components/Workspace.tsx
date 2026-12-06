@@ -1,9 +1,14 @@
 import { type FormEvent, type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import { type ChatMessage, checkKey, type Identity, sendChat } from "../lib/coreApi";
 import { append, type Conversation, loadHistory, newConversation, saveHistory, upsert } from "../lib/history";
+import { clearHandoff, PROMPT_CHIPS, peekHandoff } from "../lib/handoff";
 import { clearKey, loadKey, saveKey } from "../lib/keyStore";
+import { parseBlocks, splitInline } from "../lib/markdown";
 import { href } from "../lib/router";
+import { chatErrorText } from "../lib/statusView";
 import { AccessPanel } from "./AccessPanel";
+import { CodeBlock } from "./CodeBlock";
+import { BrandMark } from "./SiteHeader";
 
 type Status =
   | { kind: "checking" }
@@ -24,30 +29,42 @@ const STATUS_STYLE = {
 } as const;
 
 function statusLabel(s: Status): string {
-  if (s.kind === "checking") return "Checking…";
-  if (s.kind === "connected") return s.me.tier ? `Connected · ${s.me.tier}` : "Connected";
-  if (s.kind === "offline") return "Gateway offline";
-  return "Problem";
+  if (s.kind === "checking") return "กำลังตรวจ…";
+  if (s.kind === "connected") return s.me.tier ? `เชื่อมต่อแล้ว · ${s.me.tier}` : "เชื่อมต่อแล้ว";
+  if (s.kind === "offline") return "เครื่องออฟไลน์";
+  return "มีปัญหา";
+}
+
+function Inline({ text }: { text: string }) {
+  return (
+    <>
+      {splitInline(text).map((run, i) =>
+        i % 2 === 1 ? (
+          // biome-ignore lint/suspicious/noArrayIndexKey: runs of one immutable string
+          <code key={i} className="rounded-sm bg-surface px-1 py-0.5 font-mono text-[0.9em]">
+            {run}
+          </code>
+        ) : (
+          run
+        ),
+      )}
+    </>
+  );
 }
 
 function MessageBody({ text }: { text: string }) {
-  // ``` fences become code blocks; everything is rendered as text, never as HTML.
-  const parts = text.split(/```/);
+  // Text only, never HTML: fences become code blocks with a Copy button.
   return (
     <>
-      {parts.map((part, i) =>
-        i % 2 === 1 ? (
-          // biome-ignore lint/suspicious/noArrayIndexKey: parts of one immutable string
-          <pre key={i} className="my-2 overflow-x-auto rounded-sm bg-surface-2 p-3 font-mono text-sm">
-            <code>{part.replace(/^[\w+-]*\n/, "")}</code>
-          </pre>
+      {parseBlocks(text).map((b, i) =>
+        b.kind === "code" ? (
+          // biome-ignore lint/suspicious/noArrayIndexKey: blocks of one immutable string
+          <CodeBlock key={i} code={b.code} label={b.lang || "code"} />
         ) : (
-          part && (
-            // biome-ignore lint/suspicious/noArrayIndexKey: parts of one immutable string
-            <p key={i} className="whitespace-pre-wrap">
-              {part.trim()}
-            </p>
-          )
+          // biome-ignore lint/suspicious/noArrayIndexKey: blocks of one immutable string
+          <p key={i} className="my-2 whitespace-pre-wrap">
+            <Inline text={b.text} />
+          </p>
         ),
       )}
     </>
@@ -61,7 +78,7 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
   const [notice, setNotice] = useState("");
   const [history, setHistory] = useState<Conversation[]>(() => loadHistory());
   const [current, setCurrent] = useState<Conversation>(() => newConversation());
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(peekHandoff); // text from the home page box, cleared below
   const [sending, setSending] = useState(false);
   const [chatError, setChatError] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -82,16 +99,17 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
       else if (r.kind === "invalid") {
         clearKey();
         setKey(null);
-        setNotice("Your saved key is no longer accepted. Paste a current one.");
+        setNotice("คีย์ที่บันทึกไว้ใช้ไม่ได้แล้ว วางคีย์ที่ใช้ได้อีกครั้ง");
       } else if (r.kind === "offline") setStatus({ kind: "offline" });
-      else if (r.kind === "unconfigured") setStatus({ kind: "error", message: "This site isn't connected to a node." });
-      else setStatus({ kind: "error", message: `The node answered ${r.status}.` });
+      else if (r.kind === "unconfigured") setStatus({ kind: "error", message: "เว็บนี้ยังไม่ได้เชื่อมกับเครื่อง LCA" });
+      else setStatus({ kind: "error", message: `เครื่องตอบกลับรหัส ${r.status}` });
     });
     return () => {
       live = false;
     };
   }, [key, coreBase, recheck]);
 
+  useEffect(() => clearHandoff(), []); // a reload must not prefill it again
   useEffect(() => {
     saveHistory(history);
   }, [history]);
@@ -103,6 +121,7 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
   }, [current.messages.length, sending]);
 
   const sorted = useMemo(() => [...history].sort((a, b) => b.updated - a.updated), [history]);
+  const empty = current.messages.length === 0;
 
   if (!key) {
     return (
@@ -156,7 +175,7 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
     setSending(false);
     if (result.kind === "ok") {
       setRemaining(result.remaining);
-      const done = append(withUser, { role: "assistant", content: result.reply || "(empty answer)" });
+      const done = append(withUser, { role: "assistant", content: result.reply || "(ไม่มีคำตอบ)" });
       setCurrent(done);
       setHistory((h) => upsert(h, done));
       if (status.kind !== "connected") setRecheck((n) => n + 1); // the node is back: refresh the badge
@@ -165,28 +184,12 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
     if (result.kind === "invalid") {
       clearKey();
       setKey(null);
-      setNotice("The node stopped accepting your key. Paste a current one.");
+      setNotice("เครื่องไม่รับคีย์นี้แล้ว วางคีย์ที่ใช้ได้อีกครั้ง");
       return;
     }
     if (result.kind === "offline") setStatus({ kind: "offline" });
     if (result.kind === "modelNotAllowed") setModel(null);
-    setChatError(
-      result.kind === "quota"
-        ? "You've used today's quota for this key. It resets tomorrow, or upgrade to paid."
-        : result.kind === "busy"
-          ? "The node is answering someone else. Try again in a moment. This didn't use your quota."
-          : result.kind === "model"
-            ? `The model ${result.model || ""} didn't answer: it may still be loading, timed out, or isn't installed (ollama pull ${result.model || "<model>"}). This didn't use your quota.`
-            : result.kind === "modelNotAllowed"
-              ? `That model isn't offered by this node. Switched back to the default${result.models.length ? ` (${result.models.join(", ")})` : ""}.`
-              : result.kind === "offline"
-              ? "Couldn't reach the node. Check that the PC, gateway and tunnel are running."
-              : result.kind === "rejected"
-                ? result.message
-                : result.kind === "unconfigured"
-                  ? "This site isn't connected to a node."
-                  : `The node answered ${result.status}.`,
-    );
+    setChatError(chatErrorText(result) ?? "");
     setDraft(text);
   }
 
@@ -197,33 +200,87 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
     }
   }
 
+  const name = status.kind === "connected" ? status.me.username : null;
+
+  const composer = (
+    <form onSubmit={send} className="w-full">
+      <label htmlFor={inputId} className="sr-only">
+        ข้อความ
+      </label>
+      <div className="rounded-lg border border-line bg-surface-raised p-3 shadow-1 focus-within:border-accent">
+        <textarea
+          id={inputId}
+          rows={empty ? 3 : 2}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder="ถาม LCA… (Enter ส่ง, Shift+Enter ขึ้นบรรทัดใหม่)"
+          className="block max-h-64 w-full resize-none bg-transparent px-1 py-1 text-base outline-none"
+          maxLength={16000}
+        />
+        <div className="mt-2 flex items-center justify-between gap-2">
+          {status.kind === "connected" && status.me.models.length > 1 ? (
+            <label className="flex min-w-0 items-center gap-1 text-xs text-muted">
+              <span className="sr-only">โมเดล</span>
+              <select
+                value={model ?? ""}
+                onChange={(e) => setModel(e.target.value || null)}
+                className="max-w-44 truncate rounded-pill border border-line bg-bg px-2 py-1 text-fg"
+              >
+                {status.me.models.map((m, i) => (
+                  <option key={m} value={i === 0 ? "" : m}>
+                    {i === 0 ? `auto (${m})` : m}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <span className="text-xs text-muted">โมเดล: auto</span>
+          )}
+          <button
+            type="submit"
+            disabled={sending || !draft.trim()}
+            aria-label="ส่ง"
+            className="grid size-9 shrink-0 place-items-center rounded-pill bg-accent text-lg font-medium text-accent-fg hover:opacity-90 disabled:opacity-40"
+          >
+            ↑
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+
   return (
-    <div className="flex h-dvh overflow-hidden bg-bg text-fg">
+    <div className="flex h-dvh overflow-hidden bg-bg font-sans text-fg">
       <aside
         className={`${sidebarOpen ? "flex" : "hidden"} fixed inset-y-0 left-0 z-20 w-72 flex-col border-r border-line bg-surface md:static md:flex`}
-        aria-label="Workspace"
+        aria-label="แถบข้าง Workspace"
       >
         <div className="flex items-center justify-between px-4 py-3">
-          <a href={href("home")} className="font-semibold">
+          <a href={href("home")} className="flex items-center gap-2 font-semibold">
+            <BrandMark />
             LCA
           </a>
           <button type="button" className="text-sm text-muted md:hidden" onClick={() => setSidebarOpen(false)}>
-            Close
+            ปิด
           </button>
         </div>
         <div className="px-3">
           <button
             type="button"
             onClick={startNew}
-            className="w-full rounded-sm bg-accent px-3 py-2 text-left font-medium text-accent-fg"
+            className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left font-medium hover:bg-bg"
           >
-            + New chat
+            <span aria-hidden="true" className="grid size-6 place-items-center rounded-pill bg-accent text-accent-fg">
+              +
+            </span>
+            แชตใหม่
           </button>
         </div>
-        <nav className="mt-4 flex-1 overflow-y-auto px-3" aria-label="History">
-          <h2 className="px-1 text-xs font-medium uppercase tracking-wide text-muted">History</h2>
+        <nav className="mt-4 flex-1 overflow-y-auto px-3" aria-label="ประวัติแชต">
+          <h2 className="px-2 font-sans text-xs font-medium text-muted">ล่าสุด</h2>
           {sorted.length === 0 ? (
-            <p className="px-1 py-2 text-sm text-muted">Your chats appear here. They stay in this browser.</p>
+            <p className="px-2 py-2 text-sm text-muted">แชตของคุณจะอยู่ตรงนี้ และเก็บไว้ในเบราว์เซอร์นี้เท่านั้น</p>
           ) : (
             <ul className="mt-1 grid gap-0.5">
               {sorted.map((c) => (
@@ -232,15 +289,15 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
                     type="button"
                     onClick={() => open(c)}
                     aria-current={c.id === current.id ? "true" : undefined}
-                    className={`min-w-0 flex-1 truncate rounded-sm px-2 py-1.5 text-left text-sm ${c.id === current.id ? "bg-surface-2 font-medium" : "hover:bg-surface-2"}`}
+                    className={`min-w-0 flex-1 truncate rounded-md px-2 py-1.5 text-left text-sm ${c.id === current.id ? "bg-bg font-medium" : "hover:bg-bg"}`}
                   >
                     {c.title}
                   </button>
                   <button
                     type="button"
                     onClick={() => remove(c.id)}
-                    className="rounded-sm px-1.5 text-xs text-muted opacity-60 hover:opacity-100"
-                    aria-label={`Delete ${c.title}`}
+                    className="rounded-sm px-1.5 text-xs text-muted opacity-60 group-hover:opacity-100 hover:text-fg"
+                    aria-label={`ลบ ${c.title}`}
                   >
                     ✕
                   </button>
@@ -250,54 +307,35 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
           )}
         </nav>
         <div className="grid gap-1 border-t border-line px-3 py-3 text-sm">
+          {remaining !== null && remaining >= 0 && (
+            <p className="px-2 pb-1 text-xs text-muted">เหลือวันนี้ {remaining} คำขอ</p>
+          )}
           {coreAppUrl && (
-            <a href={coreAppUrl} rel="noopener" className="rounded-sm px-2 py-1.5 hover:bg-surface-2">
-              Projects &amp; workspace (full app)
+            <a href={coreAppUrl} rel="noopener" className="rounded-md px-2 py-1.5 hover:bg-bg">
+              แอปเต็ม (โปรเจกต์และไฟล์)
             </a>
           )}
-          <a href={href("download")} className="rounded-sm px-2 py-1.5 hover:bg-surface-2">
-            Download LCA
+          <a href={href("platform")} className="rounded-md px-2 py-1.5 hover:bg-bg">
+            Console / API Keys
           </a>
-          <button type="button" onClick={disconnect} className="rounded-sm px-2 py-1.5 text-left hover:bg-surface-2">
-            Disconnect this browser
+          <button type="button" onClick={disconnect} className="rounded-md px-2 py-1.5 text-left hover:bg-bg">
+            ยกเลิกการเชื่อมต่อเบราว์เซอร์นี้
           </button>
         </div>
       </aside>
 
       <section className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-between gap-3 border-b border-line px-4 py-2">
+        <header className="flex items-center justify-between gap-3 px-4 py-2">
           <button
             type="button"
-            className="rounded-sm border border-line px-2 py-1 text-sm md:hidden"
+            className="rounded-md border border-line px-2 py-1 text-sm md:hidden"
             onClick={() => setSidebarOpen(true)}
           >
-            Menu
+            เมนู
           </button>
-          <h1 className="min-w-0 truncate text-sm font-medium">{current.title}</h1>
-          {status.kind === "connected" && status.me.models.length > 1 && (
-            <label className="flex shrink-0 items-center gap-1 text-xs text-muted">
-              <span className="sr-only sm:not-sr-only">Model</span>
-              <select
-                value={model ?? ""}
-                onChange={(e) => setModel(e.target.value || null)}
-                className="rounded-sm border border-line bg-surface px-1.5 py-0.5 text-fg"
-              >
-                {status.me.models.map((m, i) => (
-                  <option key={m} value={i === 0 ? "" : m}>
-                    {m}
-                    {i === 0 ? " (default)" : ""}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {remaining !== null && remaining >= 0 && (
-            <span className="shrink-0 text-xs text-muted" title="Answers left on this key today">
-              {remaining} left today
-            </span>
-          )}
+          <h1 className="min-w-0 truncate font-sans text-sm font-medium">{empty ? "" : current.title}</h1>
           <output
-            className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${STATUS_STYLE[status.kind]}`}
+            className={`shrink-0 rounded-pill px-2.5 py-0.5 text-xs font-medium ${STATUS_STYLE[status.kind]}`}
             aria-live="polite"
             title={status.kind === "error" ? status.message : undefined}
           >
@@ -305,61 +343,82 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
           </output>
         </header>
 
-        <div className="flex-1 overflow-y-auto">
-          <div className="mx-auto grid max-w-content gap-4 px-4 py-6">
-            {current.messages.length === 0 && (
-              <div className="py-16 text-center">
-                <h2 className="text-2xl font-semibold">What are we building?</h2>
-                <p className="mt-2 text-muted">Your question runs on your own node. Nothing is stored on this site.</p>
+        {empty ? (
+          <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-4 pb-16">
+            <div className="w-full max-w-content">
+              <h2 className="text-center text-[clamp(1.75rem,5vw,var(--text-3xl))]">
+                {name ? `สวัสดี ${name}` : "วันนี้ให้ช่วยเรื่องโค้ดอะไร?"}
+              </h2>
+              <p className="mt-2 text-center text-sm text-muted">คำถามของคุณรันบนเครื่อง LCA ของคุณเอง เว็บนี้ไม่เก็บอะไรไว้</p>
+              <div className="mt-8">{composer}</div>
+              <ul className="mt-4 flex flex-wrap justify-center gap-2" aria-label="ตัวอย่างคำสั่ง">
+                {PROMPT_CHIPS.map((c) => (
+                  <li key={c.label}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraft(c.text);
+                        document.getElementById(inputId)?.focus();
+                      }}
+                      className="rounded-pill border border-line bg-bg px-3 py-1 text-sm text-muted hover:border-accent hover:text-fg"
+                    >
+                      {c.label}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {chatError && <SoftError text={chatError} />}
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="flex-1 overflow-y-auto">
+              <div className="mx-auto grid max-w-content gap-5 px-4 py-6">
+                {current.messages.map((m, i) => (
+                  <article
+                    // biome-ignore lint/suspicious/noArrayIndexKey: messages are append-only
+                    key={i}
+                    className={
+                      m.role === "user"
+                        ? "ml-auto max-w-[85%] rounded-lg bg-surface px-4 py-2"
+                        : "flex max-w-full gap-3 leading-relaxed"
+                    }
+                    aria-label={m.role === "user" ? "คุณ" : "LCA"}
+                  >
+                    {m.role === "assistant" && (
+                      <span className="mt-2.5 shrink-0">
+                        <BrandMark />
+                      </span>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <MessageBody text={m.content} />
+                    </div>
+                  </article>
+                ))}
+                {sending && (
+                  <p className="flex items-center gap-2 text-sm text-muted" role="status">
+                    <span aria-hidden="true" className="size-2 animate-pulse rounded-full bg-brand" />
+                    LCA กำลังคิด… (เครื่องรันบน CPU อาจใช้เวลาสักครู่)
+                  </p>
+                )}
+                {chatError && <SoftError text={chatError} />}
+                <div ref={endRef} />
               </div>
-            )}
-            {current.messages.map((m, i) => (
-              <article
-                // biome-ignore lint/suspicious/noArrayIndexKey: messages are append-only
-                key={i}
-                className={
-                  m.role === "user" ? "ml-auto max-w-[85%] rounded-md bg-accent-weak px-4 py-2" : "max-w-full leading-relaxed"
-                }
-                aria-label={m.role === "user" ? "You" : "LCA"}
-              >
-                <MessageBody text={m.content} />
-              </article>
-            ))}
-            {sending && <p className="text-sm text-muted">LCA is thinking…</p>}
-            {chatError && (
-              <p className="rounded-md bg-bad-bg p-3 text-sm text-bad" role="alert">
-                {chatError}
-              </p>
-            )}
-            <div ref={endRef} />
-          </div>
-        </div>
-
-        <form onSubmit={send} className="border-t border-line bg-surface px-4 py-3">
-          <div className="mx-auto flex max-w-content items-end gap-2">
-            <label htmlFor={inputId} className="sr-only">
-              Message
-            </label>
-            <textarea
-              id={inputId}
-              rows={2}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={onKeyDown}
-              placeholder="Ask LCA… (Enter to send, Shift+Enter for a new line)"
-              className="min-h-[2.75rem] flex-1 resize-y rounded-sm border border-line bg-bg px-3 py-2"
-              maxLength={16000}
-            />
-            <button
-              type="submit"
-              disabled={sending || !draft.trim()}
-              className="rounded-sm bg-accent px-4 py-2 font-medium text-accent-fg disabled:opacity-50"
-            >
-              Send
-            </button>
-          </div>
-        </form>
+            </div>
+            <div className="px-4 pb-4">
+              <div className="mx-auto max-w-content">{composer}</div>
+            </div>
+          </>
+        )}
       </section>
     </div>
+  );
+}
+
+function SoftError({ text }: { text: string }) {
+  return (
+    <p className="mt-4 rounded-md border border-line bg-warn-bg px-4 py-3 text-sm text-warn" role="alert">
+      {text}
+    </p>
   );
 }

@@ -40,6 +40,16 @@ export type ChatResult =
   | { kind: "offline" }
   | { kind: "error"; status: number };
 
+export type CoreRoute = "whoami" | "chat" | "health";
+
+/** Full URL of a core route, for docs and snippets. Only this file spells core paths (rule A4). */
+export function coreUrl(base: string | null, route: CoreRoute): string {
+  return `${base ?? DEFAULT_CORE_BASE}/api/${route}`;
+}
+
+/** Where the public docs point people when the build has no VITE_CORE_API_URL. */
+export const DEFAULT_CORE_BASE = "https://core.lcacode.com";
+
 const KEY_SHAPE = /^lca_[fp]_[A-Za-z0-9_-]{32,64}$/;
 
 export function looksLikeAccessKey(value: string): boolean {

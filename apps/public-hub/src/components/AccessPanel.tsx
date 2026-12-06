@@ -1,5 +1,8 @@
 import { type FormEvent, useEffect, useId, useState } from "react";
 import { checkHealth, checkKey, type Identity, looksLikeAccessKey, type NodeHealth } from "../lib/coreApi";
+import { href } from "../lib/router";
+import { accessError, healthLine } from "../lib/statusView";
+import { BrandMark } from "./SiteHeader";
 
 interface Props {
   coreBase: string | null;
@@ -7,27 +10,14 @@ interface Props {
   notice?: string;
 }
 
-const HEALTH_DOT = {
-  checking: "bg-line",
-  online: "bg-ok",
-  degraded: "bg-warn",
-  offline: "bg-bad",
-  unknown: "bg-line",
-} as const;
-
-const HEALTH_TEXT = {
-  checking: "Checking the node…",
-  online: "Node online",
-  degraded: "Node online, model not ready yet (answers may fail for a minute)",
-  offline: "Node offline: the owner's PC, gateway or tunnel is down",
-  unknown: "Node status unavailable",
-} as const;
+const DOT = { ok: "bg-ok", warn: "bg-warn", bad: "bg-bad", muted: "bg-line" } as const;
 
 export function AccessPanel({ coreBase, onConnected, notice }: Props) {
   const keyId = useId();
   const rememberId = useId();
   const [key, setKey] = useState("");
   const [remember, setRemember] = useState(false);
+  const [shown, setShown] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [health, setHealth] = useState<NodeHealth | "checking">("checking");
@@ -44,7 +34,7 @@ export function AccessPanel({ coreBase, onConnected, notice }: Props) {
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     if (!looksLikeAccessKey(key)) {
-      setError("That doesn't look like an Access Key. Keys start with lca_f_ or lca_p_.");
+      setError("รูปแบบไม่ใช่ Access Key คีย์ต้องขึ้นต้นด้วย lca_f_ หรือ lca_p_");
       return;
     }
     setBusy(true);
@@ -52,74 +42,96 @@ export function AccessPanel({ coreBase, onConnected, notice }: Props) {
     const result = await checkKey(coreBase, key);
     setBusy(false);
     if (result.kind === "connected") return onConnected(key.trim(), remember, result.me);
-    setError(
-      result.kind === "invalid"
-        ? "The node didn't accept this key. Check it, or ask your admin for a new one."
-        : result.kind === "offline"
-          ? "The node is offline. Make sure the PC, the gateway and the tunnel are running, then try again."
-          : result.kind === "unconfigured"
-            ? "This site isn't connected to a node yet (VITE_CORE_API_URL is empty)."
-            : `The node answered with an error (${result.status}). Try again in a minute.`,
-    );
+    setError(accessError(result, health));
   }
 
+  const status = healthLine(health, coreBase !== null);
+
   return (
-    <div className="mx-auto w-full max-w-md px-4 py-16">
-      <h1 className="text-2xl font-semibold">Open your workspace</h1>
-      <p className="mt-2 text-muted">
-        Paste your Access Key. It's checked by your node and kept in this browser only.
-      </p>
-      <p className="mt-3 flex items-center gap-2 text-sm" aria-live="polite">
-        <span aria-hidden="true" className={`inline-block size-2 rounded-full ${HEALTH_DOT[health]}`} />
-        <span className="text-muted">{HEALTH_TEXT[health]}</span>
-      </p>
-      {notice && (
-        <p className="mt-4 rounded-md bg-warn-bg p-3 text-sm text-warn" role="status">
-          {notice}
-        </p>
-      )}
-      <form onSubmit={onSubmit} noValidate className="mt-6 grid gap-4">
-        <div className="grid gap-1">
-          <label htmlFor={keyId} className="text-sm font-medium">
-            Access Key
-          </label>
-          <input
-            id={keyId}
-            type="password"
-            autoComplete="off"
-            spellCheck={false}
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-            aria-invalid={error ? true : undefined}
-            aria-describedby={error ? `${keyId}-err` : undefined}
-            className="rounded-sm border border-line bg-surface px-3 py-2 font-mono"
-          />
-          {error && (
-            <p id={`${keyId}-err`} className="text-sm text-bad" role="alert">
-              {error}
+    <main className="grid place-items-center px-4 py-12 sm:py-20">
+      <div className="w-full max-w-sm">
+        <div className="text-center">
+          <span className="inline-flex scale-125">
+            <BrandMark />
+          </span>
+          <h1 className="mt-5 text-2xl">เข้าใช้ Workspace</h1>
+          <p className="mt-2 text-sm text-muted">วาง Access Key ของคุณ เครื่อง LCA จะตรวจคีย์ และคีย์อยู่ในเบราว์เซอร์นี้เท่านั้น</p>
+        </div>
+
+        <div className="mt-8 rounded-lg border border-line bg-surface-raised p-6 shadow-1">
+          <p className="flex items-center gap-2 text-sm" aria-live="polite">
+            <span aria-hidden="true" className={`inline-block size-2 rounded-full ${DOT[status.tone]}`} />
+            <span className="text-muted">เครื่อง LCA: {status.label}</span>
+          </p>
+          {notice && (
+            <p className="mt-4 rounded-md bg-warn-bg p-3 text-sm text-warn" role="status">
+              {notice}
             </p>
           )}
+          <form onSubmit={onSubmit} noValidate className="mt-5 grid gap-4">
+            <div className="grid gap-1.5">
+              <label htmlFor={keyId} className="text-sm font-medium">
+                Access Key
+              </label>
+              <div className="flex rounded-md border border-line bg-bg focus-within:border-accent">
+                <input
+                  id={keyId}
+                  type={shown ? "text" : "password"}
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="lca_f_…"
+                  value={key}
+                  onChange={(e) => setKey(e.target.value)}
+                  aria-invalid={error ? true : undefined}
+                  aria-describedby={error ? `${keyId}-err` : undefined}
+                  className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-sm outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShown((v) => !v)}
+                  aria-pressed={shown}
+                  aria-controls={keyId}
+                  className="px-3 text-sm text-muted hover:text-fg"
+                >
+                  {shown ? "ซ่อน" : "แสดง"}
+                </button>
+              </div>
+              {error && (
+                <p id={`${keyId}-err`} className="text-sm text-bad" role="alert">
+                  {error}
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-2 text-sm">
+              <input
+                id={rememberId}
+                type="checkbox"
+                checked={remember}
+                onChange={(e) => setRemember(e.target.checked)}
+              />
+              <label htmlFor={rememberId}>จำคีย์ไว้ในเครื่องนี้</label>
+            </div>
+            <button
+              type="submit"
+              disabled={busy}
+              className="rounded-pill bg-accent px-4 py-2.5 font-medium text-accent-fg hover:opacity-90 disabled:opacity-60"
+            >
+              {busy ? "กำลังตรวจคีย์…" : "เข้าใช้ Workspace"}
+            </button>
+          </form>
         </div>
-        <div className="flex items-center gap-2 text-sm">
-          <input
-            id={rememberId}
-            type="checkbox"
-            checked={remember}
-            onChange={(e) => setRemember(e.target.checked)}
-          />
-          <label htmlFor={rememberId}>Remember on this device</label>
-        </div>
-        <button
-          type="submit"
-          disabled={busy}
-          className="rounded-sm bg-accent px-4 py-2 font-medium text-accent-fg disabled:opacity-60"
-        >
-          {busy ? "Checking…" : "Open workspace"}
-        </button>
-      </form>
-      <p className="mt-6 text-sm text-muted">
-        No key yet? <a href="#get-access" className="underline">Request one</a>.
-      </p>
-    </div>
+
+        <p className="mt-6 text-center text-sm text-muted">
+          ยังไม่มีคีย์?{" "}
+          <a href={href("pricing")} className="text-accent underline underline-offset-2">
+            ดูแพ็กเกจและขอคีย์
+          </a>{" "}
+          ·{" "}
+          <a href={href("docs")} className="text-accent underline underline-offset-2">
+            คู่มือ
+          </a>
+        </p>
+      </div>
+    </main>
   );
 }

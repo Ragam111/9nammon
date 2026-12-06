@@ -35,18 +35,18 @@ export function Download({ repo }: Props) {
 
   return (
     <main className="mx-auto max-w-5xl px-4 py-12">
-      <h1 className="text-3xl font-semibold">Download LCA</h1>
+      <h1 className="text-3xl">ดาวน์โหลด LCA</h1>
       <p className="mt-2 max-w-2xl text-muted">
-        LCA Desktop bundles the app and its local server in one file. For private, offline answers also install{" "}
+        LCA Desktop รวมแอปและเซิร์ฟเวอร์บนเครื่องไว้ในไฟล์เดียว ถ้าต้องการคำตอบแบบส่วนตัวและออฟไลน์ ให้ติดตั้ง{" "}
         <a href="https://ollama.com/download" rel="noopener noreferrer" className="underline">
           Ollama
-        </a>
-        .
+        </a>{" "}
+        ด้วย
       </p>
 
       {state === null && (
         <p className="mt-8 text-muted" role="status">
-          Looking up the latest release…
+          กำลังหารุ่นล่าสุด…
         </p>
       )}
 
@@ -59,10 +59,10 @@ export function Download({ repo }: Props) {
               onClick={() => setAttempt((n) => n + 1)}
               className="rounded-sm border border-line bg-surface px-3 py-1.5 text-fg"
             >
-              Try again
+              ลองอีกครั้ง
             </button>
             <a href={releasesPage(repo)} rel="noopener noreferrer" className="px-1 py-1.5 underline">
-              Open the releases page
+              เปิดหน้ารุ่นทั้งหมด
             </a>
           </div>
         </div>
@@ -70,9 +70,9 @@ export function Download({ repo }: Props) {
 
       {state?.kind === "none" && (
         <div className="mt-8 rounded-md bg-surface-2 p-4" role="status">
-          <p>There's no published release yet. Builds appear here as soon as the first version is tagged.</p>
+          <p>ยังไม่มีรุ่นที่เผยแพร่ ไฟล์จะขึ้นที่นี่ทันทีที่ออกรุ่นแรก</p>
           <a href={releasesPage(repo)} rel="noopener noreferrer" className="mt-2 inline-block underline">
-            Watch the releases page
+            ติดตามหน้ารุ่นทั้งหมด
           </a>
         </div>
       )}
@@ -80,13 +80,13 @@ export function Download({ repo }: Props) {
       {state?.kind === "ok" && (
         <>
           <p className="mt-6 text-sm text-muted">
-            Latest version <span className="font-medium text-fg">{state.tag}</span>
-            {state.published && <> · published {new Date(state.published).toLocaleDateString()}</>}
+            รุ่นล่าสุด <span className="font-medium text-fg">{state.tag}</span>
+            {state.published && <> · เผยแพร่ {new Date(state.published).toLocaleDateString("th-TH")}</>}
             {state.url && (
               <>
                 {" · "}
                 <a href={state.url} rel="noopener noreferrer" className="underline">
-                  release notes
+                  บันทึกรุ่น
                 </a>
               </>
             )}
@@ -97,12 +97,12 @@ export function Download({ repo }: Props) {
               return (
                 <li
                   key={p.id}
-                  className={`flex flex-col rounded-md border bg-surface p-4 shadow-1 ${p.id === mine ? "border-accent" : "border-line"}`}
+                  className={`flex flex-col rounded-lg border bg-surface-raised p-4 shadow-1 ${p.id === mine ? "border-accent" : "border-line"}`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="font-semibold">{p.label}</h2>
                     {p.id === mine && (
-                      <span className="rounded-full bg-accent-weak px-2 py-0.5 text-xs text-accent">Your system</span>
+                      <span className="rounded-full bg-accent-weak px-2 py-0.5 text-xs text-accent">ระบบของคุณ</span>
                     )}
                   </div>
                   <p className="mt-1 text-sm text-muted">{p.note}</p>
@@ -111,14 +111,14 @@ export function Download({ repo }: Props) {
                     <a
                       href={asset.url}
                       rel="noopener noreferrer"
-                      className="rounded-sm bg-accent px-4 py-2 text-center font-medium text-accent-fg"
+                      className="rounded-pill bg-accent px-4 py-2 text-center font-medium text-accent-fg hover:opacity-90"
                     >
-                      Download {asset.name}
+                      ดาวน์โหลด {asset.name}
                       {asset.size ? ` (${formatSize(asset.size)})` : ""}
                     </a>
                   ) : (
                     <p className="rounded-sm bg-surface-2 px-4 py-2 text-center text-sm text-muted">
-                      Not in {state.tag} yet
+                      ยังไม่มีใน {state.tag}
                     </p>
                   )}
                 </li>
@@ -126,8 +126,8 @@ export function Download({ repo }: Props) {
             })}
           </ul>
           <p className="mt-6 text-sm text-muted">
-            Windows may warn that the file is from an unknown publisher (the builds aren't code-signed yet): choose
-            More info, then Run anyway. On macOS, right-click the app and choose Open the first time.
+            Windows อาจเตือนว่าไฟล์มาจากผู้เผยแพร่ที่ไม่รู้จัก (ไฟล์ยังไม่ได้ลงนามโค้ด) ให้กด More info แล้ว Run anyway
+            ส่วน macOS ครั้งแรกให้คลิกขวาที่แอปแล้วเลือก Open
           </p>
         </>
       )}

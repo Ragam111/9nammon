@@ -7,10 +7,10 @@
 export type PlatformId = "windows-x64" | "windows-arm64" | "linux-x64" | "macos-arm64";
 
 export const PLATFORMS: { id: PlatformId; label: string; note: string }[] = [
-  { id: "windows-x64", label: "Windows (x64)", note: "Windows 10 or 11 on Intel or AMD" },
-  { id: "windows-arm64", label: "Windows (ARM64)", note: "Windows 11 on Snapdragon and other ARM PCs" },
-  { id: "linux-x64", label: "Linux (x64)", note: "64-bit Linux, glibc 2.35 or newer (Ubuntu 22.04+)" },
-  { id: "macos-arm64", label: "macOS (Apple silicon)", note: "macOS 15 or newer on M-series Macs" },
+  { id: "windows-x64", label: "Windows (x64)", note: "Windows 10 หรือ 11 บน Intel หรือ AMD" },
+  { id: "windows-arm64", label: "Windows (ARM64)", note: "Windows 11 บน Snapdragon และพีซี ARM อื่นๆ" },
+  { id: "linux-x64", label: "Linux (x64)", note: "Linux 64 บิต glibc 2.35 ขึ้นไป (Ubuntu 22.04+)" },
+  { id: "macos-arm64", label: "macOS (Apple silicon)", note: "macOS 15 ขึ้นไป บน Mac ชิป M" },
 ];
 
 export interface Asset {
@@ -52,7 +52,7 @@ interface GhAsset {
 export function parseRelease(body: unknown): ReleaseState {
   const r = body as { tag_name?: unknown; html_url?: unknown; published_at?: unknown; assets?: unknown };
   if (!r || typeof r.tag_name !== "string" || !Array.isArray(r.assets)) {
-    return { kind: "error", message: "The release data wasn't in the expected shape." };
+    return { kind: "error", message: "ข้อมูลรุ่นจาก GitHub ไม่อยู่ในรูปแบบที่คาดไว้" };
   }
   const assets: Asset[] = [];
   for (const a of r.assets as GhAsset[]) {
@@ -90,14 +90,14 @@ export async function latestRelease(
     });
   } catch {
     clearTimeout(timer);
-    return { kind: "error", message: "Couldn't reach GitHub. Check your connection and try again." };
+    return { kind: "error", message: "ติดต่อ GitHub ไม่ได้ ตรวจการเชื่อมต่อแล้วลองใหม่" };
   }
   clearTimeout(timer);
   if (res.status === 404) return { kind: "none" };
   if (res.status === 403 || res.status === 429) {
-    return { kind: "error", message: "GitHub's rate limit was reached. Try again in a few minutes." };
+    return { kind: "error", message: "เรียก GitHub ถี่เกินกำหนด ลองใหม่ในอีกไม่กี่นาที" };
   }
-  if (!res.ok) return { kind: "error", message: `GitHub answered ${res.status}.` };
+  if (!res.ok) return { kind: "error", message: `GitHub ตอบกลับรหัส ${res.status}` };
   return parseRelease(await res.json().catch(() => null));
 }
 

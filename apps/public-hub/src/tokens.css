@@ -1,4 +1,4 @@
-/* Design tokens for the backend-frontend app. Every color, space, radius and motion value
+/* Design tokens for the public hub (warm cream editorial, Phase 5B). Every color, space, radius and motion value
    used by components must come from here. See ../../DESIGN.md for usage rules.
    Light is the default. Dark applies under prefers-color-scheme unless data-theme="light",
    or when data-theme="dark" is set explicitly. data-theme works on any element, so one
@@ -6,37 +6,44 @@
 
 :root,
 [data-theme="light"] {
-  /* Neutral: cool gray-blue, one set only */
-  --bg: #f7f8fa;
-  --surface: #ffffff;
-  --surface-2: #eef1f5;
-  --line: #d9dee7;
-  --fg: #18202b;
-  --muted: #5b6678;
+  /* Neutral: warm cream editorial, one set only */
+  --bg: #faf9f5;
+  --surface: #f3f1ec;
+  --surface-raised: #ffffff;
+  --surface-2: #ebe8e0;
+  --line: #dedbd2;
+  --fg: #1a1915;
+  --muted: #5e5d59;
 
   /* Accent: one color */
-  --accent: #0e7490;
+  --accent: #ae4f2e;
   --accent-fg: #ffffff;
-  --accent-weak: #e0f2f7;
+  /* Brand terracotta (#C96442) is below 4.5:1 with white text, so buttons and text use --accent
+     (darker, AA) and --brand is for decoration only: logo mark, highlights, large display type. */
+  --brand: #c96442;
+  --accent-weak: #f6e4dc;
 
   /* Status: each state has a color and a background; components add a text label or icon */
-  --ok: #15713b;
-  --ok-bg: #e6f4ec;
+  --ok: #276b43;
+  --ok-bg: #e7f1ea;
   --warn: #8a5a12;
-  --warn-bg: #fbf1de;
+  --warn-bg: #f6ecd6;
   --bad: #a8322b;
-  --bad-bg: #fbe7e5;
+  --bad-bg: #f8e5e1;
 
-  --focus: #0e7490;
+  --focus: #ae4f2e;
 
   /* Type */
   --font-sans: "Noto Sans Thai", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-serif: "Noto Serif Thai", "Sarabun", Tahoma, "Iowan Old Style", Georgia, serif;
   --font-mono: ui-monospace, "Cascadia Mono", Consolas, "Courier New", monospace;
   --text-xs: 12px;
   --text-sm: 14px;
   --text-md: 16px;
   --text-lg: 20px;
   --text-xl: 24px;
+  --text-2xl: 32px;
+  --text-3xl: 44px;
   --leading: 1.5;
 
   /* Spacing: 4px scale */
@@ -57,9 +64,11 @@
   /* Radius: two levels only */
   --radius-sm: 6px;
   --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
 
   /* Shadow: one level only */
-  --shadow-1: 0 1px 2px rgb(16 24 40 / 0.08);
+  --shadow-1: 0 1px 2px rgb(26 25 21 / 0.06);
 
   /* Motion */
   --motion-fast: 120ms ease-out;
@@ -70,16 +79,18 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0f1419;
-    --surface: #171d24;
-    --surface-2: #1e2630;
-    --line: #2c3644;
-    --fg: #e6ebf2;
-    --muted: #9aa6b6;
+    --bg: #191918;
+    --surface: #232321;
+    --surface-raised: #2a2a27;
+    --brand: #e58a63;
+    --surface-2: #2c2c29;
+    --line: #3a3936;
+    --fg: #f2f1ec;
+    --muted: #a8a69e;
 
-    --accent: #5fb8d6;
-    --accent-fg: #0b1116;
-    --accent-weak: #15303b;
+    --accent: #e58a63;
+    --accent-fg: #1a1915;
+    --accent-weak: #3a2a22;
 
     --ok: #6fd295;
     --ok-bg: #13291c;
@@ -88,23 +99,25 @@
     --bad: #ff8a80;
     --bad-bg: #3a1a18;
 
-    --focus: #5fb8d6;
+    --focus: #e58a63;
     --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
     color-scheme: dark;
   }
 }
 
 [data-theme="dark"] {
-  --bg: #0f1419;
-  --surface: #171d24;
-  --surface-2: #1e2630;
-  --line: #2c3644;
-  --fg: #e6ebf2;
-  --muted: #9aa6b6;
+  --bg: #191918;
+  --surface: #232321;
+  --surface-raised: #2a2a27;
+  --brand: #e58a63;
+  --surface-2: #2c2c29;
+  --line: #3a3936;
+  --fg: #f2f1ec;
+  --muted: #a8a69e;
 
-  --accent: #5fb8d6;
-  --accent-fg: #0b1116;
-  --accent-weak: #15303b;
+  --accent: #e58a63;
+  --accent-fg: #1a1915;
+  --accent-weak: #3a2a22;
 
   --ok: #6fd295;
   --ok-bg: #13291c;
@@ -113,7 +126,7 @@
   --bad: #ff8a80;
   --bad-bg: #3a1a18;
 
-  --focus: #5fb8d6;
+  --focus: #e58a63;
   --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
   color-scheme: dark;
 }
@@ -127,6 +140,8 @@ body {
   font-size: var(--text-md);
   line-height: var(--leading);
 }
+
+h1, h2, h3 { font-family: var(--font-serif); font-weight: 500; letter-spacing: -0.01em; }
 
 /* Utilities */
 .tabular { font-variant-numeric: tabular-nums; }

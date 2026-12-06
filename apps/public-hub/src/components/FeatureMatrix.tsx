@@ -1,27 +1,27 @@
 import { type Cell, FEATURES } from "../lib/catalog";
 
 function CellValue({ value }: { value: Cell }) {
-  if (value === true) return <span className="text-ok">Yes</span>;
-  if (value === false) return <span className="text-muted">No</span>;
+  if (value === true) return <span className="text-ok">✓ มี</span>;
+  if (value === false) return <span className="text-muted">ไม่มี</span>;
   return <span>{value}</span>;
 }
 
 export function FeatureMatrix() {
   return (
     <section id="features" className="mx-auto max-w-5xl px-4 py-12">
-      <h2 className="text-2xl font-semibold">What each plan includes</h2>
+      <h2 className="text-2xl">แต่ละแพ็กเกจได้อะไรบ้าง</h2>
       <div className="mt-6 overflow-x-auto rounded-md border border-line bg-surface">
         <table className="w-full min-w-[32rem] text-left text-sm">
           <thead className="bg-surface-2">
             <tr>
               <th scope="col" className="px-4 py-3 font-medium">
-                Feature
+                ความสามารถ
               </th>
               <th scope="col" className="px-4 py-3 font-medium">
-                Free
+                ฟรี
               </th>
               <th scope="col" className="px-4 py-3 font-medium">
-                Paid
+                จ่ายตามการใช้งาน
               </th>
             </tr>
           </thead>

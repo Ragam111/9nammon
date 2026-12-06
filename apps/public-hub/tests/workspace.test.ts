@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { append, MAX_CONVERSATIONS, MAX_MESSAGES, newConversation, parse, titleFrom, upsert } from "../src/lib/history.ts";
 import { clearKey, loadKey, saveKey } from "../src/lib/keyStore.ts";
-import { href, parseRoute } from "../src/lib/router.ts";
+import { href, isHomeRoute, isPlatformRoute, parseRoute } from "../src/lib/router.ts";
 
 class Mem {
   d = new Map<string, string>();
@@ -27,6 +27,24 @@ test("routes: only #/ paths are pages; section anchors stay on the overview", ()
   assert.equal(parseRoute("#/how"), "home");
   assert.equal(href("new"), "#/new");
   assert.equal(href("home"), "#/");
+});
+
+test("phase 5B routes: docs, status, pricing and the developer console", () => {
+  assert.equal(parseRoute("#/docs"), "docs");
+  assert.equal(parseRoute("#/status/"), "status");
+  assert.equal(parseRoute("#/pricing"), "pricing");
+  assert.equal(parseRoute("#/platform"), "platform");
+  assert.equal(parseRoute("#/platform/keys"), "platform/keys");
+  assert.equal(parseRoute("#/platform//keys/"), "platform/keys");
+  assert.equal(parseRoute("#/Platform/Keys?tab=1"), "platform/keys");
+  assert.equal(parseRoute("#/platform/other"), "home");
+  assert.equal(parseRoute("#/constructor"), "home", "no prototype keys");
+  assert.equal(parseRoute("#/__proto__"), "home");
+  for (const r of ["docs", "status", "pricing", "platform", "platform/keys"] as const) {
+    assert.equal(parseRoute(href(r)), r, `href(${r}) round-trips`);
+  }
+  assert.ok(isHomeRoute("pricing") && isHomeRoute("home") && !isHomeRoute("docs"));
+  assert.ok(isPlatformRoute("platform/keys") && !isPlatformRoute("new"));
 });
 
 test("key store: tab-only by default, remembered on request, one copy at a time", () => {

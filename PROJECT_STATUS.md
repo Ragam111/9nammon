@@ -1,0 +1,52 @@
+# PROJECT_STATUS
+
+Updated 2026-12-06. Rules: see CLAUDE.md. Plan for the hub work: docs/PHASE5B_PUBLIC_HUB_PLAN.md.
+
+## Edge / Access / tunnel (operator, in progress)
+`scripts/check_edge.py` has **13 checks** on main (it includes "core /api/health is public", added in #265;
+the gateway serves `GET /api/health`). Target: 13/13.
+
+- [ ] `TUNNEL_TOKEN` valid: `python3 scripts/fix_core_env.py --fix`, tunnel `Up` (not Restarting 255).
+- [ ] Cloudflare tunnel public hostname `core.lcacode.com` -> HTTP `localhost:8421`.
+- [ ] WAF 4.1 deployed (ZERO_TRUST.md section 4).
+- [ ] Access 6.1 bypass for `/api/whoami`, `/api/chat`, `/api/health`; Access 6.2 (no path, Allow your email).
+- [ ] `python3 scripts/check_edge.py` 13/13.
+
+Note: the old checkout at `E:\9nammon-git` was 17 commits behind main (based on #260). Pull main there before
+running anything; local edits to `deploy/core/compose.yml` there are not on main.
+
+## Phase 5B: public hub redesign (apps/public-hub)
+Every step: `npm run typecheck && npm run lint && npm test` in apps/public-hub, plus
+`python3 scripts/check_domain_boundary.py`. No backend change; no network call outside `src/lib/coreApi.ts`.
+
+| Step | What | State |
+|---|---|---|
+| 1 | Cream tokens (`tokens.css`, `index.css`); accent `#AE4F2E` (AA), `--brand #C96442` decoration only; `--ok` darkened to `#276B43` (was 4.36:1 on its background) | done |
+| 2 | Routes docs, status, pricing, platform, platform/keys + tests (case/duplicate-slash safe, no prototype keys) | done |
+| 3 | SiteHeader (+ Console / API Keys, `<details>` menu on phones) and 4-column footer; links as data in `lib/siteNav.ts` with tests | done |
+| 4 | Hero prompt box (Thai, chips) + handoff to `#/new`: sessionStorage, prefill only, cleared on open (peek + clear, StrictMode safe); tests | done |
+| 5 | Home in Thai: PILLARS cards, "เริ่มใช้ใน 3 ขั้น" (free limit read from TIERS, not copied), get-started band (Workspace / Download); pricing section stays as the teaser (#/pricing scrolls to it); no invented stats; `tests/catalog.test.ts` | done |
+| 6 | Docs page `#/docs`: Thai guides (start, Access Key, API, limits) from repo facts, GitHub button + per-section links, cURL/Python/JS snippets with Copy (`lib/docs.ts`, `CodeBlock.tsx`); core URLs built by `coreApi.coreUrl` so no other file spells a core path (A4); `allowImportingTsExtensions` (noEmit) so lib files can share values under node tests; `tests/docs.test.ts` | done |
+| 7 | Status page `#/status`: node health (no key) + saved-key check via `coreApi` only, refresh + last-checked time, Thai wording in pure `lib/statusView.ts` (text label beside every color; "unknown" explained as possible Access block or old gateway, not guessed); `tests/statusView.test.ts` | done |
+| 8 | Thai copy: Pricing (+ planning-price note), FeatureMatrix, Download, AccessForm, release and subscription messages; `#/access` as a centered login card (show/hide key, remember, node status line, links to pricing/docs); key errors in `statusView.accessError` (401/403, 429, offline, and "node online but key check blocked" = likely Access not bypassed); logic unchanged | done |
+| 9 | Workspace restyle (Thai): sidebar (+ แชตใหม่, ล่าสุด, quota left, Console link), empty state = centered greeting + composer card + chips, conversation with avatar, code blocks with Copy + inline code (`lib/markdown.ts`, text only, never HTML), soft Thai errors (`statusView.chatErrorText`); send/history logic unchanged; checked in Chromium with a faked core (handoff prefill, reply with code, quota) | done |
+| 10 | Developer console `#/platform` (node + active-key status, user/tier, default model, cURL/Python/JS snippets with the active key masked) and `#/platform/keys` (`lib/keyVault.ts`: keys added in this browser, sessionStorage unless "remember", masked `lca_f_••••1234`, verified with `coreApi.checkKey` before saving, Use / Copy / Remove; the page says removal only forgets locally and real revocation is the admin's); full key never rendered (checked in Chromium); `tests/keyVault.test.ts` | done |
+| 11 | Final checks (below), screenshots, draft PR; fixed on the way: keys table escaped its scroll box at 360/768 px (absolute `sr-only` header with no positioned ancestor) and grid columns now `minmax(0,1fr)`; scenery picker in Thai | done |
+
+### Step 1 check (on main + step 1)
+typecheck OK, biome OK, node tests 36/36. Contrast (WCAG): accent on white 5.31, accent on bg 5.04, muted on bg 6.26,
+dark accent 6.83, ok 5.56, warn 5.04, bad 5.48.
+
+### Step 11 check (branch claude/phase5b-hub)
+- `npm run typecheck`, `npm run lint` (biome), `npm test`: OK, node tests 60/60.
+- `python3 -m unittest discover -s tests`: 1666 tests OK. `python3 scripts/check_domain_boundary.py`: OK.
+  `python3 -m unittest tests.test_domain_boundary`: OK. `bash scripts/build_public_hub.sh`: OK.
+- Chromium, faked core: 8 pages (home, docs, status, platform, platform/keys, access, download, new) x 360/768/1280 px x
+  light/dark: no horizontal overflow, no page errors. Handoff prefill, reply with code block + Copy, quota left,
+  add key -> verify -> masked row -> "use this key" -> #/new all work; the full key is never in the DOM.
+- No backend change; no network call outside `src/lib/coreApi.ts` (core URLs for docs come from `coreApi.coreUrl`).
+
+### Operator after merge
+Upload `apps/public-hub/dist` to `httpdocs` (or let "Deploy public hub" build the zip), then
+`python3 scripts/check_edge.py`: hub home page ok, `/download` and `/access` redirects ok (new routes are hash routes, no server rules).
+
