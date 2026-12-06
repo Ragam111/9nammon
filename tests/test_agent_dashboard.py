@@ -29,7 +29,7 @@ def free_port() -> int:
 class RedactTests(unittest.TestCase):
     def test_removes_credentials(self):
         cases = [
-            "TUNNEL_TOKEN=eyJhIjoiYWJjZGVmIiwidCI6IjEyMyJ9abcdefabcdef",
+            "TUNNEL_TOKEN=eyJhIjoiYWJjZGVmIiwidCI6IjEyMyJ9abcdefabcdef",  # fake fixture  secret-scan: allow
             "key lca_f_Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA",
             "Authorization: Bearer abc.def.ghi",
             "PLESK_FTP_PASSWORD: hunter2hunter2",

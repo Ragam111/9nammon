@@ -48,7 +48,7 @@ class BoundaryTests(unittest.TestCase):
                 f'const k = "{key}";\n'
                 'const db = "postgres://u:p@db/x";\n'
                 'const node = "http://192.168.1.10/";\n'
-                'const pem = "-----BEGIN OPENSSH PRIVATE KEY-----";\n',
+                'const pem = "-----BEGIN OPENSSH PRIVATE KEY-----";\n',  # fake fixture  secret-scan: allow
                 encoding="utf-8",
             )
             (a / ".env.production").write_text("VITE_STRIPE_SECRET=sk\n", encoding="utf-8")
