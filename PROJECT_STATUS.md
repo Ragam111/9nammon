@@ -24,7 +24,7 @@ Every step: `npm run typecheck && npm run lint && npm test` in apps/public-hub, 
 | 1 | Cream tokens (`tokens.css`, `index.css`); accent `#AE4F2E` (AA), `--brand #C96442` decoration only; `--ok` darkened to `#276B43` (was 4.36:1 on its background) | done |
 | 2 | Routes docs, status, pricing, platform, platform/keys + tests (case/duplicate-slash safe, no prototype keys) | done |
 | 3 | SiteHeader (+ Console / API Keys, `<details>` menu on phones) and 4-column footer; links as data in `lib/siteNav.ts` with tests | done |
-| 4 | Hero prompt box + handoff to `#/new` (sessionStorage, read once, prefill only) | todo |
+| 4 | Hero prompt box (Thai, chips) + handoff to `#/new`: sessionStorage, prefill only, cleared on open (peek + clear, StrictMode safe); tests | done |
 | 5 | Home sections in Thai | todo |
 | 6 | Docs page | todo |
 | 7 | Status page (coreApi only) | todo |

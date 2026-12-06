@@ -1,6 +1,7 @@
 import { type FormEvent, type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import { type ChatMessage, checkKey, type Identity, sendChat } from "../lib/coreApi";
 import { append, type Conversation, loadHistory, newConversation, saveHistory, upsert } from "../lib/history";
+import { clearHandoff, peekHandoff } from "../lib/handoff";
 import { clearKey, loadKey, saveKey } from "../lib/keyStore";
 import { href } from "../lib/router";
 import { AccessPanel } from "./AccessPanel";
@@ -61,7 +62,7 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
   const [notice, setNotice] = useState("");
   const [history, setHistory] = useState<Conversation[]>(() => loadHistory());
   const [current, setCurrent] = useState<Conversation>(() => newConversation());
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(peekHandoff); // text from the home page box, cleared below
   const [sending, setSending] = useState(false);
   const [chatError, setChatError] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -92,6 +93,7 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
     };
   }, [key, coreBase, recheck]);
 
+  useEffect(() => clearHandoff(), []); // a reload must not prefill it again
   useEffect(() => {
     saveHistory(history);
   }, [history]);
