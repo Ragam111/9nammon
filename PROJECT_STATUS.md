@@ -1,0 +1,38 @@
+# PROJECT_STATUS
+
+Updated 2026-12-06. Rules: see CLAUDE.md. Plan for the hub work: docs/PHASE5B_PUBLIC_HUB_PLAN.md.
+
+## Edge / Access / tunnel (operator, in progress)
+`scripts/check_edge.py` has **13 checks** on main (it includes "core /api/health is public", added in #265;
+the gateway serves `GET /api/health`). Target: 13/13.
+
+- [ ] `TUNNEL_TOKEN` valid: `python3 scripts/fix_core_env.py --fix`, tunnel `Up` (not Restarting 255).
+- [ ] Cloudflare tunnel public hostname `core.lcacode.com` -> HTTP `localhost:8421`.
+- [ ] WAF 4.1 deployed (ZERO_TRUST.md section 4).
+- [ ] Access 6.1 bypass for `/api/whoami`, `/api/chat`, `/api/health`; Access 6.2 (no path, Allow your email).
+- [ ] `python3 scripts/check_edge.py` 13/13.
+
+Note: the old checkout at `E:\9nammon-git` was 17 commits behind main (based on #260). Pull main there before
+running anything; local edits to `deploy/core/compose.yml` there are not on main.
+
+## Phase 5B: public hub redesign (apps/public-hub)
+Every step: `npm run typecheck && npm run lint && npm test` in apps/public-hub, plus
+`python3 scripts/check_domain_boundary.py`. No backend change; no network call outside `src/lib/coreApi.ts`.
+
+| Step | What | State |
+|---|---|---|
+| 1 | Cream tokens (`tokens.css`, `index.css`); accent `#AE4F2E` (AA), `--brand #C96442` decoration only; `--ok` darkened to `#276B43` (was 4.36:1 on its background) | done |
+| 2 | Routes docs, status, pricing, platform, platform/keys + tests | todo |
+| 3 | SiteHeader (+ Console / API Keys) and 4-column footer | todo |
+| 4 | Hero prompt box + handoff to `#/new` (sessionStorage, read once, prefill only) | todo |
+| 5 | Home sections in Thai | todo |
+| 6 | Docs page | todo |
+| 7 | Status page (coreApi only) | todo |
+| 8 | Thai copy: Pricing, Download, Access | todo |
+| 9 | Workspace restyle | todo |
+| 10 | Platform overview + keys (keyVault adapter) + snippets | todo |
+| 11 | Final checks, screenshots, PR | todo |
+
+### Step 1 check (on main + step 1)
+typecheck OK, biome OK, node tests 36/36. Contrast (WCAG): accent on white 5.31, accent on bg 5.04, muted on bg 6.26,
+dark accent 6.83, ok 5.56, warn 5.04, bad 5.48.
