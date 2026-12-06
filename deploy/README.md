@@ -145,8 +145,10 @@ on the host, which must fail. `tests/test_core_compose.py` fails if anyone adds 
    mkdir -p data && cp ../../org.json data/
    ```
 
-   `data/` holds `org.json` (users and Access Keys) and `runtime/` (the audit log).
-   Keep it backed up; it is the only state.
+   `data/` holds the key store `data/lca.db` (users, Access Keys, quota; SQLite in WAL mode) and
+   `runtime/` (the audit log). An `org.json` copied in is imported once on first start: the
+   original stays where it is and a dated copy goes to `backups/`. Keep `data/` backed up; it is
+   the only state. Back up with the core stopped, or copy `lca.db`, `lca.db-wal` and `lca.db-shm` together.
 4. Start it:
 
    ```bash

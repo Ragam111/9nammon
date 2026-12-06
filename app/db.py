@@ -18,7 +18,10 @@ import sqlite3
 import threading
 from pathlib import Path
 
-from app.chat_search import seg
+try:
+    from app.chat_search import seg
+except ImportError:  # imported as db with app/ itself on sys.path
+    from chat_search import seg  # type: ignore
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 DB_RELATIVE = Path("data") / "lca.db"
@@ -45,6 +48,24 @@ def write_lock(project_root) -> threading.Lock:
         return lock
 
 
+_NO_CKPT = getattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE", None)
+
+
+def skip_close_checkpoint(conn: sqlite3.Connection) -> None:
+    """Closing the last connection after a write checkpoints + fsyncs + deletes the WAL.
+
+    On a Windows HDD that is ~90 ms per call, so per-request connections (auth/quota)
+    became the bottleneck (test_org_store looked hung). WAL auto-checkpoint at 1000
+    pages still runs; only the checkpoint-on-close is skipped (Python 3.12+).
+    """
+    if _NO_CKPT is None:
+        return
+    try:
+        conn.setconfig(_NO_CKPT, True)
+    except (AttributeError, sqlite3.Error):  # pragma: no cover - old sqlite
+        pass
+
+
 def connect_raw(path) -> sqlite3.Connection:
     """Open one connection and apply the per-connection PRAGMAs.
 
@@ -67,6 +88,7 @@ def connect_raw(path) -> sqlite3.Connection:
     conn.execute("PRAGMA cache_size=-8000")
     conn.execute("PRAGMA mmap_size=67108864")
     conn.execute("PRAGMA journal_size_limit=16777216")
+    skip_close_checkpoint(conn)
     try:
         conn.create_function("lca_seg", 1, seg, deterministic=True)
     except TypeError:  # pragma: no cover - very old sqlite bindings
@@ -230,6 +252,37 @@ class _ConnCtx:
 def write_txn(project_root):
     """Writer transaction. One writer at a time for this project."""
     return _ConnCtx(project_root, True)
+
+
+# ---------- light path for hot calls (auth / quota on every request) ----------
+# ensure_migrated + connect_raw cost two opens and ~12 PRAGMAs per call. Hot paths
+# migrate once per database file per process, then open a light connection.
+
+_READY: set[str] = set()
+_READY_GUARD = threading.Lock()
+
+
+def ensure_ready(project_root) -> Path:
+    """Migrate once per process per db file; returns the db path."""
+    path = db_path(project_root)
+    key = str(path.resolve()) if path.exists() else str(path)
+    with _READY_GUARD:
+        if key in _READY and path.exists():
+            return path
+    ensure_migrated(project_root)
+    with _READY_GUARD:
+        _READY.add(str(path.resolve()))
+    return path
+
+
+def connect_light(path) -> sqlite3.Connection:
+    """Connection for a db that is already migrated (WAL is persistent in the file)."""
+    conn = sqlite3.connect(str(path), timeout=5.0, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    skip_close_checkpoint(conn)
+    return conn
 
 
 def read_txn(project_root):

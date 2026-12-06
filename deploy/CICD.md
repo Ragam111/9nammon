@@ -63,8 +63,8 @@ previous image (`lca-core:previous`) back. Ollama is included when `deploy/core/
 
 ### Self-healing (watchdog)
 
-The core healthcheck calls `GET /healthz`. It answers 503 when `org.json` and its backup
-`org.json.bak` are both unreadable, or when a chat has held the model slot for more than
+The core healthcheck calls `GET /healthz`. It answers 503 when the key store
+(`data/lca.db`) cannot be read, or when a chat has held the model slot for more than
 150 s. It also reports whether Ollama is reachable and whether the tunnel is connected,
 but those two never make core unhealthy. Docker only *marks* a container unhealthy; it
 does not restart it. `scripts/watchdog_core.sh` closes that gap:

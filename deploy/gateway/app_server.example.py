@@ -763,7 +763,7 @@ def build_server(gw: Gateway, host: str = "127.0.0.1", port: int = DASHBOARD_POR
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="LCA dashboard gateway with Access Key barrier")
     p.add_argument("--project-dir", type=Path, default=Path(os.environ.get("LCA_PROJECT_DIR", REPO_ROOT)),
-                   help="folder holding org.json (same as server.py --project-dir)")
+                   help="project folder: keys live in <dir>/data/lca.db (an old org.json there is imported once)")
     p.add_argument("--web-root", type=Path, default=REPO_ROOT / "local_dashboard" / "web")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=DASHBOARD_PORT)
@@ -774,10 +774,14 @@ def main(argv=None) -> int:
     except (ValueError, OSError) as exc:
         print(f"app_server: {exc}", file=sys.stderr)
         return 2
+    try:
+        org_store.init_storage(gw.project_root)  # migrate + one-time org.json import, logged by org_store
+    except Exception as exc:  # noqa: BLE001 — still start: /healthz reports the store as unreadable
+        print(f"app_server: key store not ready ({type(exc).__name__}); /healthz will say so", file=sys.stderr)
     if org_store.bootstrap_needed(gw.project_root):
-        print("app_server: no users in org.json yet; create the CEO and a key in the console first",
-              file=sys.stderr)
-    print(f"app_server on http://{a.host}:{a.port}  keys from {gw.project_root / 'org.json'}", file=sys.stderr)
+        print("app_server: no users yet; create the CEO and a key in the console first", file=sys.stderr)
+    print(f"app_server on http://{a.host}:{a.port}  keys from {gw.project_root / 'data' / 'lca.db'}",
+          file=sys.stderr)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
