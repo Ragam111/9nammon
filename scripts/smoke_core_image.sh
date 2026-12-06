@@ -64,6 +64,7 @@ before = used()
 no_model = chat("qwen2.5-coder:1.5b")
 checks = [
     ("healthz answers 200 with a readable store", health[0] == 200 and json.loads(health[2])["store"] == "ok"),
+    ("healthz shows the bounded worker pool", json.loads(health[2]).get("workers", {}).get("max", 0) >= 4),
     ("keys live in SQLite on the volume", os.path.isfile("/data/data/lca.db")),
     ("chat without Ollama is a clean 502", no_model == (502, {"error": "model_unavailable", "model": "qwen2.5-coder:1.5b"})),
     ("a failed chat costs no quota", used() == before),

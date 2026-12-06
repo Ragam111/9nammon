@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT))
 import org_store  # noqa: E402
 from app import chat_rag, model_backend  # noqa: E402
 from app.tier_params import validate_params  # noqa: E402
+from lca_core.middleware import FairSlots  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("app_server_hardening", ROOT / "deploy" / "gateway" / "app_server.example.py")
 app = importlib.util.module_from_spec(_spec)
@@ -147,8 +148,8 @@ class QuotaTests(Base):
         self.assertEqual(self.used(), 0)
 
     def test_busy_refunds(self):
-        self.gw.chat_slots = threading.BoundedSemaphore(1)
-        self.gw.chat_slots.acquire()
+        self.gw.chat_slots = FairSlots(1)
+        self.gw.chat_slots.acquire("someone else", 0)
         self.gw.chat_wait_s = 0.1
         self.assertEqual(self.chat(HI)[0], 503)
         self.assertEqual(self.used(), 0)

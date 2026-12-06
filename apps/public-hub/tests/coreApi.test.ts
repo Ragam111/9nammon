@@ -63,6 +63,10 @@ test("sendChat posts messages and maps errors", async () => {
   assert.deepEqual(await seen[0].json(), { messages: msgs });
   assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(429, {})), { kind: "quota", quota: null });
   assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(503, { error: "busy" })), { kind: "busy" });
+  assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(429, { error: "rate_limited", retry_after: 3 })), {
+    kind: "rateLimited",
+    retryAfter: 3,
+  });
   assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(502, { error: "model_unavailable", model: "q" })), {
     kind: "model",
     model: "q",
