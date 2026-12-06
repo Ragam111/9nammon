@@ -62,17 +62,24 @@ export const FEATURES: readonly FeatureRow[] = [
   { feature: "Metered billing", free: false, paid: true },
 ];
 
+// Home page copy (Thai). Only claims the product makes good on today: no customers, no stats.
 export const PILLARS = [
   {
-    title: "Local first",
-    body: "Models run on your hardware through Ollama. Your code is not sent to anyone unless you add a cloud provider yourself.",
+    title: "รันบนเครื่องคุณเอง",
+    body: "โมเดลทำงานบนฮาร์ดแวร์ของคุณผ่าน Ollama โค้ดไม่ถูกส่งไปไหน เว้นแต่คุณเพิ่มผู้ให้บริการคลาวด์เอง",
   },
   {
-    title: "One key, one barrier",
-    body: "Every request to your LCA node carries an Access Key. No key, no entry, whatever route it came in on.",
+    title: "หนึ่งคีย์ หนึ่งด่าน",
+    body: "ทุกคำขอที่เข้าเครื่อง LCA ของคุณต้องมี Access Key ไม่มีคีย์ก็เข้าไม่ได้ ไม่ว่าจะมาทางไหน",
   },
   {
-    title: "Your node, anywhere",
-    body: "A Cloudflare Tunnel puts your node behind HTTPS so you can reach it away from your desk.",
+    title: "ใช้เครื่องคุณได้จากทุกที่",
+    body: "Cloudflare Tunnel เปิดเครื่องของคุณผ่าน HTTPS ใช้งานได้แม้ไม่ได้นั่งอยู่หน้าเครื่อง",
   },
+] as const;
+
+export const STEPS = [
+  { title: "ติดตั้ง LCA", body: "ดาวน์โหลดตัวติดตั้งสำหรับ Windows แล้วให้ Ollama โหลดโมเดลขนาดเล็กที่เครื่องรับไหว" },
+  { title: "รับ Access Key", body: `ขอคีย์ฟรีวันละ ${TIERS[0].dailyLimit} คำขอ หรือคีย์แบบจ่ายตามการใช้งานเมื่อใช้งานทุกวัน` },
+  { title: "เริ่มถามเรื่องโค้ด", body: "เปิด Workspace ใส่คีย์ แล้วถามได้เลย หรือเรียก API จากโปรแกรมของคุณเอง" },
 ] as const;
