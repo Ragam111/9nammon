@@ -73,6 +73,9 @@ checks = [
     ("whoami with a key", go("/api/whoami", h={"Authorization": "Bearer " + key})[0] == 200),
     ("quota windows are empty after a failed chat", (lambda q: q["burst"]["used"] == 0 and q["weekly"]["used"] == 0)(
         json.loads(go("/api/quota", h={"Authorization": "Bearer " + key})[2])["quota"])),
+    ("developer login answers (F5)", go("/api/dev/login/options", "POST", {"Content-Type": "application/json"},
+                                         json.dumps({"username": "dev"}).encode())[0] == 200),
+    ("hardware-key signatures can be checked (cryptography)", __import__("importlib").util.find_spec("cryptography") is not None),
     ("preflight from the hub", go("/api/chat", "OPTIONS", {"Origin": "https://lcacode.com", **pre})[1].get("Access-Control-Allow-Origin") == "https://lcacode.com"),
     ("preflight from another site", go("/api/chat", "OPTIONS", {"Origin": "https://evil.example", **pre})[0] == 403),
 ]

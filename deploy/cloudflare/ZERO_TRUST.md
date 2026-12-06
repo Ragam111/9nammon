@@ -109,7 +109,9 @@ The Access Key stays the main barrier. The browser workspace on lcacode.com call
 `core.lcacode.com/api/whoami` and `/api/chat` across sites with the key in a header and no
 Cloudflare cookie, so those two paths must **bypass** Access, or the workspace breaks. The hub's
 "node online" badge calls `/api/health` (no key; it answers only `{"status": "ok"}`,
-`"degraded"` or `"fail"`, cached for 5 s), so it bypasses Access too.
+`"degraded"` or `"fail"`, cached for 5 s), so it bypasses Access too. The developer sign-in page
+(`lcacode.com/#/dev`, F5) calls `/api/dev/*` the same way: a hardware key (WebAuthn) and a
+`lca_dev_` session token in a header are the barrier there, so that prefix bypasses Access as well.
 Everything else on `core.` (the gateway's own dashboard, `/access`, other `/api/*`) is for
 you only.
 
@@ -119,7 +121,7 @@ Zero Trust > Access > Applications > Add an application > Self-hosted, twice:
 
 | Setting | Value |
 |---|---|
-| Domains | `core.lcacode.com/api/whoami`, `core.lcacode.com/api/chat`, `core.lcacode.com/api/health` |
+| Domains | `core.lcacode.com/api/whoami`, `core.lcacode.com/api/chat`, `core.lcacode.com/api/health`, `core.lcacode.com/api/dev/*` |
 | Policy | Action **Bypass**, Include **Everyone** |
 | CORS settings | **Bypass OPTIONS requests to origin** on (the gateway answers preflight itself) |
 
@@ -134,7 +136,7 @@ as well: it is HMAC-signed by the gateway.
 | Policy | Action **Allow**, Include **Emails**: your address |
 | Session duration | 24 hours |
 
-Access picks the most specific path, so 6.1 wins for the three API paths. `/healthz` (the
+Access picks the most specific path, so 6.1 wins for the API paths above. `/healthz` (the
 detailed report for the container healthcheck) stays behind 6.2. Scripts that use a
 Bearer key on other `/api/*` routes need an Access service token (Zero Trust > Access >
 Service Auth) sent as `CF-Access-Client-Id` / `CF-Access-Client-Secret`, plus a policy with
@@ -155,6 +157,7 @@ It only reads: no key, no login. Every line should say `ok`. What each check exp
 | `/.htaccess`, `/.env` on the hub | 403 or 404 |
 | `core` `/api/whoami` without a key | 401 from the gateway, or 502/503/530 while the backend is off |
 | `core` `/api/health` | 200 (or 503) with a JSON status, no Access login |
+| `core` `/api/dev/me` without a session | 401 from the gateway (no Access login), or 502/503/530 while the backend is off |
 | `core` preflight from `https://lcacode.com` | 204 with that origin allowed (backend on) |
 | `core` preflight from another site | refused (403) |
 | `core` `/` | Access login (302 to `*.cloudflareaccess.com`) or 403 |

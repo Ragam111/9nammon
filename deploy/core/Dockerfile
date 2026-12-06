@@ -5,8 +5,9 @@ FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PYTHONDONTWRITEBYTECODE=1 \
     LCA_PROJECT_DIR=/data LOCALAPPDATA=/data/runtime
 
-# The gateway is stdlib plus psutil (resource budget).
-RUN pip install "psutil==7.2.2" && useradd --uid 10001 --create-home lca
+# The gateway is stdlib plus psutil (resource budget) and cryptography (F5: checks the
+# signatures of developers' hardware keys / passkeys; verification only, no secrets).
+RUN pip install "psutil==7.2.2" "cryptography==50.0.1" && useradd --uid 10001 --create-home lca
 
 WORKDIR /app
 # Only what the gateway imports and serves. No org.json, no .env: data lives in /data.

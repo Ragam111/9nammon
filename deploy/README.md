@@ -173,5 +173,19 @@ Issue a key without a host Python:
 docker compose exec core python -c "import org_store as o, pathlib; print(o.create_api_key(pathlib.Path('/data'), 'dev', 'free', actor_role='CEO')['key'])"
 ```
 
+Developer sign-in with a hardware key (F5, `lcacode.com/#/dev`): the developer needs an account
+(username + password) and a one-time enrolment code. Issue the code on the host; it is shown
+once, works once, and expires in 15 minutes:
+
+```bash
+docker compose exec core python -m app.dev_store enroll-code dev
+```
+
+The developer opens `https://lcacode.com/#/dev`, picks "ลงทะเบียนกุญแจครั้งแรก", enters username,
+password and the code, then touches the key. Later sign-ins need only the username and a touch.
+`python -m app.dev_store list` shows keys (no secrets), `sign-out USER` ends that user's sessions.
+Developer data lives in `data/dev.db`, apart from `data/lca.db`. Cloudflare needs `/api/dev/*` in
+the Access bypass (`deploy/cloudflare/ZERO_TRUST.md` 6.1).
+
 Logs: `docker compose logs -f core tunnel`. Update: `git pull`, then step 4 again.
 Stop: `docker compose down` (the data folder and the `ollama` model volume stay).

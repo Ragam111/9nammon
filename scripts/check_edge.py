@@ -95,6 +95,16 @@ def gateway_needs_key(r: Reply):
     return "FAIL", _status(r)
 
 
+def dev_login_public(r: Reply):
+    if r.status == 401:
+        return "ok", "401, the gateway wants a hardware-key session"
+    if r.status in BACKEND_DOWN:
+        return "ok", f"{r.status}, backend off (the developer page shows 'offline')"
+    if r.status in (302, 403) and "cloudflareaccess.com" in r.headers.get("location", ""):
+        return "FAIL", "Access login in front of /api/dev/*: add it to the Bypass application (6.1)"
+    return "FAIL", _status(r)
+
+
 def public_health(r: Reply):
     if r.status in (200, 503) and r.body.lstrip().startswith(b"{"):
         return "ok", f"{r.status}, the hub can show node status"
@@ -164,6 +174,7 @@ def checks(site: str, core: str) -> list[Check]:
         Check("hub hides .env", site, "/.env", hidden),
         Check("core /api/whoami without a key", core, "/api/whoami", gateway_needs_key),
         Check("core /api/health is public", core, "/api/health", public_health),
+        Check("core /api/dev/me without a session", core, "/api/dev/me", dev_login_public),
         Check("core preflight from the hub", core, "/api/chat", preflight_allowed(hub_origin), "OPTIONS",
               {"Origin": hub_origin, **cors}),
         Check("core preflight from another site", core, "/api/chat", preflight_refused, "OPTIONS",

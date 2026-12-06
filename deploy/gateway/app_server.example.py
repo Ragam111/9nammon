@@ -68,6 +68,7 @@ import os
 import secrets
 import select
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -83,7 +84,7 @@ REPO_ROOT = HERE if (HERE / "lca_gateway.py").exists() else HERE.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 import org_store  # noqa: E402
-from app import chat_rag, model_backend  # noqa: E402
+from app import chat_rag, dev_store, model_backend, webauthn  # noqa: E402
 from app.tier_params import validate_params  # noqa: E402
 from app.key_issuance import issue_signed  # noqa: E402
 from lca_core.access_gate import looks_like_access_key  # noqa: E402
@@ -110,6 +111,11 @@ MAX_MODEL_NAME = 128
 CHAT_PATH = "/api/chat"
 WHOAMI_PATH = "/api/whoami"
 QUOTA_PATH = "/api/quota"
+DEV_PREFIX = "/api/dev/"      # F5 developer login with hardware keys / passkeys (WebAuthn)
+MAX_DEV_BODY = 16 * 1024
+DEV_ATTEMPTS = 20             # unauthenticated /api/dev/ calls per client per window
+DEV_USER_ATTEMPTS = 10        # failed enrol/sign-in tries per username per window
+DEV_RP_NAME = "Local Code Assistant"
 # quota_reserve blocked_by -> the 429 error code ("daily_quota_used" is the pre-F3 code, kept)
 QUOTA_ERRORS = {"burst": "quota_burst", "weekly": "quota_weekly", "daily_requests": "daily_quota_used"}
 DEFAULT_CORS_ORIGINS = "https://lcacode.com,https://www.lcacode.com"
@@ -289,6 +295,14 @@ class Gateway:
         except ValueError:
             self.max_workers = 32
         self.server = None                     # set by build_server, for /healthz
+        # F5: WebAuthn relying party = the hub's registrable domain; only hub origins under it.
+        self.rp_id = (self.env.get("LCA_WEBAUTHN_RP_ID") or "lcacode.com").strip().lower()
+        self.dev_origins = frozenset(
+            o for o in self.cors_origins
+            if (urllib.parse.urlsplit(o).hostname or "") in (self.rp_id,)
+            or (urllib.parse.urlsplit(o).hostname or "").endswith("." + self.rp_id))
+        self.dev_attempts = Attempts(DEV_ATTEMPTS, ACCESS_WINDOW_S)
+        self.dev_user_attempts = Attempts(DEV_USER_ATTEMPTS, ACCESS_WINDOW_S)
         self.generate = model_backend.generate
         self.chat_models = CHAT_MODELS
         self.default_model = CHAT_MODELS[0]
@@ -708,6 +722,182 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                     return gw.audit.write("warn", "chat not delivered (write failed); quota refunded")
                 return refund("write failed")
 
+        # ---- F5: developer login with hardware keys / passkeys (data/dev.db) ----
+        def _dev_user(self, username) -> dict | None:
+            """The active org user behind a developer login, or None."""
+            if not isinstance(username, str) or not 0 < len(username) <= 64:
+                return None
+            return next((u for u in org_store.list_users(gw.project_root)
+                         if u["username"] == username and u.get("active")), None)
+
+        def _dev_session(self):
+            """(token, session with role) from ``Authorization: Bearer lca_dev_...``, else (token, None)."""
+            auth = self.headers.get("Authorization") or ""
+            token = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
+            sess = dev_store.session(gw.project_root, token) if token else None
+            user = self._dev_user(sess["username"]) if sess else None
+            return token, ({**sess, "role": user["role"]} if user else None)
+
+        def _dev_json(self) -> dict | None:
+            try:
+                data = json.loads(self._body or b"{}", parse_constant=_reject_constant)
+            except (ValueError, UnicodeDecodeError, RecursionError):
+                return None
+            return data if isinstance(data, dict) else None
+
+        def _dev(self, route: str, method: str):
+            try:
+                return self._dev_route(route, method)
+            except dev_store.DevStoreError as exc:
+                return self._json(409, {"error": "refused", "detail": str(exc)})
+            except (OSError, sqlite3.Error) as exc:
+                gw.audit.write("error", f"dev store: {type(exc).__name__}")
+                return self._json(503, {"error": "dev_store_unavailable"})
+
+        def _dev_route(self, route: str, method: str):
+            if route == "me":
+                if method != "GET":
+                    return self._send(405, b"method not allowed")
+                _, who = self._dev_session()
+                if who is None:
+                    return self._json(401, {"error": "dev_session_required"})
+                return self._json(200, {"username": who["username"], "role": who["role"],
+                                        "expires_ms": who["expires_ms"],
+                                        "keys": dev_store.credentials_for(gw.project_root, who["username"])})
+            if method != "POST":
+                return self._send(405, b"method not allowed")
+            data = self._dev_json()
+            if data is None:
+                return self._json(400, {"error": "bad_json"})
+            if route == "logout":
+                token, _ = self._dev_session()
+                dev_store.end_session(gw.project_root, token)
+                return self._json(200, {"ok": True})
+            if route == "keys/remove":
+                _, who = self._dev_session()
+                if who is None:
+                    return self._json(401, {"error": "dev_session_required"})
+                key_id = data.get("id")
+                if not isinstance(key_id, str) or not 0 < len(key_id) <= 1400:
+                    return self._json(400, {"error": "id required"})
+                dev_store.revoke_credential(gw.project_root, who["username"], key_id)
+                return self._json(200, {"ok": True})
+            handlers = {"enroll/options": self._dev_enroll_options, "enroll/finish": self._dev_enroll_finish,
+                        "login/options": self._dev_login_options, "login/finish": self._dev_login_finish}
+            if route not in handlers:
+                return self._json(404, {"error": "not_found"})
+            if not gw.dev_origins:
+                return self._json(503, {"error": "webauthn_not_configured"})
+            if not gw.dev_attempts.allow(self._client()):
+                return self._json(429, {"error": "too_many_attempts"}, {"Retry-After": str(int(ACCESS_WINDOW_S))})
+            return handlers[route](data)
+
+        def _dev_refused(self, username, event: str, status: int, error: str):
+            gw.audit.write("warn", f"dev {event} refused from {self._client()}")
+            if isinstance(username, str) and username:
+                dev_store.audit(gw.project_root, username[:64], event + "_refused")
+            return self._json(status, {"error": error})
+
+        def _dev_enroll_options(self, data: dict):
+            token, who = self._dev_session()
+            if who is not None:  # signed in: add another key to the same account
+                username, code_hash, session = who["username"], None, token
+            else:
+                username = data.get("username")
+                password, code = data.get("password"), data.get("code")
+                if not all(isinstance(v, str) and 0 < len(v) <= 256 for v in (username, password, code)):
+                    return self._json(400, {"error": "username, password and code are required"})
+                if not gw.dev_user_attempts.allow("user:" + username):
+                    return self._json(429, {"error": "too_many_attempts"})
+                user = org_store.verify_password(gw.project_root, username, password)
+                code_hash = dev_store.enroll_code_hash(gw.project_root, username, code) if user else None
+                if code_hash is None:  # one answer for a bad name, password or code
+                    return self._dev_refused(username, "enroll", 403, "enroll_refused")
+                session = None
+            cid, challenge = dev_store.new_challenge(gw.project_root, "enroll", username,
+                                                     code_hash=code_hash, session=session)
+            have = dev_store.credentials_for(gw.project_root, username)
+            return self._json(200, {"challenge_id": cid, "publicKey": {
+                "challenge": webauthn.b64url(challenge),
+                "rp": {"id": gw.rp_id, "name": DEV_RP_NAME},
+                "user": {"id": webauthn.b64url(dev_store.user_handle(username)), "name": username,
+                         "displayName": username},
+                "pubKeyCredParams": [{"type": "public-key", "alg": a} for a in webauthn.SUPPORTED_ALGS],
+                "timeout": 120_000, "attestation": "none",
+                "authenticatorSelection": {"userVerification": "preferred", "residentKey": "discouraged"},
+                "excludeCredentials": [{"type": "public-key", "id": k["id"]} for k in have]}})
+
+        def _dev_enroll_finish(self, data: dict):
+            ch = dev_store.take_challenge(gw.project_root, data.get("challenge_id"), "enroll")
+            if ch is None:
+                return self._json(400, {"error": "challenge_expired"})
+            new_session = ch["session"] is None
+            if not new_session:  # started while signed in: must finish in the same session
+                token, who = self._dev_session()
+                if who is None or dev_store.token_hash(token) != ch["session"]:
+                    return self._json(401, {"error": "dev_session_required"})
+            cred = data.get("credential")
+            resp = cred.get("response") if isinstance(cred, dict) else None
+            try:
+                if not isinstance(resp, dict):
+                    raise webauthn.WebAuthnError("no response")
+                out = webauthn.verify_registration(
+                    client_data_json=webauthn.b64url_decode(resp.get("clientDataJSON")),
+                    attestation_object=webauthn.b64url_decode(resp.get("attestationObject")),
+                    challenge=ch["challenge"], rp_id=gw.rp_id, origins=gw.dev_origins)
+                if cred.get("id") not in (None, out["credential_id"]):
+                    raise webauthn.WebAuthnError("credential id mismatch")
+            except webauthn.WebAuthnError as exc:
+                gw.audit.write("warn", f"dev enroll: key not accepted ({exc})")
+                return self._dev_refused(ch["username"], "enroll", 400, "key_not_accepted")
+            label = data.get("label") if isinstance(data.get("label"), str) else ""
+            key = dev_store.add_credential(gw.project_root, ch["username"], out, label, code_hash=ch["code_hash"])
+            body = {"key": key, "username": ch["username"]}
+            if new_session:  # password + code + the key itself: sign in straight away
+                body.update(dev_store.create_session(gw.project_root, ch["username"], out["credential_id"]))
+            return self._json(201, body)
+
+        def _dev_login_options(self, data: dict):
+            username = data.get("username")
+            if not isinstance(username, str) or not 0 < len(username) <= 64:
+                return self._json(400, {"error": "username required"})
+            keys = dev_store.credentials_for(gw.project_root, username) if self._dev_user(username) else []
+            cid, challenge = dev_store.new_challenge(gw.project_root, "login", username)
+            return self._json(200, {"challenge_id": cid, "publicKey": {
+                "challenge": webauthn.b64url(challenge), "rpId": gw.rp_id, "timeout": 120_000,
+                "userVerification": "preferred",
+                "allowCredentials": [{"type": "public-key", "id": k["id"]} for k in keys]}})
+
+        def _dev_login_finish(self, data: dict):
+            ch = dev_store.take_challenge(gw.project_root, data.get("challenge_id"), "login")
+            if ch is None:
+                return self._json(400, {"error": "challenge_expired"})
+            if not gw.dev_user_attempts.allow("user:" + ch["username"]):
+                return self._json(429, {"error": "too_many_attempts"})
+            cred = data.get("credential")
+            resp = cred.get("response") if isinstance(cred, dict) else None
+            key_id = cred.get("id") if isinstance(cred, dict) else None
+            row = dev_store.credential(gw.project_root, key_id) if isinstance(key_id, str) and len(key_id) <= 1400 else None
+            user = self._dev_user(ch["username"])
+            if row is None or user is None or row["username"] != ch["username"] or not isinstance(resp, dict):
+                return self._dev_refused(ch["username"], "login", 401, "login_refused")
+            try:
+                handle = resp.get("userHandle")
+                if handle and webauthn.b64url_decode(handle) != dev_store.user_handle(ch["username"]):
+                    raise webauthn.WebAuthnError("user handle mismatch")
+                out = webauthn.verify_assertion(
+                    client_data_json=webauthn.b64url_decode(resp.get("clientDataJSON")),
+                    authenticator_data=webauthn.b64url_decode(resp.get("authenticatorData")),
+                    signature=webauthn.b64url_decode(resp.get("signature")),
+                    challenge=ch["challenge"], rp_id=gw.rp_id, origins=gw.dev_origins,
+                    public_key=row["public_key"], sign_count=row["sign_count"])
+            except webauthn.WebAuthnError as exc:
+                gw.audit.write("warn", f"dev login: key not accepted ({exc})")
+                return self._dev_refused(ch["username"], "login", 401, "login_refused")
+            dev_store.record_use(gw.project_root, key_id, out["sign_count"])
+            sess = dev_store.create_session(gw.project_root, ch["username"], key_id)
+            return self._json(200, {"username": ch["username"], "role": user["role"], **sess})
+
         # ---- static files ----
         def _static(self, path: str):
             rel = urllib.parse.unquote(path).lstrip("/") or "index.html"
@@ -742,7 +932,9 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 length = -1
-            limit = MAX_CHAT_BODY if urllib.parse.urlsplit(self.path).path == CHAT_PATH else MAX_FORM
+            req_path = urllib.parse.urlsplit(self.path).path
+            limit = (MAX_CHAT_BODY if req_path == CHAT_PATH
+                     else MAX_DEV_BODY if req_path.startswith(DEV_PREFIX) else MAX_FORM)
             if length < 0 or length > limit:
                 self.close_connection = True
                 return False
@@ -781,6 +973,8 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                 return self._chat(sess) if method == "POST" else self._send(405, b"method not allowed")
             if path == QUOTA_PATH:
                 return self._quota(sess) if method == "GET" else self._send(405, b"method not allowed")
+            if path.startswith(DEV_PREFIX):
+                return self._dev(path[len(DEV_PREFIX):], method)
 
             if path == "/access":
                 if method == "POST":
