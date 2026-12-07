@@ -1,5 +1,5 @@
 // Hash routing: #/new, #/access, #/download, #/docs, #/status, #/pricing, #/platform,
-// #/platform/keys and #/dev (developer sign-in with a hardware key). Static hosting (Plesk httpdocs) needs no rewrite
+// #/platform/keys, #/dev (developer sign-in with a hardware key) and #/ui (component showcase). Static hosting (Plesk httpdocs) needs no rewrite
 // rules for this, and the server never redirects, so there is nothing to loop.
 // Anything else (empty, #features, #pricing ...) is the overview page, and plain anchors keep
 // scrolling as before.
@@ -16,7 +16,8 @@ export type Route =
   | "pricing" // the Pricing section of the home page, so it can be linked from any page
   | "platform"
   | "platform/keys"
-  | "dev";
+  | "dev"
+  | "ui";
 
 const ROUTES: Record<string, Route> = {
   "/new": "new",
@@ -28,6 +29,7 @@ const ROUTES: Record<string, Route> = {
   "/platform": "platform",
   "/platform/keys": "platform/keys",
   "/dev": "dev",
+  "/ui": "ui",
 };
 
 /** Routes that render the home page (pricing scrolls to its section). */

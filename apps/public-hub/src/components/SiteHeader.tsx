@@ -8,11 +8,11 @@ function current(route: Route, item: Route): "page" | undefined {
 }
 
 export function BrandMark({ className = "" }: { className?: string }) {
-  // A small terracotta block with the initial: decoration only (--brand), the name is text.
+  // A small signal-green block with the initial: decoration only (--brand), the name is text.
   return (
     <span
       aria-hidden="true"
-      className={`inline-grid size-7 place-items-center rounded-sm bg-brand font-serif text-base font-semibold text-white ${className}`}
+      className={`inline-grid size-7 place-items-center rounded-sm bg-brand font-display text-base font-bold text-accent-fg ${className}`}
     >
       L
     </span>

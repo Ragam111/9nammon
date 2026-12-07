@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./fonts.css";
 @import "./tokens.css";
 
 /* Map design tokens onto Tailwind utilities so components never use raw values.
@@ -14,6 +15,7 @@
   --color-muted: var(--muted);
   --color-accent: var(--accent);
   --color-accent-fg: var(--accent-fg);
+  --color-accent-hover: var(--accent-hover);
   --color-accent-weak: var(--accent-weak);
   --color-ok: var(--ok);
   --color-ok-bg: var(--ok-bg);
@@ -27,10 +29,12 @@
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
   --font-serif: var(--font-serif);
+  --font-display: var(--font-display);
 
   --radius-sm: var(--radius-sm);
   --radius-md: var(--radius-md);
   --radius-lg: var(--radius-lg);
   --radius-pill: var(--radius-pill);
   --shadow-1: var(--shadow-1);
+  --shadow-2: var(--shadow-2);
 }
