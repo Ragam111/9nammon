@@ -115,6 +115,30 @@ def public_health(r: Reply):
     return "FAIL", _status(r)
 
 
+def account_config_public(r: Reply):
+    if r.status == 200 and b'"google"' in r.body:
+        on = b"true" in r.body
+        return "ok", "200, Google sign-in " + ("on" if on else "off (GOOGLE_* not set in deploy/core/.env)")
+    if r.status in BACKEND_DOWN:
+        return "ok", f"{r.status}, backend off"
+    if r.status in (302, 403) and "cloudflareaccess.com" in r.headers.get("location", ""):
+        return "FAIL", "Access login in front of /api/account/*: add it to the Bypass application (6.1)"
+    return "FAIL", _status(r)
+
+
+def google_start_public(r: Reply):
+    loc = r.headers.get("location", "")
+    if r.status == 302 and loc.startswith("https://accounts.google.com/"):
+        return "ok", "302 to Google"
+    if r.status == 302 and "#/signin?" in loc:
+        return "ok", "302 back to the hub: Google sign-in is off"
+    if r.status in BACKEND_DOWN:
+        return "ok", f"{r.status}, backend off"
+    if "cloudflareaccess.com" in loc:
+        return "FAIL", "Access login in front of /auth/google/*: add it to the Bypass application (6.1)"
+    return "FAIL", _status(r)
+
+
 def preflight_allowed(origin: str):
     def judge(r: Reply):
         if r.status in BACKEND_DOWN:
@@ -175,6 +199,8 @@ def checks(site: str, core: str) -> list[Check]:
         Check("core /api/whoami without a key", core, "/api/whoami", gateway_needs_key),
         Check("core /api/health is public", core, "/api/health", public_health),
         Check("core /api/dev/me without a session", core, "/api/dev/me", dev_login_public),
+        Check("core /api/account/config is public", core, "/api/account/config", account_config_public),
+        Check("core /auth/google/start is public", core, "/auth/google/start", google_start_public),
         Check("core preflight from the hub", core, "/api/chat", preflight_allowed(hub_origin), "OPTIONS",
               {"Origin": hub_origin, **cors}),
         Check("core preflight from another site", core, "/api/chat", preflight_refused, "OPTIONS",
