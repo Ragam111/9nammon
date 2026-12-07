@@ -35,6 +35,10 @@ services:
       LCA_CHAT_CONCURRENCY: ${LCA_CHAT_CONCURRENCY:-1}
       LCA_OLLAMA_TIMEOUT_S: ${LCA_OLLAMA_TIMEOUT_S:-95}
       LCA_ISSUANCE_SECRET: ${LCA_ISSUANCE_SECRET:-}
+      # F5b Google sign-in on the hub: off ({"google": false}) until all three are set in .env
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-}
       # cloudflared's metrics listener in this namespace; /healthz reports tunnel readiness
       LCA_TUNNEL_METRICS: 127.0.0.1:20241
     volumes:

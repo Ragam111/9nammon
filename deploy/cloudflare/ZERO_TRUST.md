@@ -112,6 +112,11 @@ Cloudflare cookie, so those two paths must **bypass** Access, or the workspace b
 `"degraded"` or `"fail"`, cached for 5 s), so it bypasses Access too. The developer sign-in page
 (`lcacode.com/#/dev`, F5) calls `/api/dev/*` the same way: a hardware key (WebAuthn) and a
 `lca_dev_` session token in a header are the barrier there, so that prefix bypasses Access as well.
+Google sign-in on the hub (F5b) sends the browser to `core.lcacode.com/auth/google/start` and
+Google sends it back to `/auth/google/callback`; neither may meet an Access login, so
+`/auth/google/*` bypasses Access (state + PKCE and Google's verified email are the barrier).
+The hub then calls `/api/account/*` cross-site with a `lca_s_` session token in a header, so that
+prefix bypasses Access too.
 Everything else on `core.` (the gateway's own dashboard, `/access`, other `/api/*`) is for
 you only.
 
@@ -121,7 +126,7 @@ Zero Trust > Access > Applications > Add an application > Self-hosted, twice:
 
 | Setting | Value |
 |---|---|
-| Domains | `core.lcacode.com/api/whoami`, `core.lcacode.com/api/chat`, `core.lcacode.com/api/health`, `core.lcacode.com/api/dev/*` |
+| Domains | `core.lcacode.com/api/whoami`, `core.lcacode.com/api/chat`, `core.lcacode.com/api/health`, `core.lcacode.com/api/dev/*`, `core.lcacode.com/api/account/*`, `core.lcacode.com/auth/google/*` |
 | Policy | Action **Bypass**, Include **Everyone** |
 | CORS settings | **Bypass OPTIONS requests to origin** on (the gateway answers preflight itself) |
 
@@ -158,6 +163,8 @@ It only reads: no key, no login. Every line should say `ok`. What each check exp
 | `core` `/api/whoami` without a key | 401 from the gateway, or 502/503/530 while the backend is off |
 | `core` `/api/health` | 200 (or 503) with a JSON status, no Access login |
 | `core` `/api/dev/me` without a session | 401 from the gateway (no Access login), or 502/503/530 while the backend is off |
+| `core` `/api/account/config` | 200 with `{"google": true}` once the `GOOGLE_*` values are in `deploy/core/.env` (`false` before), no Access login |
+| `core` `/auth/google/start` | 302 to `accounts.google.com` (or back to `lcacode.com/#/signin` while sign-in is off), no Access login |
 | `core` preflight from `https://lcacode.com` | 204 with that origin allowed (backend on) |
 | `core` preflight from another site | refused (403) |
 | `core` `/` | Access login (302 to `*.cloudflareaccess.com`) or 403 |

@@ -1,7 +1,15 @@
 # F5b: Google sign-in, account switching, API keys and credit
 
-สถานะ: **สเปก ยังไม่ได้ทำ** ผู้ดูแลยืนยันแนวทางเมื่อ 2026-12-07: core เป็นคนทำ OAuth (ทาง 1)
+สถานะ: **PR 1 ทำแล้ว (รอ merge)** ผู้ดูแลยืนยันแนวทางเมื่อ 2026-12-07: core เป็นคนทำ OAuth (ทาง 1)
 งานนี้แตะ Access Key auth และ Cloudflare Access จึงทำเป็น PR แยก และ merge เมื่อผู้ดูแลสั่งเท่านั้น
+
+- **PR 1 (ทำแล้ว):** เข้าสู่ระบบด้วย Google (`/auth/google/start` → `/auth/google/callback` →
+  `#/signin` พร้อมหน้า "โปรดรอสักครู่..."), สลับได้สูงสุด 5 บัญชีในเบราว์เซอร์เดียว,
+  คีย์ต่อบัญชีสูงสุด 10 คีย์ (Web Chat / Terminal / Agent) สร้างและเพิกถอนเองได้ใน Console,
+  migration `0015_accounts`, compose ส่ง `GOOGLE_*` เข้า core (ทาง A), bypass ใน `ZERO_TRUST.md`
+- **PR 2 (ยังไม่ทำ):** wallet + ledger หักเครดิตตาม token, แพ็กเกจและประวัติการใช้ต่อคีย์,
+  timeout + streaming ใน Web Chat
+- **PR แยก (ยังไม่ทำ):** แยกฐานข้อมูลและการยืนยันตัวตนของผู้ดูแล (รหัส 6 หลักเลื่อนไปก่อน)
 
 ## 1. ของที่มีอยู่แล้ว
 

@@ -2,6 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test as base } from "@playwright/test";
 
 export const CORE = "https://core.e2e.test";
+export const HUB = "http://127.0.0.1:5190"; // playwright.config.ts webServer
 // Built at run time so the secret scan never sees a key-shaped literal.
 export const GOOD_KEY = `lca_f_${"e".repeat(40)}`;
 export const BAD_KEY = `lca_f_${"x".repeat(40)}`;
@@ -12,7 +13,27 @@ export interface FakeCore {
   chat?: "ok" | "quota" | "down";
   /** Every chat request body the page sent, for assertions. */
   sent?: unknown[];
+  /** F5b: Google sign-in switched on at the node. */
+  google?: boolean;
+  /** The account the fake Google "chooser" signs in as next. */
+  googleUser?: { username: string; name: string };
+  /** Make /auth/google/start come back with this error instead of a code. */
+  googleError?: string;
+  /** Hold POST /api/account/session this long (ms), to see the "please wait" screen. */
+  slowSession?: number;
+  /** Server-side account state, kept across page loads within a test. */
+  accounts?: FakeAccounts;
 }
+
+export interface FakeAccounts {
+  codes: Map<string, string>;
+  sessions: Map<string, string>;
+  keys: Map<string, { id: string; prefix: string; label: string; purpose: string; secret: string }[]>;
+  revoked: string[];
+  next: number;
+}
+
+export const newAccounts = (): FakeAccounts => ({ codes: new Map(), sessions: new Map(), keys: new Map(), revoked: [], next: 1 });
 
 const QUOTA = {
   burst: { used: 1200, limit: 15000, percent: 8, resets_at: "2026-12-07T10:00:00+07:00" },
@@ -30,9 +51,23 @@ export async function fakeNetwork(page: Page, core: FakeCore = { health: "ok" })
       if (core.health === "down") return route.abort("connectionrefused");
       return route.fulfill({ status: 200, headers: cors, body: JSON.stringify({ status: core.health }) });
     }
+    if (url.pathname === "/auth/google/start") {
+      const back = url.searchParams.get("return") === "workspace" ? "workspace" : "console";
+      if (!core.google || core.googleError)
+        return route.fulfill({
+          status: 302,
+          headers: { location: `${HUB}/#/signin?error=${core.googleError ?? "not_configured"}&return=${back}` },
+        });
+      const acc = (core.accounts ??= newAccounts());
+      const code = `code${acc.next++}`;
+      acc.codes.set(code, (core.googleUser ?? { username: "ann@example.com" }).username);
+      return route.fulfill({ status: 302, headers: { location: `${HUB}/#/signin?code=${code}&return=${back}` } });
+    }
+    if (url.pathname.startsWith("/api/account/")) return fakeAccount(route, url, core, cors);
     if (url.pathname === "/api/whoami") {
       const auth = route.request().headers().authorization ?? "";
-      if (auth !== `Bearer ${GOOD_KEY}`) return route.fulfill({ status: 401, headers: cors, body: "{}" });
+      const accountKey = [...(core.accounts?.keys.values() ?? [])].flat().some((k) => auth === `Bearer ${k.secret}`);
+      if (auth !== `Bearer ${GOOD_KEY}` && !accountKey) return route.fulfill({ status: 401, headers: cors, body: "{}" });
       return route.fulfill({
         status: 200,
         headers: cors,
@@ -69,6 +104,52 @@ export async function fakeNetwork(page: Page, core: FakeCore = { health: "ok" })
     return route.fulfill({ status: 404, headers: cors, body: "{}" });
   });
   await page.route("https://api.github.com/**", (route) => route.fulfill({ status: 404, body: "{}" }));
+}
+
+type Route = Parameters<Parameters<Page["route"]>[1]>[0];
+
+async function fakeAccount(route: Route, url: URL, core: FakeCore, cors: Record<string, string>) {
+  const acc = (core.accounts ??= newAccounts());
+  const reply = (status: number, body: unknown) => route.fulfill({ status, headers: cors, body: JSON.stringify(body) });
+  const name = (u: string) => (core.googleUser?.username === u ? core.googleUser.name : u.split("@")[0]);
+  const path = url.pathname.replace("/api/account/", "");
+  const body = route.request().method() === "POST" ? (route.request().postDataJSON() ?? {}) : {};
+  if (path === "config") return reply(200, { google: !!core.google });
+  if (path === "session") {
+    if (core.slowSession) await new Promise((r) => setTimeout(r, core.slowSession));
+    const user = acc.codes.get(body.code);
+    if (!user) return reply(401, { error: "invalid_code" });
+    acc.codes.delete(body.code);
+    const token = `lca_s_${"t".repeat(20)}${acc.next++}`;
+    acc.sessions.set(token, user);
+    return reply(200, { token, expires_ms: Date.now() + 86_400_000, account: { username: user, name: name(user), email: user } });
+  }
+  const user = acc.sessions.get((route.request().headers().authorization ?? "").replace("Bearer ", ""));
+  if (!user) return reply(401, { error: "account_session_required" });
+  const mine = acc.keys.get(user) ?? [];
+  acc.keys.set(user, mine);
+  const pub = (k: (typeof mine)[number]) => ({ id: k.id, prefix: k.prefix, label: k.label, purpose: k.purpose, tier: "free", created_at: "2026-12-07T10:00:00+07:00" });
+  if (path === "me") return reply(200, { account: { username: user, name: name(user), email: user }, keys: mine.map(pub), max_keys: 10 });
+  if (path === "keys") {
+    if (mine.length >= 10) return reply(409, { error: "refused", detail: "full" });
+    const n = acc.next++;
+    const secret = `lca_f_${String(n).padStart(4, "0")}${"k".repeat(40)}`;
+    const k = { id: `k${n}`, prefix: secret.slice(0, 12), label: body.label, purpose: body.purpose, secret };
+    mine.push(k);
+    return reply(201, { key: { ...pub(k), key: secret } });
+  }
+  if (path === "keys/revoke") {
+    const i = mine.findIndex((k) => k.id === body.id);
+    if (i < 0) return reply(404, { error: "not_found" });
+    acc.revoked.push(mine[i].id);
+    mine.splice(i, 1);
+    return reply(200, { ok: true });
+  }
+  if (path === "logout") {
+    acc.sessions.delete((route.request().headers().authorization ?? "").replace("Bearer ", ""));
+    return reply(200, { ok: true });
+  }
+  return reply(404, { error: "not_found" });
 }
 
 export const test = base.extend<{ core: FakeCore; net: void }>({

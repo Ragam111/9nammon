@@ -47,6 +47,10 @@ Interface หลักที่ server.py เรียกใช้ (เหมื
     quota_rollover(project_root) -> dict                       # cron พุธ 15:00: ปิดสัปดาห์ + เก็บกวาด
     store_health(project_root) -> dict                              # อ่าน key store ได้ไหม (healthcheck)
     list_api_keys(project_root) -> list[dict]                       # ไม่คืน key/hash
+บัญชี Google บนเว็บ (F5b, migration 0015):
+    create_or_update_google_user(project_root, email, name) -> dict  # ไม่เปิดบัญชีที่ถูกปิดคืน
+    create_account_session / account_session / end_account_session  # token lca_s_ (เก็บแค่ hash)
+    create_account_key / list_account_keys / revoke_account_key      # คีย์ของบัญชีตัวเอง ติดป้ายตามงาน
 """
 
 from __future__ import annotations
@@ -1008,19 +1012,21 @@ def create_or_update_google_user(project_root: Path, email: str, display_name: s
     random_pw = _hash_password(secrets.token_urlsafe(24))
 
     def op(conn):
-        row = conn.execute("SELECT role FROM org_users WHERE username=?", (username,)).fetchone()
+        row = conn.execute("SELECT role, active FROM org_users WHERE username=?", (username,)).fetchone()
         if row is None:
             conn.execute(
                 "INSERT INTO org_users(username, role, password, active, display_name,"
                 " google_email, created_at) VALUES (?, 'USER', ?, 1, ?, ?, ?)",
                 (username, random_pw, display, email, _now_iso()))
-            return "USER"
-        conn.execute("UPDATE org_users SET display_name=?, google_email=?, active=1"
-                     " WHERE username=?", (display, email, username))
-        return row["role"] or "USER"
+            return "USER", True
+        # Signing in again never re-opens an account an admin closed (F5b).
+        conn.execute("UPDATE org_users SET display_name=?, google_email=? WHERE username=?",
+                     (display, email, username))
+        return row["role"] or "USER", bool(row["active"])
 
-    role = _write(project_root, op)
-    return {"username": username, "role": role, "tier": "free"}
+    role, active = _write(project_root, op)
+    return {"username": username, "role": role, "tier": "free", "active": active,
+            "display_name": display, "email": email}
 
 
 def issue_google_internal_token(project_root: Path, username: str, tier: str = "free") -> str:
@@ -1042,3 +1048,118 @@ def issue_google_internal_token(project_root: Path, username: str, tier: str = "
 
     _write(project_root, op)
     return raw_key
+
+
+# ---------- hub accounts (F5b): sessions and the account's own keys ----------
+
+ACCOUNT_SESSION_PREFIX = "lca_s_"
+ACCOUNT_SESSION_TTL_MS = 30 * 24 * 3600 * 1000   # sign in again after 30 days
+ACCOUNT_KEY_PURPOSES = ("web", "terminal", "agent")
+ACCOUNT_MAX_KEYS = 10                             # active keys per account
+ACCOUNT_KEY_LABEL_MAX = 60
+
+
+def account_user(project_root: Path, username: str) -> dict | None:
+    """The active account behind a session, or None (closed accounts sign out everywhere)."""
+    try:
+        row = _read(project_root, "SELECT username, role, active, display_name, google_email"
+                                  " FROM org_users WHERE username=?", (username,), one=True)
+    except _STORE_ERRORS as e:
+        print(f"[org][error] อ่านบัญชีไม่ได้: {e}")
+        return None
+    if row is None or not row["active"]:
+        return None
+    return {"username": row["username"], "role": row["role"],
+            "name": row["display_name"] or row["username"],
+            "email": row["google_email"] or row["username"]}
+
+
+def create_account_session(project_root: Path, username: str, now_ms: int | None = None) -> dict:
+    """New hub session. Returns {"token", "expires_ms"}; the token is shown this once."""
+    now = _now_ms() if now_ms is None else now_ms
+    token = ACCOUNT_SESSION_PREFIX + secrets.token_urlsafe(32)
+    expires = now + ACCOUNT_SESSION_TTL_MS
+
+    def op(conn):
+        conn.execute("DELETE FROM account_sessions WHERE expires_ms <= ?", (now,))
+        conn.execute("INSERT INTO account_sessions(token_hash, username, created_ms, expires_ms)"
+                     " VALUES (?,?,?,?)", (_hash_key(token), username, now, expires))
+
+    _write(project_root, op)
+    return {"token": token, "expires_ms": expires}
+
+
+def account_session(project_root: Path, token: str, now_ms: int | None = None) -> dict | None:
+    """{"username", "expires_ms", ...account} for a live session of an active account, else None."""
+    if not isinstance(token, str) or not token.startswith(ACCOUNT_SESSION_PREFIX) or len(token) > 128:
+        return None
+    now = _now_ms() if now_ms is None else now_ms
+    try:
+        row = _read(project_root, "SELECT username, expires_ms FROM account_sessions"
+                                  " WHERE token_hash=?", (_hash_key(token),), one=True)
+    except _STORE_ERRORS as e:
+        print(f"[org][error] อ่าน session บัญชีไม่ได้: {e}")
+        return None
+    if row is None or row["expires_ms"] <= now:
+        return None
+    user = account_user(project_root, row["username"])
+    return {**user, "expires_ms": row["expires_ms"]} if user else None
+
+
+def end_account_session(project_root: Path, token: str) -> None:
+    if not isinstance(token, str) or not token.startswith(ACCOUNT_SESSION_PREFIX):
+        return
+    _write(project_root, lambda conn: conn.execute(
+        "DELETE FROM account_sessions WHERE token_hash=?", (_hash_key(token),)))
+
+
+def _account_key_row(r) -> dict:
+    return {"id": r["key_id"], "prefix": r["prefix"], "label": r["label"] or "",
+            "purpose": r["purpose"], "tier": r["tier"], "created_at": r["created_at"]}
+
+
+def list_account_keys(project_root: Path, username: str) -> list:
+    """The account's active keys, newest first. Never the key or its hash."""
+    rows = _read(project_root,
+                 "SELECT key_id, prefix, label, purpose, tier, created_at FROM org_api_keys"
+                 " WHERE owner=? AND active=1 ORDER BY COALESCE(created_at, '') DESC, rowid DESC",
+                 (username,))
+    return [_account_key_row(r) for r in rows]
+
+
+def create_account_key(project_root: Path, username: str, label: str, purpose: str) -> dict:
+    """A new free-tier key for the account's own use. The full key is returned this once.
+
+    raise ValueError for a bad purpose/label or when the account already has ACCOUNT_MAX_KEYS.
+    """
+    if purpose not in ACCOUNT_KEY_PURPOSES:
+        raise ValueError(f"purpose ต้องเป็น {', '.join(ACCOUNT_KEY_PURPOSES)}")
+    label = " ".join((label or "").split())[:ACCOUNT_KEY_LABEL_MAX]
+    raw_key = f"{_KEY_PREFIX}_f_{secrets.token_urlsafe(32)}"
+    key_id = secrets.token_hex(8)
+
+    def op(conn):
+        if not conn.execute("SELECT 1 FROM org_users WHERE username=? AND active=1", (username,)).fetchone():
+            raise ValueError("บัญชีนี้ใช้งานไม่ได้")
+        count = conn.execute("SELECT COUNT(*) FROM org_api_keys WHERE owner=? AND active=1",
+                             (username,)).fetchone()[0]
+        if count >= ACCOUNT_MAX_KEYS:
+            raise ValueError(f"มีคีย์ครบ {ACCOUNT_MAX_KEYS} อันแล้ว เพิกถอนคีย์ที่ไม่ใช้ก่อน")
+        _insert_key(conn, key_id, raw_key, username, "free")
+        conn.execute("UPDATE org_api_keys SET label=?, purpose=? WHERE key_id=?",
+                     (label or None, purpose, key_id))
+        return conn.execute("SELECT key_id, prefix, label, purpose, tier, created_at FROM org_api_keys"
+                            " WHERE key_id=?", (key_id,)).fetchone()
+
+    row = _write(project_root, op)
+    return {**_account_key_row(row), "key": raw_key}   # <<< โชว์ครั้งเดียว
+
+
+def revoke_account_key(project_root: Path, username: str, key_id: str) -> bool:
+    """Revoke one of the account's own keys. False when it is not theirs or already revoked."""
+    def op(conn):
+        cur = conn.execute("UPDATE org_api_keys SET active=0 WHERE key_id=? AND owner=? AND active=1",
+                           (key_id, username))
+        return cur.rowcount == 1
+
+    return _write(project_root, op)

@@ -10,11 +10,14 @@ interface Props {
   onClose: () => void;
   coreBase: string | null;
   health: NodeHealth | "checking";
+  /** The node has Google sign-in switched on. */
+  googleReady: boolean;
+  onGoogle: () => void;
   onSignedIn: (key: string, remember: boolean, me: Identity) => void;
 }
 
-/** Sign in from any page. Today the only ready method is an Access Key (lib/signIn.ts). */
-export function SignInDialog({ open, onClose, coreBase, health, onSignedIn }: Props) {
+/** Sign in from any page: Google (F5b) or an Access Key (lib/signIn.ts). */
+export function SignInDialog({ open, onClose, coreBase, health, googleReady, onGoogle, onSignedIn }: Props) {
   const methods = readyMethods();
   const [key, setKey] = useState("");
   const [shown, setShown] = useState(false);
@@ -42,6 +45,18 @@ export function SignInDialog({ open, onClose, coreBase, health, onSignedIn }: Pr
 
   return (
     <Modal open={open} onClose={onClose} title="เข้าสู่ระบบ LCA">
+      {methods.some((m) => m.id === "google") && (
+        <div className="mb-5 grid gap-2 border-b border-line pb-5">
+          <Button onClick={onGoogle} disabled={!googleReady} aria-describedby="google-note">
+            เข้าสู่ระบบด้วย Google
+          </Button>
+          <p id="google-note" className="text-sm text-muted">
+            {googleReady
+              ? methods.find((m) => m.id === "google")?.note
+              : "เครื่อง LCA ยังไม่เปิดการเข้าสู่ระบบด้วย Google ใช้ Access Key ไปก่อนได้"}
+          </p>
+        </div>
+      )}
       {methods.some((m) => m.id === "access-key") && (
         <form onSubmit={submit} noValidate className="grid gap-4">
           <p className="text-sm text-muted">{methods.find((m) => m.id === "access-key")?.note}</p>

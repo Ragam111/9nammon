@@ -10,6 +10,8 @@ import { CodeBlock } from "./CodeBlock";
 import { QuotaBars } from "./QuotaBars";
 import { Badge, Button, Input, Modal, ScrollArea, Segmented } from "../ui";
 import { ConsoleUsage } from "./ConsoleUsage";
+import { AccountKeys } from "./AccountKeys";
+import { useSession } from "../layouts/SiteLayout";
 
 const TONE: Record<Tone, string> = { ok: "text-ok", warn: "text-warn", bad: "text-bad", muted: "text-muted" };
 const date = (t: number | null) => (t ? new Date(t).toLocaleDateString("th-TH", { dateStyle: "medium" }) : "-");
@@ -129,6 +131,7 @@ function Overview({ coreBase }: { coreBase: string | null }) {
 }
 
 function Keys({ coreBase }: { coreBase: string | null }) {
+  const session = useSession();
   const stores = browserStores();
   const [keys, setKeys] = useState<VaultKey[]>(() => loadVault(stores));
   const [adding, setAdding] = useState(false);
@@ -171,29 +174,47 @@ function Keys({ coreBase }: { coreBase: string | null }) {
 
   return (
     <>
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-3xl">API Keys</h1>
-          <p className="mt-2 max-w-2xl text-sm text-muted">
-            คีย์ที่คุณเพิ่มไว้ในเบราว์เซอร์นี้ ตอนนี้คีย์ออกและเพิกถอนโดยผู้ดูแลระบบ การลบที่นี่แค่ลืมคีย์ในเบราว์เซอร์นี้
+      <h1 className="text-3xl">API Keys</h1>
+      {session.account ? (
+        <AccountKeys key={session.account.username} coreBase={coreBase} account={session.account} />
+      ) : (
+        <div className="mt-4 rounded-lg border border-line bg-surface-raised p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="max-w-xl text-sm">
+              เข้าสู่ระบบด้วย Google เพื่อสร้างและเพิกถอนคีย์ของคุณเอง ได้หลายคีย์สำหรับ Web Chat, Terminal และ Agent
+            </p>
+            <Button
+              onClick={() => session.startGoogle("console")}
+              disabled={!session.googleReady}
+              aria-describedby="create-key-note"
+            >
+              สร้างคีย์ใหม่
+            </Button>
+          </div>
+          <p id="create-key-note" className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted">
+            {session.googleReady ? (
+              "กดแล้วจะไปเข้าสู่ระบบด้วย Google ก่อน แล้วกลับมาที่หน้านี้"
+            ) : (
+              <>
+                <Badge tone="neutral">ยังไม่เปิด</Badge>
+                เครื่อง LCA ยังไม่เปิดการเข้าสู่ระบบด้วย Google ตอนนี้คีย์ออกให้โดยผู้ดูแลระบบ
+              </>
+            )}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            variant="secondary"
-            disabled
-            aria-describedby="create-key-note"
-            title="สร้างและเพิกถอนคีย์เองจะเปิดพร้อมการเข้าสู่ระบบด้วย Google"
-          >
-            สร้างคีย์ใหม่
-          </Button>
-          <Button onClick={() => setAdding(true)}>+ เพิ่มคีย์ที่มีอยู่</Button>
+      )}
+
+      <div className="mt-12 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h2 className="text-2xl">คีย์ในเบราว์เซอร์นี้</h2>
+          <p className="mt-1 max-w-2xl text-sm text-muted">
+            คีย์ที่คุณวางไว้ในเบราว์เซอร์นี้ (เช่น คีย์ที่ผู้ดูแลออกให้) การลบที่นี่แค่ลืมคีย์ในเบราว์เซอร์นี้ ไม่ได้เพิกถอน
+          </p>
         </div>
+        <Button variant="secondary" onClick={() => setAdding(true)}>
+          + เพิ่มคีย์ที่มีอยู่
+        </Button>
       </div>
-      <p id="create-key-note" className="mt-3 flex flex-wrap items-center gap-2 text-sm text-muted">
-        <Badge tone="neutral">เร็วๆ นี้</Badge>
-        สร้างคีย์ใหม่ เพิกถอน และตั้งวันหมดอายุเองได้หลังเปิดเข้าสู่ระบบด้วย Google (คีย์ใหม่แสดงเต็มครั้งเดียว)
-      </p>
 
       <Modal open={adding} onClose={() => setAdding(false)} title="เพิ่มคีย์ที่คุณได้รับ">
         {adding && (

@@ -32,6 +32,10 @@ def healthy(host, path, method="GET", headers=None):
         return R(302, ACCESS)
     if path == "/api/health":
         return R(200, body=b'{"status": "ok"}')
+    if path == "/api/account/config":
+        return R(200, body=b'{"google": true}')
+    if path == "/auth/google/start":
+        return R(302, {"location": "https://accounts.google.com/o/oauth2/v2/auth?client_id=x"})
     if method == "OPTIONS":
         origin = headers["Origin"]
         if origin == "https://lcacode.com":
@@ -140,3 +144,12 @@ class EdgeCheckTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AccountEdgeTests(unittest.TestCase):
+    def test_google_sign_in_routes_must_bypass_access(self):
+        self.assertEqual(ce.account_config_public(R(200, body=b'{"google": false}'))[0], "ok")
+        self.assertEqual(ce.account_config_public(R(302, ACCESS))[0], "FAIL")
+        self.assertEqual(ce.google_start_public(R(302, {"location": "https://lcacode.com/#/signin?error=x"}))[0], "ok")
+        self.assertEqual(ce.google_start_public(R(302, ACCESS))[0], "FAIL")
+        self.assertEqual(ce.google_start_public(R(530))[0], "ok")

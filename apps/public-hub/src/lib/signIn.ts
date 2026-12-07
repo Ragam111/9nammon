@@ -1,6 +1,7 @@
 // Ways to sign in, as data. The header's "เข้าสู่ระบบ" button and the sign-in dialog list
 // what is here, so adding Google sign-in (F5b) is one entry plus its panel, not a redesign.
-// Only methods the core supports today are `ready`; the dialog never shows one that is not.
+// Only `ready` methods are offered. Google also needs the node to say it is switched on
+// (accountConfig in coreApi); until then the dialog shows it as not yet open.
 
 export type SignInMethodId = "access-key" | "google";
 
@@ -22,8 +23,8 @@ export const SIGN_IN_METHODS: readonly SignInMethod[] = [
   {
     id: "google",
     label: "บัญชี Google",
-    note: "ใช้บัญชีเดียวทั้ง Workspace และ Console (กำลังพัฒนาใน F5b)",
-    ready: false,
+    note: "บัญชีเดียวใช้ได้ทั้ง Workspace และ Console สร้างคีย์ของตัวเองได้หลายคีย์ และสลับหลายบัญชีได้",
+    ready: true,
   },
 ];
 
