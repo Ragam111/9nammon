@@ -760,15 +760,46 @@ def _blocked(view: dict, estimate: int) -> str | None:
     return None
 
 
-def quota_reserve(project_root: Path, key_id: str, estimate: int, now_ms: int | None = None) -> dict:
+def credit_cost(tokens: int, satang_per_1k: int) -> int:
+    """ราคาเป็นสตางค์ของ token จำนวนนี้ ปัดขึ้น (1 token ก็คิดอย่างน้อย 1 สตางค์ เมื่อเปิดคิดเงิน)"""
+    tokens, price = max(0, int(tokens)), max(0, int(satang_per_1k))
+    return (tokens * price + 999) // 1000
+
+
+def _credit_view(conn, username: str, now_ms: int) -> dict | None:
+    """ยอดของบัญชี: balance = ในบัญชี, held = จองไว้ให้แชทที่กำลังตอบ, available = ใช้ได้จริง"""
+    row = conn.execute("SELECT balance_satang FROM wallets WHERE username=?", (username,)).fetchone()
+    if row is None:
+        return None
+    held = conn.execute(
+        "SELECT COALESCE(SUM(credit_satang), 0) FROM quota_reservations"
+        " WHERE credit_owner=? AND at_ms > ?", (username, now_ms - RESERVATION_TTL_MS)).fetchone()[0]
+    balance = int(row["balance_satang"])
+    return {"balance_satang": balance, "held_satang": int(held), "available_satang": balance - int(held)}
+
+
+def _credit_payer(conn, key_id: str) -> str | None:
+    """คีย์ของบัญชี Google (สร้างจาก Console, มี purpose) จ่ายด้วยเครดิตของเจ้าของ
+    คีย์ที่ผู้ดูแลออกให้ไม่ถูกคิดเครดิต (เหมือนเดิม)"""
+    row = conn.execute("SELECT owner, purpose FROM org_api_keys WHERE key_id=?", (key_id,)).fetchone()
+    return row["owner"] if row is not None and row["purpose"] is not None else None
+
+
+def quota_reserve(project_root: Path, key_id: str, estimate: int, now_ms: int | None = None,
+                  credit_satang_per_1k: int = 0) -> dict:
     """จอง token = estimate ในทั้งหน้าต่าง 5 ชั่วโมงและรายสัปดาห์ + หัก 1 คำขอรายวัน (free) — atomic
 
-    คืน {"ok", "reservation", "blocked_by", "quota"}:
+    เมื่อเปิดคิดเครดิต (credit_satang_per_1k > 0) และเป็นคีย์ของบัญชี Google: จองค่า estimate
+    เป็นสตางค์จาก wallet ด้วยใน transaction เดียวกัน
+
+    คืน {"ok", "reservation", "blocked_by", "quota", "credit"}:
       ok=False + blocked_by "burst" | "weekly" | "daily_requests" = เต็ม (quota บอกเวลาปลดล็อก)
+      ok=False + blocked_by "credit" = เครดิตไม่พอ (credit บอกยอด, None = ยังไม่มี wallet)
       ok=False + blocked_by "unavailable" = store ใช้ไม่ได้ (fail closed)
     """
     now_ms = _now_ms() if now_ms is None else int(now_ms)
     estimate = max(0, int(estimate))
+    price = max(0, int(credit_satang_per_1k or 0))
 
     def op(conn):
         conn.execute("DELETE FROM quota_reservations WHERE key_id=? AND at_ms <= ?",
@@ -779,26 +810,37 @@ def quota_reserve(project_root: Path, key_id: str, estimate: int, now_ms: int | 
         blocked = _blocked(view, estimate)
         if blocked:
             view["blocked_by"] = blocked
-            return {"ok": False, "reservation": None, "blocked_by": blocked, "quota": view}
+            return {"ok": False, "reservation": None, "blocked_by": blocked, "quota": view, "credit": None}
+        payer = _credit_payer(conn, key_id) if price > 0 else None
+        cost, credit = 0, None
+        if payer is not None:
+            cost = credit_cost(estimate, price)
+            credit = _credit_view(conn, payer, now_ms)
+            if credit is None or credit["available_satang"] < cost:
+                return {"ok": False, "reservation": None, "blocked_by": "credit", "quota": view,
+                        "credit": credit}
         daily = 0
         if view["daily_requests"] is not None:
             if conn.execute(_CONSUME_SQL, {"today": _today_str(), "key_id": key_id}).fetchone() is None:
                 view["blocked_by"] = "daily_requests"
-                return {"ok": False, "reservation": None, "blocked_by": "daily_requests", "quota": view}
+                return {"ok": False, "reservation": None, "blocked_by": "daily_requests", "quota": view,
+                        "credit": None}
             daily = 1
         if view["burst"]["resets_at"] is None:  # เปิดหน้าต่าง 5 ชั่วโมงใหม่ที่คำขอนี้
             conn.execute("INSERT OR REPLACE INTO quota_burst(key_id, start_ms) VALUES (?,?)",
                          (key_id, now_ms))
-        cur = conn.execute("INSERT INTO quota_reservations(key_id, at_ms, tokens, daily) VALUES (?,?,?,?)",
-                           (key_id, now_ms, estimate, daily))
+        cur = conn.execute("INSERT INTO quota_reservations(key_id, at_ms, tokens, daily, credit_owner,"
+                           " credit_satang) VALUES (?,?,?,?,?,?)",
+                           (key_id, now_ms, estimate, daily, payer, cost))
         return {"ok": True, "reservation": cur.lastrowid, "blocked_by": None,
-                "quota": _quota_view(conn, key_id, now_ms)}
+                "quota": _quota_view(conn, key_id, now_ms),
+                "credit": _credit_view(conn, payer, now_ms) if payer else None}
 
     try:
         return _write(project_root, op)
     except _STORE_ERRORS as e:
         print(f"[org][error] จองโควตาไม่สำเร็จ: {type(e).__name__}")
-        return {"ok": False, "reservation": None, "blocked_by": "unavailable", "quota": None}
+        return {"ok": False, "reservation": None, "blocked_by": "unavailable", "quota": None, "credit": None}
 
 
 def quota_release(project_root: Path, reservation: int, now_ms: int | None = None) -> bool:
@@ -839,8 +881,11 @@ def quota_release(project_root: Path, reservation: int, now_ms: int | None = Non
 
 def quota_settle(project_root: Path, reservation: int, owner: str | None, tier: str | None,
                  model: str | None, usage: dict | None, endpoint: str = "chat",
-                 now_ms: int | None = None) -> dict:
+                 now_ms: int | None = None, credit_satang_per_1k: int = 0) -> dict:
     """แชทได้คำตอบ: เปลี่ยนการจองเป็นยอดจริง + บันทึก usage_events ใน transaction เดียว
+
+    ถ้าการจองนี้ถือเครดิตไว้: หักเครดิตตาม token จริง (ledger reason "chat", ref = event id,
+    idempotency "chat:<reservation>") ใน transaction เดียวกัน — settle ซ้ำไม่หักซ้ำ
 
     charged_tokens = token จริงจากโมเดล (prompt + completion) หรือ estimate ที่จองไว้ถ้าโมเดลไม่บอก
     (ยอดจริงเกิน estimate ก็บันทึกตามจริง — หน้าต่างอาจเกิน 100% เล็กน้อย คำขอถัดไปจะถูกปฏิเสธ)
@@ -853,7 +898,7 @@ def quota_settle(project_root: Path, reservation: int, owner: str | None, tier: 
     total = prompt + completion if prompt is not None and completion is not None else None
 
     def op(conn):
-        res = conn.execute("SELECT key_id, tokens FROM quota_reservations WHERE id=?",
+        res = conn.execute("SELECT key_id, tokens, credit_owner FROM quota_reservations WHERE id=?",
                            (int(reservation),)).fetchone()
         if res is None:
             raise ValueError("reservation not found (expired or already settled)")
@@ -864,8 +909,16 @@ def quota_settle(project_root: Path, reservation: int, owner: str | None, tier: 
             " completion_tokens, total_tokens, charged_tokens) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (now_ms, res["key_id"], owner, tier or None, (endpoint or "chat").strip() or "chat",
              model or None, prompt, completion, total, charged))
-        return {"event_id": cur.lastrowid, "charged_tokens": charged,
-                "quota": _quota_view(conn, res["key_id"], now_ms)}
+        event_id = cur.lastrowid
+        credit = None
+        if res["credit_owner"]:
+            cost = credit_cost(charged, credit_satang_per_1k)
+            if cost:
+                _ledger_add(conn, res["credit_owner"], -cost, "chat", str(event_id), res["key_id"],
+                            charged, f"chat:{int(reservation)}", now_ms)
+            credit = _credit_view(conn, res["credit_owner"], now_ms)
+        return {"event_id": event_id, "charged_tokens": charged,
+                "quota": _quota_view(conn, res["key_id"], now_ms), "credit": credit}
 
     return _write(project_root, op)
 
@@ -1161,5 +1214,123 @@ def revoke_account_key(project_root: Path, username: str, key_id: str) -> bool:
         cur = conn.execute("UPDATE org_api_keys SET active=0 WHERE key_id=? AND owner=? AND active=1",
                            (key_id, username))
         return cur.rowcount == 1
+
+    return _write(project_root, op)
+
+
+# ---------------------------------------------------------------------------
+# F5b PR 2: เครดิตแบบเติมเงินล่วงหน้า (wallets + ledger, migration 0016)
+# ---------------------------------------------------------------------------
+LEDGER_REASONS = ("topup", "chat", "refund", "adjust")
+WALLET_HISTORY_MAX = 100
+
+
+def _ledger_add(conn, username: str, delta: int, reason: str, ref: str | None, key_id: str | None,
+                tokens: int | None, idempotency_key: str, now_ms: int) -> bool:
+    """เพิ่ม 1 แถวใน ledger และปรับยอดใน wallet — False ถ้า idempotency_key นี้เคยลงแล้ว (ไม่ทำซ้ำ)"""
+    if conn.execute("SELECT 1 FROM ledger WHERE idempotency_key=?", (idempotency_key,)).fetchone():
+        return False
+    conn.execute("INSERT INTO ledger(username, delta_satang, reason, ref, key_id, tokens, idempotency_key,"
+                 " created_ms) VALUES (?,?,?,?,?,?,?,?)",
+                 (username, int(delta), reason, ref, key_id, tokens, idempotency_key, now_ms))
+    conn.execute("INSERT INTO wallets(username, balance_satang, updated_ms) VALUES (?,?,?)"
+                 " ON CONFLICT(username) DO UPDATE SET balance_satang = balance_satang + excluded.balance_satang,"
+                 " updated_ms = excluded.updated_ms", (username, int(delta), now_ms))
+    return True
+
+
+def wallet_topup(project_root: Path, username: str, satang: int, idempotency_key: str,
+                 reason: str = "topup", note: str | None = None, now_ms: int | None = None) -> dict:
+    """ผู้ดูแลเติม (หรือปรับ) เครดิต — idempotency_key เดิม (เช่น เลขใบเสร็จ) ซ้ำได้โดยไม่เติมซ้ำ
+
+    คืน {"applied": bool, "balance_satang": int}; raise ValueError เมื่อข้อมูลไม่ถูกต้อง
+    """
+    now_ms = _now_ms() if now_ms is None else int(now_ms)
+    if reason not in ("topup", "adjust"):
+        raise ValueError("reason ต้องเป็น topup หรือ adjust")
+    if not isinstance(satang, int) or isinstance(satang, bool) or satang == 0:
+        raise ValueError("จำนวนสตางค์ต้องเป็นจำนวนเต็มที่ไม่ใช่ 0")
+    if reason == "topup" and satang < 0:
+        raise ValueError("topup ต้องเป็นยอดบวก ใช้ adjust เพื่อลดยอด")
+    key = (idempotency_key or "").strip()
+    if not 0 < len(key) <= 120:
+        raise ValueError("ต้องมี idempotency key (เช่น เลขใบเสร็จ) ยาวไม่เกิน 120 ตัว")
+
+    def op(conn):
+        if not conn.execute("SELECT 1 FROM org_users WHERE username=?", (username,)).fetchone():
+            raise ValueError("ไม่พบบัญชีนี้")
+        applied = _ledger_add(conn, username, satang, reason, (note or "")[:200] or None, None, None,
+                              f"{reason}:{key}", now_ms)
+        return {"applied": applied, "balance_satang": _credit_view(conn, username, now_ms)["balance_satang"]}
+
+    return _write(project_root, op)
+
+
+def refund_chat_credit(project_root: Path, event_id: int, now_ms: int | None = None) -> bool:
+    """คำตอบส่งไม่ถึงผู้ใช้หลังหักเครดิตแล้ว: คืนยอดที่หักของ event นี้ (ทำซ้ำได้ ไม่คืนซ้ำ)"""
+    now_ms = _now_ms() if now_ms is None else int(now_ms)
+
+    def op(conn):
+        row = conn.execute("SELECT username, delta_satang, key_id, tokens FROM ledger"
+                           " WHERE reason='chat' AND ref=?", (str(int(event_id)),)).fetchone()
+        if row is None:
+            return False
+        return _ledger_add(conn, row["username"], -int(row["delta_satang"]), "refund", str(int(event_id)),
+                           row["key_id"], row["tokens"], f"refund:{int(event_id)}", now_ms)
+
+    try:
+        return _write(project_root, op)
+    except _STORE_ERRORS as e:
+        print(f"[org][error] คืนเครดิตไม่สำเร็จ: {type(e).__name__}")
+        return False
+
+
+def account_wallet(project_root: Path, username: str, limit: int = 50, now_ms: int | None = None) -> dict:
+    """ยอดและประวัติของบัญชี (ใหม่สุดก่อน) — ไม่มี wallet = ยอด 0 และยังไม่มีประวัติ"""
+    now_ms = _now_ms() if now_ms is None else int(now_ms)
+    limit = max(1, min(int(limit), WALLET_HISTORY_MAX))
+
+    def op(conn):
+        view = _credit_view(conn, username, now_ms) or {"balance_satang": 0, "held_satang": 0,
+                                                       "available_satang": 0}
+        rows = conn.execute(
+            "SELECT l.id, l.created_ms, l.delta_satang, l.reason, l.key_id, l.tokens, k.prefix, k.label"
+            " FROM ledger l LEFT JOIN org_api_keys k ON k.key_id = l.key_id"
+            " WHERE l.username=? ORDER BY l.id DESC LIMIT ?", (username, limit)).fetchall()
+        history = [{"id": r["id"], "at_ms": r["created_ms"], "delta_satang": r["delta_satang"], "reason": r["reason"],
+                    "key_id": r["key_id"], "key_prefix": r["prefix"], "key_label": r["label"] or "",
+                    "tokens": r["tokens"]} for r in rows]
+        return {**view, "history": history}
+
+    return _write(project_root, op)
+
+
+def account_key_usage(project_root: Path, username: str, key_id: str, limit: int = 50) -> dict | None:
+    """ประวัติการใช้ของคีย์หนึ่งของบัญชี (ใหม่สุดก่อน) พร้อมยอดรวม — None ถ้าไม่ใช่คีย์ของบัญชีนี้"""
+    limit = max(1, min(int(limit), WALLET_HISTORY_MAX))
+
+    def op(conn):
+        key = conn.execute("SELECT key_id, prefix, label, purpose, tier, created_at FROM org_api_keys"
+                           " WHERE key_id=? AND owner=? AND purpose IS NOT NULL", (key_id, username)).fetchone()
+        if key is None:
+            return None
+        spent = ("SELECT COALESCE(-SUM(delta_satang), 0) FROM ledger"
+                 " WHERE key_id=? AND reason IN ('chat','refund')")
+        totals = conn.execute(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(charged_tokens), 0) AS t FROM usage_events WHERE key_id=?",
+            (key_id,)).fetchone()
+        rows = conn.execute(
+            "SELECT e.id, e.at_ms, e.model, e.prompt_tokens, e.completion_tokens, e.charged_tokens,"
+            " COALESCE((SELECT -SUM(l.delta_satang) FROM ledger l WHERE l.ref = CAST(e.id AS TEXT)"
+            "   AND l.reason IN ('chat','refund')), 0) AS satang"
+            " FROM usage_events e WHERE e.key_id=? ORDER BY e.id DESC LIMIT ?", (key_id, limit)).fetchall()
+        return {
+            "key": _account_key_row(key),
+            "totals": {"requests": int(totals["n"]), "tokens": int(totals["t"]),
+                       "satang": int(conn.execute(spent, (key_id,)).fetchone()[0])},
+            "events": [{"id": r["id"], "at_ms": r["at_ms"], "model": r["model"], "prompt_tokens": r["prompt_tokens"],
+                        "completion_tokens": r["completion_tokens"], "charged_tokens": r["charged_tokens"],
+                        "satang": int(r["satang"])} for r in rows],
+        }
 
     return _write(project_root, op)

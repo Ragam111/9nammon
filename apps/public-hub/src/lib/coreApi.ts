@@ -33,8 +33,16 @@ export interface ChatMessage {
   content: string;
 }
 
+/** Prepaid credit of a Google account, in satang (F5b PR 2). */
+export interface Credit {
+  balanceSatang: number;
+  heldSatang: number;
+  availableSatang: number;
+}
+
 export type ChatResult =
-  | { kind: "ok"; reply: string; model: string; remaining: number | null; quota: Quota | null }
+  | { kind: "ok"; reply: string; model: string; remaining: number | null; quota: Quota | null; credit: Credit | null }
+  | { kind: "credit"; credit: Credit | null; priceSatangPer1k: number }
   | { kind: "unconfigured" }
   | { kind: "invalid" }
   | { kind: "quota"; quota: Quota | null }
@@ -202,9 +210,12 @@ export async function sendChat(
       model: str(body.model) ?? "",
       remaining: typeof body.remaining === "number" ? body.remaining : null,
       quota: parseQuota(body.quota),
+      credit: parseCredit(body.credit),
     };
   }
   if (res.status === 401 || res.status === 403) return { kind: "invalid" };
+  if (res.status === 402 && body.error === "insufficient_credit")
+    return { kind: "credit", credit: parseCredit(body.credit), priceSatangPer1k: int(body.price_satang_per_1k) ?? 0 };
   if (res.status === 429 && body.error === "rate_limited") {
     const after = typeof body.retry_after === "number" && body.retry_after > 0 ? Math.ceil(body.retry_after) : 5;
     return { kind: "rateLimited", retryAfter: after };
@@ -423,4 +434,103 @@ export async function revokeAccountKey(base: string | null, token: string, id: s
 
 export async function accountLogout(base: string | null, token: string, fetchImpl: typeof fetch = fetch) {
   return mapOk(await accountCall(base, "POST", "logout", token, {}, fetchImpl), () => true);
+}
+
+// ---------- prepaid credit (F5b PR 2) ----------
+
+const int = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) ? v : null);
+
+export function parseCredit(v: unknown): Credit | null {
+  const c = v as Record<string, unknown> | null;
+  const balance = int(c?.balance_satang);
+  if (balance === null) return null;
+  return { balanceSatang: balance, heldSatang: int(c?.held_satang) ?? 0, availableSatang: int(c?.available_satang) ?? balance };
+}
+
+export type LedgerReason = "topup" | "chat" | "refund" | "adjust";
+
+export interface LedgerRow {
+  id: number;
+  atMs: number;
+  deltaSatang: number;
+  reason: LedgerReason;
+  keyPrefix: string | null;
+  keyLabel: string;
+  tokens: number | null;
+}
+
+export interface Wallet extends Credit {
+  history: LedgerRow[];
+  /** Credit is charged on account keys only when the node sets a price above 0. */
+  billing: boolean;
+  priceSatangPer1k: number;
+}
+
+const REASONS: readonly LedgerReason[] = ["topup", "chat", "refund", "adjust"];
+
+function parseLedgerRow(v: unknown): LedgerRow | null {
+  const r = v as Record<string, unknown> | null;
+  const id = int(r?.id);
+  const atMs = int(r?.at_ms);
+  const delta = int(r?.delta_satang);
+  const reason = REASONS.find((x) => x === r?.reason);
+  if (id === null || atMs === null || delta === null || !reason) return null;
+  return { id, atMs, deltaSatang: delta, reason, keyPrefix: str(r?.key_prefix), keyLabel: str(r?.key_label) ?? "", tokens: int(r?.tokens) };
+}
+
+/** Balance and the latest ledger rows of the signed-in account. */
+export async function accountWallet(base: string | null, token: string, fetchImpl: typeof fetch = fetch) {
+  return mapOk(await accountCall(base, "GET", "wallet", token, undefined, fetchImpl), (v): Wallet | null => {
+    const w = v.wallet as Record<string, unknown> | null;
+    const credit = parseCredit(w);
+    if (!credit) return null;
+    const history = Array.isArray(w?.history) ? w.history.map(parseLedgerRow).filter((x): x is LedgerRow => x !== null) : [];
+    const price = int(v.price_satang_per_1k) ?? 0;
+    return { ...credit, history, billing: v.billing === true && price > 0, priceSatangPer1k: price };
+  });
+}
+
+export interface KeyUsageEvent {
+  id: number;
+  atMs: number;
+  model: string;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  chargedTokens: number;
+  satang: number;
+}
+
+export interface KeyUsage {
+  totals: { requests: number; tokens: number; satang: number };
+  events: KeyUsageEvent[];
+}
+
+/** One of the account's own keys: request history and totals. */
+export async function accountKeyUsage(base: string | null, token: string, keyId: string, fetchImpl: typeof fetch = fetch) {
+  return mapOk(await accountCall(base, "POST", "usage", token, { key: keyId }, fetchImpl), (v): KeyUsage | null => {
+    const u = v.usage as Record<string, unknown> | null;
+    const t = u?.totals as Record<string, unknown> | null;
+    if (!u || !t) return null;
+    const events = Array.isArray(u.events)
+      ? u.events.flatMap((e) => {
+          const r = e as Record<string, unknown>;
+          const id = int(r.id);
+          const atMs = int(r.at_ms);
+          return atMs === null || id === null
+            ? []
+            : [
+                {
+                  id,
+                  atMs,
+                  model: str(r.model) ?? "-",
+                  promptTokens: int(r.prompt_tokens),
+                  completionTokens: int(r.completion_tokens),
+                  chargedTokens: int(r.charged_tokens) ?? 0,
+                  satang: int(r.satang) ?? 0,
+                },
+              ];
+        })
+      : [];
+    return { totals: { requests: int(t.requests) ?? 0, tokens: int(t.tokens) ?? 0, satang: int(t.satang) ?? 0 }, events };
+  });
 }

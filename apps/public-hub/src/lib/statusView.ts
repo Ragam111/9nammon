@@ -1,6 +1,7 @@
 // Plain Thai wording for the status page (and, in step 8, the access page). Pure, no I/O:
 // the checks themselves live in coreApi.ts. Every state keeps a text label next to its color.
 
+import { baht } from "./console.ts";
 import type { ChatResult, KeyCheck, NodeHealth } from "./coreApi.ts";
 import { quotaBlockedText } from "./quota.ts";
 
@@ -95,6 +96,10 @@ export function chatErrorText(r: ChatResult): string | null {
       return null;
     case "quota":
       return quotaBlockedText(r.quota);
+    case "credit":
+      return r.credit
+        ? `เครดิตไม่พอสำหรับคำขอนี้ (เหลือ ${baht(r.credit.availableSatang)}) เติมเครดิตแล้วลองใหม่ ดูยอดที่ Console › การใช้งานและเครดิต`
+        : "บัญชีนี้ยังไม่มีเครดิต เติมเครดิตก่อนใช้คีย์ของบัญชี ดูที่ Console › การใช้งานและเครดิต";
     case "rateLimited":
       return `ส่งถี่เกินไป รอ ${r.retryAfter} วินาทีแล้วลองใหม่ ครั้งนี้ไม่นับโควตา`;
     case "busy":

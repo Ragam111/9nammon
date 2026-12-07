@@ -19,6 +19,8 @@ export interface FakeCore {
   googleUser?: { username: string; name: string };
   /** Make /auth/google/start come back with this error instead of a code. */
   googleError?: string;
+  /** F5b PR 2: satang per 1,000 tokens; above 0, account keys pay CHAT_COST per chat. */
+  creditPrice?: number;
   /** Hold POST /api/account/session this long (ms), to see the "please wait" screen. */
   slowSession?: number;
   /** Server-side account state, kept across page loads within a test. */
@@ -31,9 +33,23 @@ export interface FakeAccounts {
   keys: Map<string, { id: string; prefix: string; label: string; purpose: string; secret: string }[]>;
   revoked: string[];
   next: number;
+  /** F5b PR 2: satang per account; ledger rows newest last; per-key chat events. */
+  wallets: Map<string, number>;
+  ledger: { id: number; user: string; at_ms: number; delta_satang: number; reason: string; key_id?: string; tokens?: number }[];
 }
 
-export const newAccounts = (): FakeAccounts => ({ codes: new Map(), sessions: new Map(), keys: new Map(), revoked: [], next: 1 });
+export const newAccounts = (): FakeAccounts => ({
+  codes: new Map(),
+  sessions: new Map(),
+  keys: new Map(),
+  revoked: [],
+  next: 1,
+  wallets: new Map(),
+  ledger: [],
+});
+
+/** Each fake chat on an account key costs this much when the fake core charges credit. */
+export const CHAT_COST = 5;
 
 const QUOTA = {
   burst: { used: 1200, limit: 15000, percent: 8, resets_at: "2026-12-07T10:00:00+07:00" },
@@ -82,6 +98,25 @@ export async function fakeNetwork(page: Page, core: FakeCore = { health: "ok" })
     }
     if (url.pathname === "/api/chat") {
       const body = route.request().postDataJSON();
+      const auth = route.request().headers().authorization ?? "";
+      const owner = [...(core.accounts?.keys.entries() ?? [])].find(([, ks]) => ks.some((k) => auth === `Bearer ${k.secret}`));
+      if (owner && core.creditPrice && core.accounts) {
+        const acc = core.accounts;
+        const balance = acc.wallets.get(owner[0]);
+        if (balance === undefined || balance < CHAT_COST)
+          return route.fulfill({
+            status: 402,
+            headers: cors,
+            body: JSON.stringify({
+              error: "insufficient_credit",
+              credit: balance === undefined ? null : { balance_satang: balance, held_satang: 0, available_satang: balance },
+              price_satang_per_1k: core.creditPrice,
+            }),
+          });
+        acc.wallets.set(owner[0], balance - CHAT_COST);
+        const key = owner[1].find((k) => auth === `Bearer ${k.secret}`);
+        acc.ledger.push({ id: acc.next++, user: owner[0], at_ms: Date.now(), delta_satang: -CHAT_COST, reason: "chat", key_id: key?.id, tokens: 500 });
+      }
       core.sent?.push(body);
       if (core.chat === "down") return route.abort("connectionrefused");
       if (core.chat === "quota")
@@ -130,6 +165,32 @@ async function fakeAccount(route: Route, url: URL, core: FakeCore, cors: Record<
   acc.keys.set(user, mine);
   const pub = (k: (typeof mine)[number]) => ({ id: k.id, prefix: k.prefix, label: k.label, purpose: k.purpose, tier: "free", created_at: "2026-12-07T10:00:00+07:00" });
   if (path === "me") return reply(200, { account: { username: user, name: name(user), email: user }, keys: mine.map(pub), max_keys: 10 });
+  if (path === "wallet") {
+    const balance = acc.wallets.get(user) ?? 0;
+    const history = acc.ledger
+      .filter((l) => l.user === user)
+      .reverse()
+      .map((l) => {
+        const k = mine.find((x) => x.id === l.key_id);
+        return { ...l, key_prefix: k?.prefix ?? null, key_label: k?.label ?? "" };
+      });
+    return reply(200, {
+      wallet: { balance_satang: balance, held_satang: 0, available_satang: balance, history },
+      price_satang_per_1k: core.creditPrice ?? 0,
+      billing: (core.creditPrice ?? 0) > 0,
+    });
+  }
+  if (path === "usage") {
+    if (!mine.some((k) => k.id === body.key)) return reply(404, { error: "not_found" });
+    const rows = acc.ledger.filter((l) => l.key_id === body.key && l.reason === "chat").reverse();
+    return reply(200, {
+      usage: {
+        totals: { requests: rows.length, tokens: rows.length * 500, satang: rows.length * CHAT_COST },
+        events: rows.map((l) => ({ id: l.id, at_ms: l.at_ms, model: "qwen2.5-coder:1.5b", prompt_tokens: 300, completion_tokens: 200, charged_tokens: 500, satang: CHAT_COST })),
+      },
+      price_satang_per_1k: core.creditPrice ?? 0,
+    });
+  }
   if (path === "keys") {
     if (mine.length >= 10) return reply(409, { error: "refused", detail: "full" });
     const n = acc.next++;

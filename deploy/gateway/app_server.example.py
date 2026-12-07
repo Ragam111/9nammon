@@ -64,6 +64,14 @@ What it does, per request:
    Access Keys. Until all three variables are set, ``GET /api/account/config`` says
    ``{"google": false}`` and the start route sends people back with an error.
 
+11. Prepaid credit (F5b PR 2). With ``LCA_CREDIT_SATANG_PER_1K`` above 0, a chat on an account
+   key (made in the Console) holds the estimate's price from the owner's wallet when the quota is
+   reserved, is charged the real tokens in the same transaction as its ``usage_events`` row, and
+   gets the hold back if the model fails; too little credit is a 402 ``insufficient_credit``.
+   Keys issued by an admin are never charged. ``GET /api/account/wallet`` (balance and ledger)
+   and ``POST /api/account/usage`` (one key's history) read it. Operators top up with
+   ``scripts/wallet_topup.py``. 0 (the default) keeps credit off.
+
 Sessions live in memory: restarting the gateway asks people for their key again.
 """
 
@@ -366,6 +374,11 @@ class Gateway:
         except ValueError:
             slots = 1
         self.chat_slots = FairSlots(slots)    # F4: round robin across keys, bounded queue
+        # F5b PR 2: price of account keys in satang per 1,000 tokens; 0 (default) = credit is off
+        try:
+            self.credit_price = max(0, int(self.env.get("LCA_CREDIT_SATANG_PER_1K") or 0))
+        except ValueError:
+            self.credit_price = 0
         self.chat_wait_s = 30.0
         self.rate_limits = TokenBuckets()      # F4: L2, one bucket per key
         try:
@@ -678,10 +691,14 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             """L3: hold the estimate in the 5-hour and weekly windows (+1 daily request on free) in
             one transaction. Returns (reservation, quota), or None after answering 429/503."""
             held = org_store.quota_reserve(gw.project_root, ident["key_id"],
-                                           _token_estimate(messages, params["num_ctx"], params["max_tokens"]))
+                                           _token_estimate(messages, params["num_ctx"], params["max_tokens"]),
+                                           credit_satang_per_1k=gw.credit_price)
             if held["ok"]:
                 return held["reservation"], held["quota"]
-            if held["blocked_by"] in QUOTA_ERRORS:
+            if held["blocked_by"] == "credit":   # F5b PR 2: an account key with too little credit
+                self._json(402, {"error": "insufficient_credit", "credit": held.get("credit"),
+                                 "price_satang_per_1k": gw.credit_price})
+            elif held["blocked_by"] in QUOTA_ERRORS:
                 self._json(429, {"error": QUOTA_ERRORS[held["blocked_by"]], "quota": held["quota"]})
             else:
                 self._json(503, {"error": "quota_unavailable"})
@@ -794,22 +811,26 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                 return refund("caller hung up")
             # Settle: the reservation becomes the real token count and one usage_events row, in one
             # transaction, before the reply goes out; dropped and refunded if delivery fails.
-            event_id = None
+            event_id, credit = None, None
             if reservation is not None:
                 try:
                     settled = org_store.quota_settle(gw.project_root, reservation, ident.get("username"),
-                                                     ident.get("tier"), model, getattr(reply, "usage", None))
-                    event_id, quota = settled["event_id"], settled["quota"]
+                                                     ident.get("tier"), model, getattr(reply, "usage", None),
+                                                     credit_satang_per_1k=gw.credit_price)
+                    event_id, quota, credit = settled["event_id"], settled["quota"], settled.get("credit")
                 except Exception:  # noqa: BLE001 — metering must not break the answer
                     gw.audit.write("warn", "usage settle failed")
             body = {"reply": reply, "model": model, "remaining": remaining}
             if quota is not None:
                 body["quota"] = quota
+            if credit is not None:
+                body["credit"] = credit
             try:
                 self._json(200, body)
             except OSError:
                 self.close_connection = True
                 if event_id is not None:
+                    org_store.refund_chat_credit(gw.project_root, event_id)
                     org_store.drop_usage_event(gw.project_root, event_id)
                     org_store.refund_quota(gw.project_root, key_id)
                     return gw.audit.write("warn", "chat not delivered (write failed); quota refunded")
@@ -901,6 +922,12 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                 return self._json(200, {"account": account, "expires_ms": who["expires_ms"],
                                         "keys": org_store.list_account_keys(gw.project_root, who["username"]),
                                         "max_keys": org_store.ACCOUNT_MAX_KEYS})
+            if route == "wallet":   # F5b PR 2: balance and the latest ledger rows
+                if method != "GET":
+                    return self._send(405, b"method not allowed")
+                wallet = org_store.account_wallet(gw.project_root, who["username"])
+                return self._json(200, {"wallet": wallet, "price_satang_per_1k": gw.credit_price,
+                                        "billing": gw.credit_price > 0})
             if method != "POST":
                 return self._send(405, b"method not allowed")
             data = self._dev_json()
@@ -919,6 +946,14 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                     return self._json(409, {"error": "refused", "detail": str(exc)})
                 gw.audit.write("info", f"account key created ({key['purpose']})")
                 return self._json(201, {"key": key})
+            if route == "usage":   # F5b PR 2: one key's history and totals (own keys only)
+                key_id = data.get("key")
+                if not isinstance(key_id, str) or not 0 < len(key_id) <= 64:
+                    return self._json(400, {"error": "key required"})
+                usage = org_store.account_key_usage(gw.project_root, who["username"], key_id)
+                if usage is None:
+                    return self._json(404, {"error": "not_found"})
+                return self._json(200, {"usage": usage, "price_satang_per_1k": gw.credit_price})
             if route == "keys/revoke":
                 key_id = data.get("id")
                 if not isinstance(key_id, str) or not 0 < len(key_id) <= 64:
