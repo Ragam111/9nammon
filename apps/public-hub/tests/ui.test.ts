@@ -42,3 +42,16 @@ test("toasts: newest kept, at most TOAST_LIMIT, removed by id; errors stay until
 test("#/ui opens the component showcase", () => {
   assert.equal(parseRoute("#/ui"), "ui");
 });
+
+test("sign-in methods: Access Key is ready; Google is listed but not offered until F5b", async () => {
+  const { SIGN_IN_METHODS, readyMethods } = await import("../src/lib/signIn.ts");
+  assert.deepEqual(
+    readyMethods().map((m) => m.id),
+    ["access-key"],
+  );
+  assert.ok(SIGN_IN_METHODS.some((m) => m.id === "google" && !m.ready));
+  assert.deepEqual(
+    readyMethods([{ id: "google", label: "g", note: "", ready: true }]).map((m) => m.id),
+    ["google"],
+  );
+});

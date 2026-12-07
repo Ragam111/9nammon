@@ -7,6 +7,7 @@ import { href, navigate, type Route } from "../lib/router";
 import { accessError, healthLine, keyLine, type Tone } from "../lib/statusView";
 import { CodeBlock } from "./CodeBlock";
 import { QuotaBars } from "./QuotaBars";
+import { ScrollArea } from "../ui";
 
 const TONE: Record<Tone, string> = { ok: "text-ok", warn: "text-warn", bad: "text-bad", muted: "text-muted" };
 const date = (t: number | null) => (t ? new Date(t).toLocaleDateString("th-TH", { dateStyle: "medium" }) : "-");
@@ -183,7 +184,7 @@ function Keys({ coreBase }: { coreBase: string | null }) {
         />
       )}
 
-      <div className="relative mt-6 overflow-x-auto rounded-lg border border-line bg-surface-raised">
+      <ScrollArea label="รายการคีย์" className="relative mt-6 rounded-lg border border-line bg-surface-raised">
         <table className="w-full min-w-[40rem] text-left text-sm">
           <thead className="border-b border-line bg-surface text-xs text-muted">
             <tr>
@@ -234,7 +235,7 @@ function Keys({ coreBase }: { coreBase: string | null }) {
             ))}
           </tbody>
         </table>
-      </div>
+      </ScrollArea>
       <p className="mt-3 text-xs text-muted">
         "แท็บนี้" หายไปเมื่อปิดแท็บ "เครื่องนี้" อยู่จนกว่าจะลบ คีย์เต็มไม่แสดงบนหน้าจอและส่งไปที่เครื่อง LCA เท่านั้น
       </p>

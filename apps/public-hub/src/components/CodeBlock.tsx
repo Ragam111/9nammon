@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ScrollArea } from "../ui";
 
 /** A code block with a Copy button. Copying uses the clipboard only; nothing is sent anywhere. */
 export function CodeBlock({ code, label }: { code: string; label?: string }) {
@@ -22,9 +23,11 @@ export function CodeBlock({ code, label }: { code: string; label?: string }) {
           <span aria-live="polite">{copied ? "คัดลอกแล้ว" : "คัดลอก"}</span>
         </button>
       </div>
-      <pre className="overflow-x-auto p-3 font-mono text-sm">
-        <code>{code}</code>
-      </pre>
+      <ScrollArea label={label ?? "code"}>
+        <pre className="p-3 font-mono text-sm">
+          <code>{code}</code>
+        </pre>
+      </ScrollArea>
     </div>
   );
 }

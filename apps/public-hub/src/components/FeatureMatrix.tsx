@@ -1,4 +1,5 @@
 import { type Cell, FEATURES } from "../lib/catalog";
+import { ScrollArea } from "../ui";
 
 function CellValue({ value }: { value: Cell }) {
   if (value === true) return <span className="text-ok">✓ มี</span>;
@@ -10,7 +11,7 @@ export function FeatureMatrix() {
   return (
     <section id="features" className="mx-auto max-w-5xl px-4 py-12">
       <h2 className="text-2xl">แต่ละแพ็กเกจได้อะไรบ้าง</h2>
-      <div className="mt-6 overflow-x-auto rounded-md border border-line bg-surface">
+      <ScrollArea label="ตารางเทียบแพ็กเกจ" className="mt-6 rounded-md border border-line bg-surface">
         <table className="w-full min-w-[32rem] text-left text-sm">
           <thead className="bg-surface-2">
             <tr>
@@ -41,7 +42,7 @@ export function FeatureMatrix() {
             ))}
           </tbody>
         </table>
-      </div>
+      </ScrollArea>
     </section>
   );
 }
