@@ -10,6 +10,7 @@ const PAGES = [
   ["access", "/#/access"],
   ["console", "/#/platform"],
   ["keys", "/#/platform/keys"],
+  ["usage", "/#/platform/usage"],
   ["dev", "/#/dev"],
   ["ui", "/#/ui"],
 ] as const;
