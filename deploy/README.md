@@ -82,6 +82,40 @@ How it behaves:
 
 Ports `8420` (worker) and `11434` (Ollama) stay unpublished.
 
+### Keep the i3 responsive: `scripts/core_governor.py`
+
+On a 4-thread i3, Ollama alone can take 450% CPU. Docker then cannot even start core's
+healthcheck (`timed out starting health check`), core turns `unhealthy`, and the tunnel never
+starts. Run the governor beside the pod in a second WSL terminal:
+
+```bash
+python3 scripts/core_governor.py watch --dry-run   # see what it would do
+python3 scripts/core_governor.py watch             # leave it running; Ctrl+C unpauses and exits
+```
+
+- **Caps.** It applies these limits with `docker update`, so they do not change `compose.yml` and they last until a container is recreated. The governor re-applies them when it sees a new container.
+
+  | Container | CPU limit | Cores |
+  |---|---|---|
+  | Ollama | 1.5 CPUs | 2–3 |
+  | core | 0.5 CPU | 1 |
+  | tunnel | 0.25 CPU | 1 |
+
+  Core 0 stays free for Windows, WSL and the Docker daemon.
+- **Pausing.** Every 5 s it reads the 1-minute load average and the CPU busy share.
+  - It runs `docker pause` on Ollama (the CPU stops; memory is kept) when either number stays high for 3 samples. "High" means load above 4 or more than 90% busy.
+  - It unpauses when load drops below 2.4 and busy below 60%, or after 120 s at most, followed by a 30 s cool-down.
+  - It never pauses core or the tunnel, so `/healthz` keeps answering.
+- **Overrides.** Change the thresholds with `--high-load`, `--low-load`, `--high-busy`, `--low-busy`, `--sustain` and `--max-pause`. Change a cap with `--limit lca-core-ollama-1=1@3`. `reset` removes the caps.
+- **Running one heavy command throttled.** For example:
+
+  ```bash
+  python3 scripts/core_governor.py run -- npm run build
+  ```
+
+  The command runs at nice 19 on cores 1–3 and is stopped (SIGSTOP) while the host is hot. This works only for processes on this machine. Work inside a container, such as `docker build` or `docker compose exec ollama ollama pull`, is guarded by `watch`. The governor refuses to pull any model other than `qwen2.5-coder:1.5b` or `0.5b`.
+- **Effect on chat.** With Ollama capped at 1.5 CPUs, replies are a little slower. A pause longer than the gateway's model timeout (95 s) ends that chat with a normal error.
+
 ## Desktop downloads
 
 The Download page lists the files of the latest GitHub Release. Releases are made by
