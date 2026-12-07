@@ -34,11 +34,12 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
-test("home: headline, connect box with live node status, FAQ opens", async ({ page }) => {
+test("home: centered overview with Google first, live node status, FAQ opens", async ({ page }) => {
   await page.goto("/#/");
   await expect(page.getByRole("heading", { level: 1 })).toContainText("รันบนเครื่องของคุณเอง");
-  const connect = page.getByRole("region", { name: "เชื่อมต่อเครื่องของคุณ" });
-  await expect(connect.getByText("ออนไลน์")).toBeVisible();
+  const hero = page.getByRole("region", { name: /รันบนเครื่องของคุณเอง/ });
+  await expect(hero.getByRole("button", { name: "เข้าสู่ระบบด้วย Google" })).toBeVisible();
+  await expect(hero.getByText("ออนไลน์")).toBeVisible();
   const faq = page.getByText("โค้ดของฉันออกจากเครื่องไหม");
   await faq.click();
   await expect(page.getByText("โมเดลรันบนเครื่องของคุณผ่าน Ollama")).toBeVisible();
@@ -48,7 +49,7 @@ test("node offline shows as offline, not as an error page", async ({ page }) => 
   await page.unrouteAll();
   await fakeNetwork(page, { health: "down" });
   await page.goto("/#/");
-  await expect(page.getByRole("region", { name: "เชื่อมต่อเครื่องของคุณ" }).getByText("ออฟไลน์")).toBeVisible();
+  await expect(page.getByRole("region", { name: /รันบนเครื่องของคุณเอง/ }).getByText("ออฟไลน์")).toBeVisible();
 });
 
 test("sign in with an Access Key: wrong key is refused, right key opens the Workspace", async ({ page }) => {
@@ -58,15 +59,15 @@ test("sign in with an Access Key: wrong key is refused, right key opens the Work
   await expect(dialog).toBeVisible();
 
   await dialog.getByLabel("Access Key").fill("not-a-key");
-  await dialog.getByRole("button", { name: "เข้าสู่ระบบ" }).click();
+  await dialog.getByRole("button", { name: "เข้าสู่ระบบ", exact: true }).click();
   await expect(dialog.getByText("รูปแบบไม่ใช่ Access Key")).toBeVisible();
 
   await dialog.getByLabel("Access Key").fill(BAD_KEY);
-  await dialog.getByRole("button", { name: "เข้าสู่ระบบ" }).click();
+  await dialog.getByRole("button", { name: "เข้าสู่ระบบ", exact: true }).click();
   await expect(dialog.getByText("เครื่องไม่ยอมรับคีย์นี้")).toBeVisible();
 
   await dialog.getByLabel("Access Key").fill(GOOD_KEY);
-  await dialog.getByRole("button", { name: "เข้าสู่ระบบ" }).click();
+  await dialog.getByRole("button", { name: "เข้าสู่ระบบ", exact: true }).click();
   await expect(page).toHaveURL(/#\/new$/);
   // The key stays in this tab only (sessionStorage), never in localStorage unless remembered.
   expect(await page.evaluate(() => [sessionStorage.length > 0, localStorage.getItem("lca.accessKey")])).toEqual([true, null]);

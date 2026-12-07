@@ -12,6 +12,7 @@ import { isHomeRoute, isPlatformRoute, navigate, useRoute } from "./lib/router";
 import { subscriptionApiBase } from "./lib/subscriptionApi";
 import { SiteLayout } from "./layouts/SiteLayout";
 import { Home } from "./pages/Home";
+import { SignIn } from "./pages/SignIn";
 import { UiShowcase } from "./pages/UiShowcase";
 import { Workspace } from "./pages/Workspace";
 
@@ -76,6 +77,7 @@ export function App() {
       {route === "docs" && <Docs coreBase={CORE_API} />}
       {route === "status" && <Status coreBase={CORE_API} />}
       {route === "dev" && <DevPortal coreBase={CORE_API} />}
+      {route === "signin" && <SignIn coreBase={CORE_API} />}
       {route === "ui" && <UiShowcase />}
       {isPlatformRoute(route) && <Platform route={route} coreBase={CORE_API} />}
       {route === "access" && (

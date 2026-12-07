@@ -5,11 +5,12 @@ import { NodeStatus } from "../../layouts/NodeStatus";
 import { PROMPT_CHIPS, saveHandoff } from "../../lib/handoff";
 import type { FxMode, FxStyle } from "../../lib/pixelScene";
 import { href, navigate } from "../../lib/router";
-import { Button, ButtonLink, Card } from "../../ui";
+import { Button, ButtonLink } from "../../ui";
 
 /**
- * Left: what LCA is and a prompt box (nothing is sent from here; the text waits in this tab
- * for the Workspace). Right: the connect box with live node status and sign-in.
+ * A centered overview: what LCA is, then one main way in — "เข้าสู่ระบบด้วย Google" (F5b) —
+ * with an Access Key as the second. Below, a prompt box (nothing is sent from here; the text
+ * waits in this tab for the Workspace).
  */
 export function HomeHero({ scenery, sceneryStyle }: { scenery: FxMode; sceneryStyle: FxStyle }) {
   const id = useId();
@@ -32,86 +33,106 @@ export function HomeHero({ scenery, sceneryStyle }: { scenery: FxMode; scenerySt
   return (
     <section aria-labelledby="hero-title" className="relative isolate overflow-hidden border-b border-line">
       <PixelBackdrop mode={scenery} style={sceneryStyle} />
-      <div className="mx-auto grid max-w-6xl items-start gap-10 px-4 py-14 sm:py-20 lg:grid-cols-[1.35fr_1fr]">
-        <div>
-          <p className="text-sm font-semibold text-accent">Local Code Assistant</p>
-          <h1 id="hero-title" className="mt-3 text-[clamp(2rem,5.5vw,3.25rem)] leading-tight">
-            AI ช่วยเขียนโค้ด ที่รันบนเครื่องของคุณเอง
-          </h1>
-          <p className="mt-4 max-w-xl text-lg text-muted">
-            โมเดลทำงานบนฮาร์ดแวร์ของคุณ โค้ดไม่ถูกส่งไปไหน และเปิดใช้จากเบราว์เซอร์ได้ทุกที่ด้วย Access Key
-          </p>
+      <div className="mx-auto flex max-w-3xl flex-col items-center px-4 py-16 text-center sm:py-24">
+        <p className="text-sm font-semibold text-accent">Local Code Assistant</p>
+        <h1 id="hero-title" className="mt-3 text-[clamp(2rem,5.5vw,3.25rem)] leading-tight">
+          AI ช่วยเขียนโค้ด ที่รันบนเครื่องของคุณเอง
+        </h1>
+        <p className="mt-4 max-w-xl text-lg text-muted">
+          โมเดลทำงานบนฮาร์ดแวร์ของคุณ โค้ดไม่ถูกส่งไปไหน เข้าสู่ระบบด้วย Google แล้วใช้ได้ทั้ง Workspace, Terminal และ Agent
+        </p>
 
-          <form onSubmit={go} className="mt-8">
-            <label htmlFor={id} className="text-sm font-semibold">
-              ลองถามเรื่องโค้ด
-            </label>
-            <div className="mt-2 rounded-lg border border-line bg-surface-raised p-3 shadow-1 focus-within:border-accent">
-              <textarea
-                id={id}
-                rows={3}
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                onKeyDown={onKeyDown}
-                placeholder="พิมพ์คำถาม หรือวางโค้ดที่อยากให้ช่วย…"
-                className="block w-full resize-none bg-transparent px-1 py-1 outline-none placeholder:text-muted"
-                maxLength={4000}
-              />
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
-                <span className="text-xs text-muted">ข้อความจะไปรอใน Workspace คุณกดส่งเองที่นั่น</span>
-                <Button type="submit" size="sm">
-                  เปิดใน Workspace →
+        <div className="mt-8 grid w-full max-w-sm gap-2">
+          {session.account ? (
+            <>
+              <ButtonLink href={href("new")}>
+                เปิด Workspace
+              </ButtonLink>
+              <ButtonLink href={href("platform/keys")} variant="secondary">
+                ไปที่ Console
+              </ButtonLink>
+            </>
+          ) : (
+            <>
+              <Button
+               
+                onClick={() => session.startGoogle("workspace")}
+                disabled={!session.googleReady}
+                aria-describedby={session.googleReady ? undefined : "google-off"}
+              >
+                เข้าสู่ระบบด้วย Google
+              </Button>
+              {session.signedIn ? (
+                <ButtonLink href={href("new")} variant="secondary">
+                  เปิด Workspace
+                </ButtonLink>
+              ) : (
+                <Button variant="secondary" onClick={session.openSignIn}>
+                  ใช้ Access Key
                 </Button>
-              </div>
-            </div>
-          </form>
-          <ul className="mt-3 flex flex-wrap gap-2" aria-label="ตัวอย่างคำสั่ง">
-            {PROMPT_CHIPS.map((c) => (
-              <li key={c.label}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setText(c.text);
-                    document.getElementById(id)?.focus();
-                  }}
-                  className="min-h-9 rounded-pill border border-line bg-bg px-3 text-sm text-muted hover:border-accent hover:text-fg"
-                >
-                  {c.label}
-                </button>
-              </li>
-            ))}
-          </ul>
+              )}
+              {!session.googleReady && (
+                <p id="google-off" className="text-sm text-muted">
+                  เครื่อง LCA ยังไม่เปิดการเข้าสู่ระบบด้วย Google ใช้ Access Key ไปก่อนได้
+                </p>
+              )}
+            </>
+          )}
+        </div>
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-3 text-sm text-muted">
+          <NodeStatus health={session.health} configured={session.configured} />
+          <span aria-hidden="true">·</span>
+          <span>qwen2.5-coder 1.5b และ 0.5b</span>
         </div>
 
-        <Card as="section" aria-labelledby="connect-title" className="lg:mt-8">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 id="connect-title" className="text-xl">
-              เชื่อมต่อเครื่องของคุณ
-            </h2>
-            <NodeStatus health={session.health} configured={session.configured} />
+        <form onSubmit={go} className="mt-12 w-full text-left">
+          <label htmlFor={id} className="text-sm font-semibold">
+            ลองถามเรื่องโค้ด
+          </label>
+          <div className="mt-2 rounded-lg border border-line bg-surface-raised p-3 shadow-1 focus-within:border-accent">
+            <textarea
+              id={id}
+              rows={3}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={onKeyDown}
+              placeholder="พิมพ์คำถาม หรือวางโค้ดที่อยากให้ช่วย…"
+              className="block w-full resize-none bg-transparent px-1 py-1 outline-none placeholder:text-muted"
+              maxLength={4000}
+            />
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs text-muted">ข้อความจะไปรอใน Workspace คุณกดส่งเองที่นั่น</span>
+              <Button type="submit" size="sm">
+                เปิดใน Workspace →
+              </Button>
+            </div>
           </div>
-          <ul className="mt-4 grid gap-2 text-sm text-muted">
-            <li>✓ โมเดล qwen2.5-coder 1.5b และ 0.5b</li>
-            <li>✓ คีย์อยู่ในเบราว์เซอร์นี้เท่านั้น</li>
-            <li>✓ ใช้คีย์เดียวกันกับ API จาก Terminal ได้</li>
-          </ul>
-          <div className="mt-6 grid gap-2">
-            {session.signedIn ? (
-              <ButtonLink href={href("new")}>เปิด Workspace</ButtonLink>
-            ) : (
-              <Button onClick={session.openSignIn}>เข้าสู่ระบบด้วย Access Key</Button>
-            )}
-            <ButtonLink href={href("download")} variant="secondary">
-              ดาวน์โหลด LCA
-            </ButtonLink>
-          </div>
-          <p className="mt-4 text-center text-sm text-muted">
-            ยังไม่มีคีย์?{" "}
-            <a href="#get-access" className="text-accent underline underline-offset-2">
-              ขอ Access Key
-            </a>
-          </p>
-        </Card>
+        </form>
+        <ul className="mt-3 flex flex-wrap justify-center gap-2" aria-label="ตัวอย่างคำสั่ง">
+          {PROMPT_CHIPS.map((c) => (
+            <li key={c.label}>
+              <button
+                type="button"
+                onClick={() => {
+                  setText(c.text);
+                  document.getElementById(id)?.focus();
+                }}
+                className="min-h-9 rounded-pill border border-line bg-bg px-3 text-sm text-muted hover:border-accent hover:text-fg"
+              >
+                {c.label}
+              </button>
+            </li>
+          ))}
+        </ul>
+        <p className="mt-6 text-sm text-muted">
+          <a href={href("download")} className="text-accent underline underline-offset-2">
+            ดาวน์โหลด LCA
+          </a>
+          <span aria-hidden="true"> · </span>
+          <a href="#get-access" className="text-accent underline underline-offset-2">
+            ขอ Access Key
+          </a>
+        </p>
       </div>
     </section>
   );

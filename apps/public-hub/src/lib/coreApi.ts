@@ -3,7 +3,8 @@
 // It talks only to the gated gateway named in VITE_CORE_API_URL (core.lcacode.com, published
 // by the Cloudflare Tunnel). The Access Key goes in the Authorization header, cookies are
 // never sent (credentials: "omit"), and nothing here knows a host, port or path of the
-// core beyond the workspace routes below (whoami, chat, quota) and the status-only health route.
+// core beyond the workspace routes below (whoami, chat, quota), the status-only health route,
+// the developer routes (F5) and the Google account routes (F5b).
 
 import { parseQuota, type Quota } from "./quota.ts";
 
@@ -275,4 +276,151 @@ export async function devCall(
   if (res.ok) return { kind: "ok", status: res.status, body: data };
   if (res.status === 502 || res.status === 504 || res.status === 530) return { kind: "offline" };
   return { kind: "refused", status: res.status, error: str(data.error) ?? `http_${res.status}` };
+}
+
+
+// ---- F5b: Google accounts on the hub ----
+// The browser goes to the core's sign-in start route (a full-page navigation, not a fetch), and
+// comes back to #/signin with a one-time code. Account calls carry a session token
+// (lca_s_...) in the Authorization header, never a cookie.
+
+export type KeyPurpose = "web" | "terminal" | "agent";
+export type SignInReturn = "console" | "workspace";
+
+export interface Account {
+  username: string;
+  name: string;
+  email: string;
+}
+
+export interface AccountKey {
+  id: string;
+  prefix: string;
+  label: string;
+  purpose: KeyPurpose | null;
+  tier: string;
+  createdAt: string | null;
+}
+
+export type AccountResult<T> =
+  | { kind: "ok"; value: T }
+  | { kind: "signedOut" }
+  | { kind: "refused"; message: string; status: number }
+  | { kind: "offline" }
+  | { kind: "unconfigured" };
+
+export const ACCOUNT_TIMEOUT_MS = 15_000;
+
+/** Where the "เข้าสู่ระบบด้วย Google" button sends the browser. */
+export function googleStartUrl(base: string | null, back: SignInReturn): string | null {
+  return base ? `${base}/auth/google/start?return=${back}` : null;
+}
+
+async function accountCall(
+  base: string | null,
+  method: "GET" | "POST",
+  route: string,
+  token: string | null,
+  body: Record<string, unknown> | undefined,
+  fetchImpl: typeof fetch,
+): Promise<AccountResult<Record<string, unknown>>> {
+  if (!base) return { kind: "unconfigured" };
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (method === "POST") headers["Content-Type"] = "application/json";
+  let res: Response;
+  try {
+    res = await fetchWithTimeout(
+      fetchImpl,
+      new Request(`${base}/api/account/${route}`, {
+        method,
+        credentials: "omit",
+        mode: "cors",
+        cache: "no-store",
+        headers,
+        body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
+      }),
+      ACCOUNT_TIMEOUT_MS,
+    );
+  } catch {
+    return { kind: "offline" };
+  }
+  const data = await json(res);
+  if (res.ok) return { kind: "ok", value: data };
+  if (res.status === 401) return { kind: "signedOut" };
+  if (res.status === 502 || res.status === 503 || res.status === 504 || res.status === 530) return { kind: "offline" };
+  return { kind: "refused", status: res.status, message: str(data.detail) ?? str(data.error) ?? `http_${res.status}` };
+}
+
+const PURPOSES: readonly KeyPurpose[] = ["web", "terminal", "agent"];
+
+function parseAccount(v: unknown): Account | null {
+  const a = v as Record<string, unknown> | null;
+  const username = str(a?.username);
+  if (!username) return null;
+  return { username, name: str(a?.name) ?? username, email: str(a?.email) ?? username };
+}
+
+export function parseAccountKey(v: unknown): AccountKey | null {
+  const k = v as Record<string, unknown> | null;
+  const id = str(k?.id);
+  const prefix = str(k?.prefix);
+  if (!id || !prefix) return null;
+  const purpose = PURPOSES.find((p) => p === k?.purpose) ?? null;
+  return { id, prefix, label: str(k?.label) ?? "", purpose, tier: str(k?.tier) ?? "free", createdAt: str(k?.created_at) };
+}
+
+function mapOk<T>(r: AccountResult<Record<string, unknown>>, f: (v: Record<string, unknown>) => T | null): AccountResult<T> {
+  if (r.kind !== "ok") return r;
+  const value = f(r.value);
+  return value === null ? { kind: "refused", status: 200, message: "bad_reply" } : { kind: "ok", value };
+}
+
+/** Is Google sign-in switched on at the node? Public, no token. */
+export async function accountConfig(base: string | null, fetchImpl: typeof fetch = fetch): Promise<AccountResult<{ google: boolean }>> {
+  return mapOk(await accountCall(base, "GET", "config", null, undefined, fetchImpl), (v) => ({ google: v.google === true }));
+}
+
+/** Trade the one-time code from #/signin for a session token. */
+export async function accountSignIn(base: string | null, code: string, fetchImpl: typeof fetch = fetch) {
+  return mapOk(await accountCall(base, "POST", "session", null, { code }, fetchImpl), (v) => {
+    const account = parseAccount(v.account);
+    const token = str(v.token);
+    return account && token?.startsWith("lca_s_")
+      ? { token, expiresMs: typeof v.expires_ms === "number" ? v.expires_ms : 0, account }
+      : null;
+  });
+}
+
+export async function accountMe(base: string | null, token: string, fetchImpl: typeof fetch = fetch) {
+  return mapOk(await accountCall(base, "GET", "me", token, undefined, fetchImpl), (v) => {
+    const account = parseAccount(v.account);
+    if (!account) return null;
+    const keys = (Array.isArray(v.keys) ? v.keys : []).map(parseAccountKey).filter((k): k is AccountKey => k !== null);
+    return { account, keys, maxKeys: typeof v.max_keys === "number" ? v.max_keys : 10 };
+  });
+}
+
+/** A new key for this account. The full key is in the reply this once. */
+export async function createAccountKey(
+  base: string | null,
+  token: string,
+  label: string,
+  purpose: KeyPurpose,
+  fetchImpl: typeof fetch = fetch,
+) {
+  return mapOk(await accountCall(base, "POST", "keys", token, { label, purpose }, fetchImpl), (v) => {
+    const raw = v.key as Record<string, unknown> | null;
+    const key = parseAccountKey(raw);
+    const secret = str(raw?.key);
+    return key && secret && looksLikeAccessKey(secret) ? { ...key, secret } : null;
+  });
+}
+
+export async function revokeAccountKey(base: string | null, token: string, id: string, fetchImpl: typeof fetch = fetch) {
+  return mapOk(await accountCall(base, "POST", "keys/revoke", token, { id }, fetchImpl), () => true);
+}
+
+export async function accountLogout(base: string | null, token: string, fetchImpl: typeof fetch = fetch) {
+  return mapOk(await accountCall(base, "POST", "logout", token, {}, fetchImpl), () => true);
 }
