@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { chatSnippets, type DocBlock, docSections, REPO_URL } from "../lib/docs";
+import { ButtonLink, Segmented } from "../ui";
 import { CodeBlock } from "./CodeBlock";
 
 function Block({ block }: { block: DocBlock }) {
@@ -46,13 +47,9 @@ export function Docs({ coreBase }: { coreBase: string | null }) {
         <h1 className="text-3xl">คู่มือการใช้งาน</h1>
         <p className="mt-3 text-muted">สรุปสั้นๆ ในหน้านี้ ฉบับเต็มอยู่ในโฟลเดอร์ docs บน GitHub</p>
         <p className="mt-4">
-          <a
-            href={`${REPO_URL}/tree/main/docs`}
-            rel="noopener"
-            className="inline-block rounded-pill border border-line bg-surface-raised px-4 py-1.5 text-sm font-medium hover:border-accent"
-          >
+          <ButtonLink variant="secondary" size="sm" href={`${REPO_URL}/tree/main/docs`} rel="noopener">
             เปิดเอกสารทั้งหมดบน GitHub ↗
-          </a>
+          </ButtonLink>
         </p>
 
         {sections.map((s) => (
@@ -66,22 +63,12 @@ export function Docs({ coreBase }: { coreBase: string | null }) {
             ))}
             {s.id === "api" && (
               <div className="mt-4">
-                <div role="tablist" aria-label="ภาษาตัวอย่าง" className="flex gap-1">
-                  {snippets.map((sn) => (
-                    <button
-                      key={sn.lang}
-                      type="button"
-                      role="tab"
-                      aria-selected={sn.lang === lang}
-                      onClick={() => setLang(sn.lang)}
-                      className={`rounded-pill px-3 py-1 text-sm ${
-                        sn.lang === lang ? "bg-fg text-bg" : "text-muted hover:text-fg"
-                      }`}
-                    >
-                      {sn.label}
-                    </button>
-                  ))}
-                </div>
+                <Segmented
+                  label="ภาษาตัวอย่าง"
+                  options={snippets.map((sn) => ({ value: sn.lang, label: sn.label }))}
+                  value={lang}
+                  onChange={setLang}
+                />
                 <CodeBlock code={shown.code} label={shown.label} />
                 <p className="text-xs text-muted">แทน lca_f_xxxxxxxx ด้วยคีย์ของคุณ อย่าใส่คีย์จริงลงในโค้ดที่แชร์</p>
               </div>

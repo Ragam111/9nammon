@@ -2,7 +2,7 @@ import { type FormEvent, useEffect, useId, useState } from "react";
 import { checkHealth, checkKey, type Identity, looksLikeAccessKey, type NodeHealth } from "../lib/coreApi";
 import { href } from "../lib/router";
 import { accessError, healthLine } from "../lib/statusView";
-import { BrandMark } from "./SiteHeader";
+import { BrandMark, Button, Card } from "../ui";
 
 interface Props {
   coreBase: string | null;
@@ -58,7 +58,7 @@ export function AccessPanel({ coreBase, onConnected, notice }: Props) {
           <p className="mt-2 text-sm text-muted">วาง Access Key ของคุณ เครื่อง LCA จะตรวจคีย์ และคีย์อยู่ในเบราว์เซอร์นี้เท่านั้น</p>
         </div>
 
-        <div className="mt-8 rounded-lg border border-line bg-surface-raised p-6 shadow-1">
+        <Card className="mt-8 p-6">
           <p className="flex items-center gap-2 text-sm" aria-live="polite">
             <span aria-hidden="true" className={`inline-block size-2 rounded-full ${DOT[status.tone]}`} />
             <span className="text-muted">เครื่อง LCA: {status.label}</span>
@@ -73,7 +73,7 @@ export function AccessPanel({ coreBase, onConnected, notice }: Props) {
               <label htmlFor={keyId} className="text-sm font-medium">
                 Access Key
               </label>
-              <div className="flex rounded-md border border-line bg-bg focus-within:border-accent">
+              <div className="flex rounded-md border border-line bg-surface-raised focus-within:border-accent">
                 <input
                   id={keyId}
                   type={shown ? "text" : "password"}
@@ -84,7 +84,7 @@ export function AccessPanel({ coreBase, onConnected, notice }: Props) {
                   onChange={(e) => setKey(e.target.value)}
                   aria-invalid={error ? true : undefined}
                   aria-describedby={error ? `${keyId}-err` : undefined}
-                  className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-sm outline-none"
+                  className="min-h-11 min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-sm outline-none"
                 />
                 <button
                   type="button"
@@ -111,15 +111,11 @@ export function AccessPanel({ coreBase, onConnected, notice }: Props) {
               />
               <label htmlFor={rememberId}>จำคีย์ไว้ในเครื่องนี้</label>
             </div>
-            <button
-              type="submit"
-              disabled={busy}
-              className="rounded-pill bg-accent px-4 py-2.5 font-medium text-accent-fg hover:opacity-90 disabled:opacity-60"
-            >
+            <Button type="submit" disabled={busy} className="w-full">
               {busy ? "กำลังตรวจคีย์…" : "เข้าใช้ Workspace"}
-            </button>
+            </Button>
           </form>
-        </div>
+        </Card>
 
         <p className="mt-6 text-center text-sm text-muted">
           ยังไม่มีคีย์?{" "}

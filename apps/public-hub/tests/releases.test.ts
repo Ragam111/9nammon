@@ -66,3 +66,11 @@ test("a stalled GitHub API gives an error state, not a spinner", async () => {
   const r = await latestRelease("o/r", hang, 20);
   assert.equal(r.kind, "error");
 });
+
+test("every platform has install steps that mention the Access Key", async () => {
+  const { INSTALL_STEPS, PLATFORMS } = await import("../src/lib/releases.ts");
+  for (const p of PLATFORMS) {
+    assert.ok(INSTALL_STEPS[p.id].length >= 3, p.id);
+    assert.ok(INSTALL_STEPS[p.id].some((s) => s.includes("Access Key")), p.id);
+  }
+});
