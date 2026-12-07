@@ -54,12 +54,24 @@ What it does, per request:
    "node online" badge. It returns only ``{"status": "ok"|"degraded"|"fail"}``, no key
    needed, and is cached for a few seconds so it cannot be used to load the node.
 
+10. Google accounts on the hub (F5b). ``GET /auth/google/start`` sends the browser to Google
+   (state + PKCE, kept in memory for 10 minutes); ``GET /auth/google/callback`` checks the
+   state, swaps the code (``GOOGLE_CLIENT_ID``, ``GOOGLE_CLIENT_SECRET``,
+   ``GOOGLE_REDIRECT_URI`` from the environment), requires a verified email, and sends the
+   browser back to the hub with a one-time code in the URL fragment (60 s, memory only).
+   The hub trades it for a session token at ``POST /api/account/session``; ``/api/account/*``
+   then takes ``Authorization: Bearer lca_s_...`` to list, create and revoke the account's own
+   Access Keys. Until all three variables are set, ``GET /api/account/config`` says
+   ``{"google": false}`` and the start route sends people back with an error.
+
 Sessions live in memory: restarting the gateway asks people for their key again.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import html
 import json
 import math
@@ -84,7 +96,7 @@ REPO_ROOT = HERE if (HERE / "lca_gateway.py").exists() else HERE.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 import org_store  # noqa: E402
-from app import chat_rag, dev_store, model_backend, webauthn  # noqa: E402
+from app import chat_rag, db, dev_store, model_backend, webauthn  # noqa: E402
 from app.tier_params import validate_params  # noqa: E402
 from app.key_issuance import issue_signed  # noqa: E402
 from lca_core.access_gate import looks_like_access_key  # noqa: E402
@@ -125,6 +137,14 @@ CHAT_SYSTEM_PROMPT = ("You are Local Code Assistant, a concise coding assistant.
 ACCESS_ATTEMPTS = 10          # per client per window
 ACCESS_WINDOW_S = 300
 OAUTH_STARTS = 20             # new-browser Google sign-in starts per client per window
+GOOGLE_START_PATH = "/auth/google/start"
+GOOGLE_CALLBACK_PATH = "/auth/google/callback"
+ACCOUNT_PREFIX = "/api/account/"
+OAUTH_STATE_TTL_S = 600       # a sign-in must come back from Google within 10 minutes
+HANDOFF_TTL_S = 60            # the hub trades the one-time code right away
+ACCOUNT_ATTEMPTS = 30         # session trades per client per window
+HUB_RETURNS = ("console", "workspace")
+GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 HEALTH_PATH = "/healthz"
 PUBLIC_HEALTH_PATH = "/api/health"
 PUBLIC_HEALTH_CACHE_S = 5.0
@@ -229,6 +249,64 @@ def exchange_google_code(code: str, redirect_uri: str, secret: str, timeout: flo
     return {"name": str(info.get("name") or ""), "email": str(info.get("email") or "")}
 
 
+def exchange_google_account(code: str, redirect_uri: str, client_id: str, secret: str, verifier: str,
+                            timeout: float = 10.0) -> dict:
+    """Hub sign-in (F5b): swap the code (with the PKCE verifier) for {"name", "email"}.
+    Raises on any failure, including an unverified email."""
+    form = urllib.parse.urlencode({
+        "code": code, "client_id": client_id, "client_secret": secret, "code_verifier": verifier,
+        "redirect_uri": redirect_uri, "grant_type": "authorization_code",
+    }).encode()
+    req = urllib.request.Request("https://oauth2.googleapis.com/token", data=form, method="POST",
+                                 headers={"Content-Type": "application/x-www-form-urlencoded"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        token = json.loads(r.read())["access_token"]
+    req = urllib.request.Request("https://openidconnect.googleapis.com/v1/userinfo",
+                                 headers={"Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        info = json.loads(r.read())
+    if info.get("email_verified") is not True:
+        raise ValueError("email not verified")
+    email = str(info.get("email") or "").strip().lower()
+    if "@" not in email:
+        raise ValueError("no email")
+    return {"name": str(info.get("name") or ""), "email": email}
+
+
+class OneTime:
+    """Short-lived single-use values in memory (OAuth states, hub hand-off codes)."""
+
+    def __init__(self, ttl_s: float, cap: int = 2000):
+        self.ttl_s, self.cap = ttl_s, cap
+        self._d: dict[str, tuple[float, dict]] = {}
+        self._lock = threading.Lock()
+
+    def put(self, value: dict) -> str:
+        key = secrets.token_urlsafe(32)
+        now = time.monotonic()
+        with self._lock:
+            for k in [k for k, (t, _) in self._d.items() if now - t > self.ttl_s]:
+                del self._d[k]
+            while len(self._d) >= self.cap:
+                del self._d[min(self._d, key=lambda k: self._d[k][0])]
+            self._d[key] = (now, value)
+        return key
+
+    def take(self, key) -> dict | None:
+        if not isinstance(key, str) or not 0 < len(key) <= 128:
+            return None
+        with self._lock:
+            item = self._d.pop(key, None)
+        if item is None or time.monotonic() - item[0] > self.ttl_s:
+            return None
+        return item[1]
+
+
+def _pkce_challenge(verifier: str) -> str:
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
 def _http_ok(url: str, timeout: float = 0.5) -> bool:
     try:
         with urllib.request.urlopen(url, timeout=timeout) as r:
@@ -268,7 +346,7 @@ def _encodable(text: str) -> bool:
 
 class Gateway:
     def __init__(self, project_root: Path, web_root: Path, audit_path: Path,
-                 exchange=exchange_google_code, env=None):
+                 exchange=exchange_google_code, env=None, account_exchange=exchange_google_account):
         self.project_root = Path(project_root).resolve()
         self.web_root = Path(web_root).resolve()
         self.audit_path = Path(audit_path)
@@ -301,6 +379,15 @@ class Gateway:
             o for o in self.cors_origins
             if (urllib.parse.urlsplit(o).hostname or "") in (self.rp_id,)
             or (urllib.parse.urlsplit(o).hostname or "").endswith("." + self.rp_id))
+        # F5b: Google accounts on the hub. Off until the three GOOGLE_* variables are set.
+        self.account_exchange = account_exchange
+        self.google_client_id = (self.env.get("GOOGLE_CLIENT_ID") or "").strip()
+        self.google_redirect_uri = (self.env.get("GOOGLE_REDIRECT_URI") or "").strip()
+        hub = (self.env.get("LCA_HUB_ORIGIN") or "https://lcacode.com").strip().rstrip("/")
+        self.hub_origin = hub if hub in self.cors_origins else None
+        self.oauth_states = OneTime(OAUTH_STATE_TTL_S)
+        self.account_handoffs = OneTime(HANDOFF_TTL_S)
+        self.account_attempts = Attempts(ACCOUNT_ATTEMPTS, ACCESS_WINDOW_S)
         self.dev_attempts = Attempts(DEV_ATTEMPTS, ACCESS_WINDOW_S)
         self.dev_user_attempts = Attempts(DEV_USER_ATTEMPTS, ACCESS_WINDOW_S)
         self.generate = model_backend.generate
@@ -310,6 +397,12 @@ class Gateway:
         self.tunnel_metrics = (self.env.get("LCA_TUNNEL_METRICS") or "").strip()
         self._public_health: tuple[float, int, str] | None = None
         self._public_health_lock = threading.Lock()
+
+    def google_ready(self) -> bool:
+        """All of client id, secret and an https callback URI on this gateway, plus a hub to return to."""
+        uri = urllib.parse.urlsplit(self.google_redirect_uri)
+        return bool(self.google_client_id and (self.env.get("GOOGLE_CLIENT_SECRET") or "").strip()
+                    and uri.scheme == "https" and uri.path == GOOGLE_CALLBACK_PATH and self.hub_origin)
 
     def public_health(self) -> tuple[int, dict]:
         """Status word only, cached: anyone on the internet may call this."""
@@ -722,6 +815,120 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                     return gw.audit.write("warn", "chat not delivered (write failed); quota refunded")
                 return refund("write failed")
 
+        # ---- F5b: Google accounts on the hub ----
+        def _to_hub(self, fragment: dict):
+            """Back to the hub's #/signin page. Values ride in the fragment, which browsers never
+            send to a server, so the one-time code stays out of every log on the way."""
+            target = (gw.hub_origin or "https://lcacode.com") + "/#/signin?" + urllib.parse.urlencode(fragment)
+            self._redirect(target, {"Referrer-Policy": "no-referrer"})
+
+        def _google_start(self, query: dict):
+            back = query.get("return") if query.get("return") in HUB_RETURNS else "console"
+            if not gw.google_ready():
+                return self._to_hub({"error": "not_configured", "return": back})
+            if not gw.oauth_starts.allow(self._client()):
+                return self._to_hub({"error": "too_many", "return": back})
+            verifier = secrets.token_urlsafe(48)
+            state = gw.oauth_states.put({"verifier": verifier, "return": back})
+            params = {"client_id": gw.google_client_id, "redirect_uri": gw.google_redirect_uri,
+                      "response_type": "code", "scope": "openid email profile", "state": state,
+                      "code_challenge": _pkce_challenge(verifier), "code_challenge_method": "S256",
+                      "prompt": "select_account"}
+            self._redirect(GOOGLE_AUTH_URL + "?" + urllib.parse.urlencode(params),
+                           {"Referrer-Policy": "no-referrer"})
+
+        def _google_return(self, query: dict):
+            pending = gw.oauth_states.take(query.get("state"))
+            if pending is None:
+                return self._to_hub({"error": "expired"})
+            back = pending["return"]
+            if query.get("error") or not query.get("code"):
+                return self._to_hub({"error": "cancelled", "return": back})
+            if not gw.google_ready():
+                return self._to_hub({"error": "not_configured", "return": back})
+            try:
+                profile = gw.account_exchange(query["code"], gw.google_redirect_uri, gw.google_client_id,
+                                              gw.env.get("GOOGLE_CLIENT_SECRET", ""), pending["verifier"])
+                user = org_store.create_or_update_google_user(gw.project_root, profile["email"],
+                                                              profile.get("name") or "")
+            except (OSError, ValueError, KeyError, TypeError, urllib.error.URLError, sqlite3.Error):
+                gw.audit.write("warn", f"google sign-in failed from {self._client()}")
+                return self._to_hub({"error": "failed", "return": back})
+            if not user.get("active"):
+                gw.audit.write("warn", "google sign-in refused: account closed")
+                return self._to_hub({"error": "disabled", "return": back})
+            code = gw.account_handoffs.put({"username": user["username"]})
+            gw.audit.write("info", "google sign-in")
+            self._to_hub({"code": code, "return": back})
+
+        def _account_token(self) -> str:
+            auth = self.headers.get("Authorization") or ""
+            return auth[7:].strip() if auth[:7].lower() == "bearer " else ""
+
+        def _account(self, route: str, method: str):
+            try:
+                return self._account_route(route, method)
+            except (OSError, sqlite3.Error, db.MigrationError) as exc:
+                gw.audit.write("error", f"account store: {type(exc).__name__}")
+                return self._json(503, {"error": "account_store_unavailable"})
+
+        def _account_route(self, route: str, method: str):
+            if route == "config":
+                if method != "GET":
+                    return self._send(405, b"method not allowed")
+                return self._json(200, {"google": gw.google_ready()})
+            if route == "session":
+                if method != "POST":
+                    return self._send(405, b"method not allowed")
+                if not gw.account_attempts.allow(self._client()):
+                    return self._json(429, {"error": "too_many_attempts"}, {"Retry-After": str(int(ACCESS_WINDOW_S))})
+                data = self._dev_json()
+                handoff = gw.account_handoffs.take((data or {}).get("code"))
+                user = org_store.account_user(gw.project_root, handoff["username"]) if handoff else None
+                if user is None:
+                    return self._json(401, {"error": "invalid_code"})
+                sess = org_store.create_account_session(gw.project_root, user["username"])
+                return self._json(200, {"token": sess["token"], "expires_ms": sess["expires_ms"],
+                                        "account": user})
+            token = self._account_token()
+            who = org_store.account_session(gw.project_root, token) if token else None
+            if who is None:
+                return self._json(401, {"error": "account_session_required"})
+            account = {k: who[k] for k in ("username", "name", "email", "role")}
+            if route == "me":
+                if method != "GET":
+                    return self._send(405, b"method not allowed")
+                return self._json(200, {"account": account, "expires_ms": who["expires_ms"],
+                                        "keys": org_store.list_account_keys(gw.project_root, who["username"]),
+                                        "max_keys": org_store.ACCOUNT_MAX_KEYS})
+            if method != "POST":
+                return self._send(405, b"method not allowed")
+            data = self._dev_json()
+            if data is None:
+                return self._json(400, {"error": "bad_json"})
+            if route == "logout":
+                org_store.end_account_session(gw.project_root, token)
+                return self._json(200, {"ok": True})
+            if route == "keys":
+                label, purpose = data.get("label", ""), data.get("purpose")
+                if not isinstance(label, str) or len(label) > 200 or not isinstance(purpose, str):
+                    return self._json(400, {"error": "label and purpose required"})
+                try:
+                    key = org_store.create_account_key(gw.project_root, who["username"], label, purpose)
+                except ValueError as exc:
+                    return self._json(409, {"error": "refused", "detail": str(exc)})
+                gw.audit.write("info", f"account key created ({key['purpose']})")
+                return self._json(201, {"key": key})
+            if route == "keys/revoke":
+                key_id = data.get("id")
+                if not isinstance(key_id, str) or not 0 < len(key_id) <= 64:
+                    return self._json(400, {"error": "id required"})
+                if not org_store.revoke_account_key(gw.project_root, who["username"], key_id):
+                    return self._json(404, {"error": "not_found"})
+                gw.audit.write("info", "account key revoked")
+                return self._json(200, {"ok": True})
+            return self._json(404, {"error": "not_found"})
+
         # ---- F5: developer login with hardware keys / passkeys (data/dev.db) ----
         def _dev_user(self, username) -> dict | None:
             """The active org user behind a developer login, or None."""
@@ -975,6 +1182,12 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                 return self._quota(sess) if method == "GET" else self._send(405, b"method not allowed")
             if path.startswith(DEV_PREFIX):
                 return self._dev(path[len(DEV_PREFIX):], method)
+            if path.startswith(ACCOUNT_PREFIX):
+                return self._account(path[len(ACCOUNT_PREFIX):], method)
+            if path in (GOOGLE_START_PATH, GOOGLE_CALLBACK_PATH):
+                if method not in ("GET", "HEAD"):
+                    return self._send(405, b"method not allowed")
+                return self._google_start(query) if path == GOOGLE_START_PATH else self._google_return(query)
 
             if path == "/access":
                 if method == "POST":
