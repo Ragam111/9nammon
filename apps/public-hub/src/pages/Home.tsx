@@ -74,7 +74,7 @@ export function Home({ apiBase, coreBase, scenery = "off", sceneryStyle = "natur
         </h2>
         <p className="mt-2 text-muted">
           API Key ฟรี 20M token ต่อเดือน หรือ 50M และ 1000M (ยังไม่ประกาศราคา) บัญชีใหม่ได้โบนัส {shortTokens(BONUS_TOKENS)} token
-          ครั้งเดียว <a href={href("packages")} className="text-accent underline-offset-2 hover:underline">ดูแพ็กเกจและ token ของคุณ</a>
+          ครั้งเดียว <a href={href("packages")} className="text-accent underline underline-offset-2">ดูแพ็กเกจและ token ของคุณ</a>
         </p>
         <ul className="mt-8 grid gap-4 md:grid-cols-3">
           {TIERS.map((t) => (

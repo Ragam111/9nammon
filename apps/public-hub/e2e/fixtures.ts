@@ -69,7 +69,8 @@ export async function fakeNetwork(page: Page, core: FakeCore = { health: "ok" })
       return route.fulfill({ status: 200, headers: cors, body: JSON.stringify({ status: core.health }) });
     }
     if (url.pathname === "/auth/google/start") {
-      const back = url.searchParams.get("return") === "workspace" ? "workspace" : "console";
+      const asked = url.searchParams.get("return");
+      const back = asked === "workspace" || asked === "packages" ? asked : "console";
       if (!core.google || core.googleError)
         return route.fulfill({
           status: 302,
