@@ -5,7 +5,6 @@ import { Download } from "./components/Download";
 import { Platform } from "./components/Platform";
 import { Status } from "./components/Status";
 import { useId, useState } from "react";
-import { Workspace } from "./components/Workspace";
 import { coreApiBase } from "./lib/coreApi";
 import { saveKey } from "./lib/keyStore";
 import { type FxMode, type FxStyle, loadFxMode, loadFxStyle, saveFxMode, saveFxStyle } from "./lib/pixelScene";
@@ -14,6 +13,7 @@ import { subscriptionApiBase } from "./lib/subscriptionApi";
 import { SiteLayout } from "./layouts/SiteLayout";
 import { Home } from "./pages/Home";
 import { UiShowcase } from "./pages/UiShowcase";
+import { Workspace } from "./pages/Workspace";
 
 const CORE_APP_URL = (import.meta.env.VITE_CORE_APP_URL ?? "").trim();
 const CORE_API = coreApiBase(import.meta.env.VITE_CORE_API_URL);
