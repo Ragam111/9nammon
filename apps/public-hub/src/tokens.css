@@ -1,42 +1,47 @@
-/* Design tokens for the public hub (warm cream editorial, Phase 5B). Every color, space, radius and motion value
-   used by components must come from here. See ../../DESIGN.md for usage rules.
+/* Design tokens for the public hub ("ink and signal", PR C1). Every color, space, radius and motion value
+   used by components must come from here; src/ui/ is the component set built on them.
+   Ink on white, one signal green for "online / send / the thing to press". Contrast pairs are
+   checked by tests/tokens.test.ts (WCAG AA), so change a value there too if you change one here.
    Light is the default. Dark applies under prefers-color-scheme unless data-theme="light",
    or when data-theme="dark" is set explicitly. data-theme works on any element, so one
    page can show a light and a dark panel side by side (the showcase does this). */
 
 :root,
 [data-theme="light"] {
-  /* Neutral: warm cream editorial, one set only */
-  --bg: #faf9f5;
-  --surface: #f3f1ec;
+  /* Neutral: ink on white */
+  --bg: #ffffff;
+  --surface: #f5f7f8;
   --surface-raised: #ffffff;
-  --surface-2: #ebe8e0;
-  --line: #dedbd2;
-  --fg: #1a1915;
-  --muted: #5e5d59;
+  --surface-2: #e9edf0;
+  --line: #d5dbe0;
+  --fg: #101418;
+  --muted: #56606a;
 
-  /* Accent: one color */
-  --accent: #ae4f2e;
+  /* Accent: one signal green, used for actions and "online". */
+  --accent: #0a7d50;
   --accent-fg: #ffffff;
-  /* Brand terracotta (#C96442) is below 4.5:1 with white text, so buttons and text use --accent
-     (darker, AA) and --brand is for decoration only: logo mark, highlights, large display type. */
-  --brand: #c96442;
-  --accent-weak: #f6e4dc;
+  --accent-hover: #086641;
+  /* --brand is decoration only (logo mark, large display accents). */
+  --brand: #0a7d50;
+  --accent-weak: #e3f4ec;
 
   /* Status: each state has a color and a background; components add a text label or icon */
-  --ok: #276b43;
-  --ok-bg: #e7f1ea;
-  --warn: #8a5a12;
-  --warn-bg: #f6ecd6;
-  --bad: #a8322b;
-  --bad-bg: #f8e5e1;
+  --ok: #17663f;
+  --ok-bg: #e5f3eb;
+  --warn: #85540c;
+  --warn-bg: #f8eed8;
+  --bad: #b3261e;
+  --bad-bg: #fbe7e5;
 
-  --focus: #ae4f2e;
+  --focus: #0a7d50;
 
   /* Type */
-  --font-sans: "Noto Sans Thai", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-serif: "Noto Serif Thai", "Sarabun", Tahoma, "Iowan Old Style", Georgia, serif;
-  --font-mono: ui-monospace, "Cascadia Mono", Consolas, "Courier New", monospace;
+  /* Self-hosted (src/fonts.css): the CSP allows fonts from 'self' only. */
+  --font-sans: "IBM Plex Sans Thai", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Anuphan", "IBM Plex Sans Thai", system-ui, sans-serif;
+  /* Older name kept so existing components keep working; new code uses --font-display. */
+  --font-serif: var(--font-display);
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
   --text-xs: 12px;
   --text-sm: 14px;
   --text-md: 16px;
@@ -68,7 +73,8 @@
   --radius-pill: 999px;
 
   /* Shadow: one level only */
-  --shadow-1: 0 1px 2px rgb(26 25 21 / 0.06);
+  --shadow-1: 0 1px 2px rgb(16 20 24 / 0.06);
+  --shadow-2: 0 12px 32px rgb(16 20 24 / 0.16);
 
   /* Motion */
   --motion-fast: 120ms ease-out;
@@ -79,55 +85,59 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #191918;
-    --surface: #232321;
-    --surface-raised: #2a2a27;
-    --brand: #e58a63;
-    --surface-2: #2c2c29;
-    --line: #3a3936;
-    --fg: #f2f1ec;
-    --muted: #a8a69e;
+    --bg: #0f1316;
+    --surface: #161b1f;
+    --surface-raised: #1b2227;
+    --brand: #3fd48f;
+    --surface-2: #222a30;
+    --line: #2f3840;
+    --fg: #e8ecef;
+    --muted: #9aa5ae;
 
-    --accent: #e58a63;
-    --accent-fg: #1a1915;
-    --accent-weak: #3a2a22;
+    --accent: #3fd48f;
+    --accent-fg: #06130d;
+    --accent-hover: #63e0a6;
+    --accent-weak: #123426;
 
-    --ok: #6fd295;
-    --ok-bg: #13291c;
+    --ok: #6fd99f;
+    --ok-bg: #11281b;
     --warn: #f0c070;
     --warn-bg: #2d2412;
     --bad: #ff8a80;
     --bad-bg: #3a1a18;
 
-    --focus: #e58a63;
+    --focus: #3fd48f;
     --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
+    --shadow-2: 0 12px 32px rgb(0 0 0 / 0.55);
     color-scheme: dark;
   }
 }
 
 [data-theme="dark"] {
-  --bg: #191918;
-  --surface: #232321;
-  --surface-raised: #2a2a27;
-  --brand: #e58a63;
-  --surface-2: #2c2c29;
-  --line: #3a3936;
-  --fg: #f2f1ec;
-  --muted: #a8a69e;
+  --bg: #0f1316;
+  --surface: #161b1f;
+  --surface-raised: #1b2227;
+  --brand: #3fd48f;
+  --surface-2: #222a30;
+  --line: #2f3840;
+  --fg: #e8ecef;
+  --muted: #9aa5ae;
 
-  --accent: #e58a63;
-  --accent-fg: #1a1915;
-  --accent-weak: #3a2a22;
+  --accent: #3fd48f;
+  --accent-fg: #06130d;
+  --accent-hover: #63e0a6;
+  --accent-weak: #123426;
 
-  --ok: #6fd295;
-  --ok-bg: #13291c;
+  --ok: #6fd99f;
+  --ok-bg: #11281b;
   --warn: #f0c070;
   --warn-bg: #2d2412;
   --bad: #ff8a80;
   --bad-bg: #3a1a18;
 
-  --focus: #e58a63;
+  --focus: #3fd48f;
   --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-2: 0 12px 32px rgb(0 0 0 / 0.55);
   color-scheme: dark;
 }
 
@@ -141,7 +151,7 @@ body {
   line-height: var(--leading);
 }
 
-h1, h2, h3 { font-family: var(--font-serif); font-weight: 500; letter-spacing: -0.01em; }
+h1, h2, h3 { font-family: var(--font-display); font-weight: 700; letter-spacing: -0.01em; }
 
 /* Utilities */
 .tabular { font-variant-numeric: tabular-nums; }

@@ -14,6 +14,7 @@ import { saveKey } from "./lib/keyStore";
 import { type FxMode, type FxStyle, loadFxMode, loadFxStyle, saveFxMode, saveFxStyle } from "./lib/pixelScene";
 import { isHomeRoute, isPlatformRoute, navigate, useRoute } from "./lib/router";
 import { subscriptionApiBase } from "./lib/subscriptionApi";
+import { UiShowcase } from "./pages/UiShowcase";
 
 const CORE_APP_URL = (import.meta.env.VITE_CORE_APP_URL ?? "").trim();
 const CORE_API = coreApiBase(import.meta.env.VITE_CORE_API_URL);
@@ -56,6 +57,7 @@ export function App() {
         {route === "docs" && <Docs coreBase={CORE_API} />}
         {route === "status" && <Status coreBase={CORE_API} />}
         {route === "dev" && <DevPortal coreBase={CORE_API} />}
+        {route === "ui" && <UiShowcase />}
         {isPlatformRoute(route) && <Platform route={route} coreBase={CORE_API} />}
         {route === "access" && (
           <AccessPanel
