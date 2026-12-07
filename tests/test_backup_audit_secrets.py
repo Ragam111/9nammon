@@ -164,7 +164,9 @@ class ScriptTests(unittest.TestCase):
         self.assertIn("private/lca-backups", script)
         self.assertIn("-e LCA_BACKUP_PASSPHRASE)", script)  # the name is passed, never the value
         self.assertNotIn("echo \"$LCA_BACKUP_PASSPHRASE", script)
-        self.assertIn("--env-password", script)
+        self.assertIn("--ssl-reqd", script)
+        self.assertIn("-K \"$CURLCFG\"", script)  # login in a 600 file, not argv
+        self.assertNotIn("lftp", script)
 
     def test_audit_compares_pins(self):
         audit = _load("audit_deps")

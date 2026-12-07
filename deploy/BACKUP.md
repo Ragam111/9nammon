@@ -50,6 +50,12 @@ It takes an online snapshot (safe while the gateway runs), encrypts it
 (AES-256-GCM, key from the passphrase via scrypt) and writes
 `deploy/core/data/backups/lca-backup-YYYYMMDD-HHMMSS.lcabak` (mode 600). The newest 14 stay
 locally (`LCA_BACKUP_KEEP`). `--upload` also copies the new file to HostAtom over FTPS.
+The upload uses `curl` (explicit FTPS, certificate checked); the login is passed in a temporary
+file readable only by you, so spaces, commas or quotes in it are fine.
+`PLESK_FTP_USER` / `PLESK_FTP_PASSWORD` are the **FTP account** of the subscription
+(Plesk > Websites & Domains > FTP Access, or the system user in Hosting Settings), not the
+Plesk panel login. `PLESK_FTP_HOST` is a plain host name (for example the server name shown in
+Plesk), with no `ftp://` and no path. `530` means the user or password is wrong.
 
 Daily at 03:17 (cron runs without a terminal, so the passphrase must be in `backup.env`):
 
