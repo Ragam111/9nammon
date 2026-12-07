@@ -5,11 +5,14 @@ import { loadKey } from "../lib/keyStore";
 import { maskKey } from "../lib/keyVault";
 import { href } from "../lib/router";
 import { Badge, ButtonLink, Card, Segmented } from "../ui";
+import { useSession } from "../layouts/SiteLayout";
+import { AccountCredit } from "./AccountCredit";
 import { CodeBlock } from "./CodeBlock";
 import { QuotaBars } from "./QuotaBars";
 
 /** #/platform/usage: quota of the key in use, credit status and Terminal use. coreApi only. */
 export function ConsoleUsage({ coreBase }: { coreBase: string | null }) {
+  const { account } = useSession();
   const [active] = useState(() => loadKey()?.key ?? null);
   const [me, setMe] = useState<KeyCheck | "checking" | "none">(active ? "checking" : "none");
   const snippets = terminalSnippets(coreBase);
@@ -31,7 +34,7 @@ export function ConsoleUsage({ coreBase }: { coreBase: string | null }) {
       <h1 className="text-3xl">การใช้งานและเครดิต</h1>
       <p className="mt-2 text-muted">โควตาของคีย์ที่ใช้อยู่ ยอดเครดิต และวิธีใช้คีย์จาก Terminal</p>
 
-      <div className="mt-8 grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+      <div className={`mt-8 grid gap-4 ${account ? "" : "lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]"}`}>
         <Card as="section" aria-labelledby="usage-quota-h">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 id="usage-quota-h" className="text-lg">
@@ -57,26 +60,32 @@ export function ConsoleUsage({ coreBase }: { coreBase: string | null }) {
           </div>
         </Card>
 
-        <Card as="section" aria-labelledby="usage-credit-h">
-          <div className="flex items-center justify-between gap-2">
-            <h2 id="usage-credit-h" className="text-lg">
-              ยอดเครดิต
-            </h2>
-            <Badge tone="neutral">{CREDIT_STATUS.label}</Badge>
-          </div>
-          <p className="mt-3 text-sm text-muted">{CREDIT_STATUS.detail}</p>
-        </Card>
+        {!account && (
+          <Card as="section" aria-labelledby="usage-credit-h">
+            <div className="flex items-center justify-between gap-2">
+              <h2 id="usage-credit-h" className="text-lg">
+                ยอดเครดิต
+              </h2>
+              <Badge tone="neutral">{CREDIT_STATUS.label}</Badge>
+            </div>
+            <p className="mt-3 text-sm text-muted">{CREDIT_STATUS.detail}</p>
+          </Card>
+        )}
       </div>
 
-      <Card as="section" aria-labelledby="usage-history-h" className="mt-4">
-        <h2 id="usage-history-h" className="text-lg">
-          ประวัติการใช้จ่าย
-        </h2>
-        <p className="mt-3 text-sm text-muted">
-          ยังไม่มีบันทึกรายครั้งให้ดูจากเว็บ เมื่อเปิดระบบเครดิต ทุกคำขอจะมีรายการ (วันเวลา, โมเดล, token, ยอดที่หัก) ที่นี่
-          ระหว่างนี้ดูยอดที่ใช้ได้จากค่า quota ในทุกคำตอบ API
-        </p>
-      </Card>
+      {account ? (
+        <AccountCredit key={account.username} coreBase={coreBase} account={account} />
+      ) : (
+        <Card as="section" aria-labelledby="usage-history-h" className="mt-4">
+          <h2 id="usage-history-h" className="text-lg">
+            ประวัติการใช้จ่าย
+          </h2>
+          <p className="mt-3 text-sm text-muted">
+            เข้าสู่ระบบด้วย Google เพื่อดูยอดเครดิต รายการหักเครดิต และประวัติการใช้ของแต่ละคีย์ (วันเวลา, โมเดล, token,
+            ยอดที่หัก)
+          </p>
+        </Card>
+      )}
 
       <h2 className="mt-12 text-2xl">ใช้จาก Terminal หรือแอปของคุณ</h2>
       <p className="mt-2 text-sm text-muted">

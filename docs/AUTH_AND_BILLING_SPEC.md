@@ -7,8 +7,11 @@
   `#/signin` พร้อมหน้า "โปรดรอสักครู่..."), สลับได้สูงสุด 5 บัญชีในเบราว์เซอร์เดียว,
   คีย์ต่อบัญชีสูงสุด 10 คีย์ (Web Chat / Terminal / Agent) สร้างและเพิกถอนเองได้ใน Console,
   migration `0015_accounts`, compose ส่ง `GOOGLE_*` เข้า core (ทาง A), bypass ใน `ZERO_TRUST.md`
-- **PR 2 (ยังไม่ทำ):** wallet + ledger หักเครดิตตาม token, แพ็กเกจและประวัติการใช้ต่อคีย์,
-  timeout + streaming ใน Web Chat
+- **PR 2 (ทำแล้ว รอ merge):** wallet + ledger (migration `0016_wallet`) หักเครดิตตาม token จริงตอน settle,
+  จองยอดตอน reserve และคืนเมื่อโมเดลล้ม, 402 `insufficient_credit`, `GET /api/account/wallet`,
+  `POST /api/account/usage` (ประวัติต่อคีย์), หน้า Console › การใช้งานและเครดิต, CLI `scripts/wallet_topup.py`
+  ราคาตั้งด้วย `LCA_CREDIT_SATANG_PER_1K` (ค่าเริ่มต้น 0 = ยังไม่คิดเครดิต) คีย์ที่ผู้ดูแลออกให้ไม่ถูกหักเครดิต
+- **PR 2b (ยังไม่ทำ):** streaming ใน Web Chat (timeout มีอยู่แล้ว: โมเดล 95 วินาที, hub 140 วินาที)
 - **PR แยก (ยังไม่ทำ):** แยกฐานข้อมูลและการยืนยันตัวตนของผู้ดูแล (รหัส 6 หลักเลื่อนไปก่อน)
 
 ## 1. ของที่มีอยู่แล้ว
@@ -48,7 +51,9 @@
   - `ledger(id, account_id, delta_satang, reason, ref, idempotency_key UNIQUE, created_at)` เพิ่มได้อย่างเดียว
 - หักเครดิตตอน **settle** ใน flow โควตา F3 ที่มีอยู่ (จองก่อนเรียกโมเดล, หักตามจำนวน token จริงใน
   transaction เดียวกับ `usage_events`, คืนเมื่อโมเดลล้ม) ใช้ได้ทั้งจาก Workspace และ Terminal
-- เติมเครดิตช่วงแรกด้วย CLI ที่ผู้ดูแลรันเอง ระบบรับชำระเงินจริงเป็นงานถัดไป
+- เติมเครดิตช่วงแรกด้วย CLI ที่ผู้ดูแลรันเอง ระบบรับชำระเงินจริงเป็นงานถัดไป:
+  `python3 scripts/wallet_topup.py <email> <สตางค์> --ref <เลขใบเสร็จ>` (ref เดิมซ้ำได้ไม่เติมซ้ำ,
+  `--adjust` ปรับยอดลบได้, `--show` ดูยอด) ทุกการเปลี่ยนยอดเป็น 1 แถวใน ledger ที่เพิ่มได้อย่างเดียว
 - หน้า Console อ่านยอดคงเหลือและประวัติจาก `GET /api/account/wallet` (ผ่าน `coreApi.ts`)
 
 ## 5. งานของผู้ดูแล (ทำเองใน console ของบริการ)

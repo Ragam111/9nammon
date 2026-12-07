@@ -35,7 +35,7 @@ export const CREDIT_STATUS: CreditStatus = {
   available: false,
   label: "ยังไม่เปิด",
   detail:
-    "ยอดเครดิตและประวัติการใช้จ่ายรายครั้งจะเปิดพร้อมการเข้าสู่ระบบด้วย Google ตอนนี้แพ็กเกจฟรีใช้ตามโควตา และแพ็กเกจจ่ายตามการใช้งานคิดค่าบริการโดยผู้ดูแล",
+    "ยอดเครดิตและประวัติการใช้จ่ายรายครั้งดูได้หลังเข้าสู่ระบบด้วย Google คีย์ที่ผู้ดูแลออกให้ใช้ตามโควตาและไม่หักเครดิต",
 };
 
 export type KeyHealth = "unchecked" | "checking" | "ok" | "invalid" | "offline" | "error";
@@ -57,3 +57,12 @@ export function keyHealthBadge(s: KeyHealth): { tone: "ok" | "bad" | "warn" | "n
       return { tone: "neutral", label: "ยังไม่ได้ตรวจ" };
   }
 }
+
+/** Satang as baht for display: 12345 -> "฿123.45", -500 -> "-฿5.00". */
+export function baht(satang: number): string {
+  const sign = satang < 0 ? "-" : "";
+  const abs = Math.abs(Math.trunc(satang));
+  return `${sign}฿${Math.floor(abs / 100).toLocaleString("en-US")}.${String(abs % 100).padStart(2, "0")}`;
+}
+
+export const LEDGER_LABEL = { topup: "เติมเครดิต", chat: "แชต", refund: "คืนเครดิต", adjust: "ปรับยอด" } as const;
