@@ -2,6 +2,7 @@ import { type FormEvent, useCallback, useEffect, useId, useState } from "react";
 import { type DevResult, devCall } from "../lib/coreApi";
 import { clearDevSession, type DevSession, loadDevSession, saveDevSession } from "../lib/devSession";
 import { ceremonyErrorText, devErrorText } from "../lib/devView";
+import { buttonClass, Segmented } from "../ui";
 import { createCredential, getAssertion, webauthnAvailable } from "../lib/webauthn";
 
 interface KeyRow {
@@ -11,11 +12,9 @@ interface KeyRow {
   last_used_ms: number | null;
 }
 
-const input = "rounded-sm border border-line bg-surface px-3 py-2";
-const primary =
-  "rounded-pill bg-accent px-5 py-2 font-medium text-accent-fg hover:opacity-90 disabled:opacity-60";
-const ghost =
-  "rounded-pill border border-line bg-surface-raised px-4 py-1.5 text-sm font-medium hover:border-accent disabled:opacity-60";
+const input = "min-h-11 rounded-md border border-line bg-surface-raised px-3 py-2 hover:border-muted";
+const primary = buttonClass("primary", "md");
+const ghost = buttonClass("secondary", "sm");
 
 const when = (ms: number | null) => (ms ? new Date(ms).toLocaleString("th-TH") : "ยังไม่เคยใช้");
 
@@ -229,20 +228,15 @@ export function DevPortal({ coreBase }: { coreBase: string | null }) {
         </section>
       ) : (
         <section className="mt-6 rounded-lg border border-line bg-surface-raised p-6 shadow-1">
-          <div role="tablist" className="flex gap-2">
-            {(["login", "enroll"] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                role="tab"
-                aria-selected={mode === m}
-                onClick={() => setMode(m)}
-                className={mode === m ? primary : ghost}
-              >
-                {m === "login" ? "เข้าสู่ระบบ" : "ลงทะเบียนกุญแจครั้งแรก"}
-              </button>
-            ))}
-          </div>
+          <Segmented
+            label="เลือกการทำงาน"
+            options={[
+              { value: "login", label: "เข้าสู่ระบบ" },
+              { value: "enroll", label: "ลงทะเบียนกุญแจครั้งแรก" },
+            ]}
+            value={mode}
+            onChange={setMode}
+          />
 
           {mode === "login" ? (
             <form onSubmit={login} className="mt-6 grid max-w-md gap-4">

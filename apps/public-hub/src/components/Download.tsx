@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
+import { Badge, Button, ButtonLink, Card, Modal } from "../ui";
 import {
   detectPlatform,
+  INSTALL_STEPS,
   formatSize,
   latestRelease,
   PLATFORMS,
@@ -16,6 +18,7 @@ interface Props {
 export function Download({ repo }: Props) {
   const [state, setState] = useState<ReleaseState | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [howTo, setHowTo] = useState<PlatformId | null>(null);
   const mine: PlatformId | null = detectPlatform(
     globalThis.navigator?.userAgent ?? "",
     (globalThis.navigator as { userAgentData?: { platform?: string } } | undefined)?.userAgentData?.platform ?? "",
@@ -54,13 +57,9 @@ export function Download({ repo }: Props) {
         <div className="mt-8 rounded-md bg-warn-bg p-4 text-warn" role="alert">
           <p>{state.message}</p>
           <div className="mt-3 flex flex-wrap gap-3">
-            <button
-              type="button"
-              onClick={() => setAttempt((n) => n + 1)}
-              className="rounded-sm border border-line bg-surface px-3 py-1.5 text-fg"
-            >
+            <Button variant="secondary" size="sm" onClick={() => setAttempt((n) => n + 1)}>
               ลองอีกครั้ง
-            </button>
+            </Button>
             <a href={releasesPage(repo)} rel="noopener noreferrer" className="px-1 py-1.5 underline">
               เปิดหน้ารุ่นทั้งหมด
             </a>
@@ -95,36 +94,43 @@ export function Download({ repo }: Props) {
             {ordered.map((p) => {
               const asset = state.assets.find((a) => a.platform === p.id);
               return (
-                <li
-                  key={p.id}
-                  className={`flex flex-col rounded-lg border bg-surface-raised p-4 shadow-1 ${p.id === mine ? "border-accent" : "border-line"}`}
-                >
+                <Card as="li" key={p.id} className={`flex flex-col ${p.id === mine ? "border-accent" : ""}`}>
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="font-semibold">{p.label}</h2>
-                    {p.id === mine && (
-                      <span className="rounded-full bg-accent-weak px-2 py-0.5 text-xs text-accent">ระบบของคุณ</span>
-                    )}
+                    {p.id === mine && <Badge tone="accent">ระบบของคุณ</Badge>}
                   </div>
                   <p className="mt-1 text-sm text-muted">{p.note}</p>
                   <div className="mt-4 flex-1" />
                   {asset ? (
-                    <a
-                      href={asset.url}
-                      rel="noopener noreferrer"
-                      className="rounded-pill bg-accent px-4 py-2 text-center font-medium text-accent-fg hover:opacity-90"
-                    >
-                      ดาวน์โหลด {asset.name}
-                      {asset.size ? ` (${formatSize(asset.size)})` : ""}
-                    </a>
+                    <div className="grid gap-2">
+                      <ButtonLink href={asset.url} rel="noopener noreferrer" className="w-full">
+                        ดาวน์โหลด{asset.size ? ` (${formatSize(asset.size)})` : ""}
+                      </ButtonLink>
+                      <span className="truncate text-center font-mono text-xs text-muted">{asset.name}</span>
+                      <Button variant="ghost" size="sm" onClick={() => setHowTo(p.id)}>
+                        วิธีติดตั้งบน {p.label}
+                      </Button>
+                    </div>
                   ) : (
                     <p className="rounded-sm bg-surface-2 px-4 py-2 text-center text-sm text-muted">
                       ยังไม่มีใน {state.tag}
                     </p>
                   )}
-                </li>
+                </Card>
               );
             })}
           </ul>
+          <Modal
+            open={howTo !== null}
+            onClose={() => setHowTo(null)}
+            title={`ติดตั้งบน ${PLATFORMS.find((p) => p.id === howTo)?.label ?? ""}`}
+          >
+            <ol className="grid list-decimal gap-2 pl-5 text-sm">
+              {(howTo ? INSTALL_STEPS[howTo] : []).map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+          </Modal>
           <p className="mt-6 text-sm text-muted">
             Windows อาจเตือนว่าไฟล์มาจากผู้เผยแพร่ที่ไม่รู้จัก (ไฟล์ยังไม่ได้ลงนามโค้ด) ให้กด More info แล้ว Run anyway
             ส่วน macOS ครั้งแรกให้คลิกขวาที่แอปแล้วเลือก Open

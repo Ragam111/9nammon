@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
+import { NODE_FACTS } from "../lib/docs";
+import { Button, Card } from "../ui";
 import { checkHealth, checkKey, type KeyCheck, type NodeHealth } from "../lib/coreApi";
 import { loadKey } from "../lib/keyStore";
 import { href } from "../lib/router";
@@ -59,15 +61,25 @@ export function Status({ coreBase }: { coreBase: string | null }) {
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-muted">
         <span>{at ? `ตรวจล่าสุด ${at.toLocaleTimeString("th-TH")}` : "กำลังตรวจ…"}</span>
-        <button
-          type="button"
-          onClick={refresh}
-          disabled={busy}
-          className="rounded-pill border border-line bg-surface-raised px-4 py-1.5 font-medium text-fg hover:border-accent disabled:opacity-60"
-        >
+        <Button variant="secondary" size="sm" onClick={refresh} disabled={busy}>
           ตรวจอีกครั้ง
-        </button>
+        </Button>
       </div>
+
+      <Card as="section" aria-labelledby="node-facts-h" className="mt-10">
+        <h2 id="node-facts-h" className="text-xl">
+          เครื่องนี้ทำงานอย่างไร
+        </h2>
+        <p className="mt-2 text-sm text-muted">ค่าที่เครื่องบังคับใช้กับทุกคำขอ ถ้าคำตอบช้าหรือสั้น มักมาจากข้อนี้</p>
+        <dl className="mt-4 grid gap-3 sm:grid-cols-[10rem_minmax(0,1fr)]">
+          {NODE_FACTS.map((f) => (
+            <div key={f.term} className="contents">
+              <dt className="font-semibold">{f.term}</dt>
+              <dd className="text-muted">{f.detail}</dd>
+            </div>
+          ))}
+        </dl>
+      </Card>
 
       <p className="mt-10 text-sm text-muted">
         ใช้งานไม่ได้?{" "}

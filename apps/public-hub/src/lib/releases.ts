@@ -13,6 +13,33 @@ export const PLATFORMS: { id: PlatformId; label: string; note: string }[] = [
   { id: "macos-arm64", label: "macOS (Apple silicon)", note: "macOS 15 ขึ้นไป บน Mac ชิป M" },
 ];
 
+/** What to do after the download finishes, per platform (the files are not code-signed yet). */
+export const INSTALL_STEPS: Record<PlatformId, readonly string[]> = {
+  "windows-x64": [
+    "เปิดไฟล์ .exe ที่ดาวน์โหลดมา",
+    "ถ้า Windows ขึ้นว่า \"Windows protected your PC\" ให้กด More info แล้ว Run anyway (ไฟล์ยังไม่ได้ลงนามโค้ด)",
+    "ติดตั้ง Ollama จาก ollama.com แล้วรัน ollama pull qwen2.5-coder:1.5b",
+    "เปิด LCA Desktop แล้วใส่ Access Key",
+  ],
+  "windows-arm64": [
+    "เปิดไฟล์ .exe ที่ดาวน์โหลดมา",
+    "ถ้า Windows ขึ้นว่า \"Windows protected your PC\" ให้กด More info แล้ว Run anyway (ไฟล์ยังไม่ได้ลงนามโค้ด)",
+    "ติดตั้ง Ollama จาก ollama.com แล้วรัน ollama pull qwen2.5-coder:1.5b",
+    "เปิด LCA Desktop แล้วใส่ Access Key",
+  ],
+  "linux-x64": [
+    "แตกไฟล์: tar -xzf LCA-Desktop-linux-x64.tar.gz",
+    "ติดตั้ง Ollama: ดูคำสั่งที่ ollama.com/download แล้วรัน ollama pull qwen2.5-coder:1.5b",
+    "รันไฟล์ LCA-Desktop ในโฟลเดอร์ที่แตกออกมา แล้วใส่ Access Key",
+  ],
+  "macos-arm64": [
+    "แตกไฟล์ .zip แล้วลาก LCA Desktop ไปไว้ใน Applications",
+    "ครั้งแรกให้คลิกขวาที่แอปแล้วเลือก Open (แอปยังไม่ได้ลงนามโค้ด)",
+    "ติดตั้ง Ollama จาก ollama.com แล้วรัน ollama pull qwen2.5-coder:1.5b",
+    "เปิด LCA Desktop แล้วใส่ Access Key",
+  ],
+};
+
 export interface Asset {
   platform: PlatformId;
   name: string;

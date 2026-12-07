@@ -44,6 +44,22 @@ export function chatSnippets(base: string | null, key = KEY_PLACEHOLDER) {
   ] as const;
 }
 
+/**
+ * How the node serves requests, for #/status and the docs. Only what the gateway enforces
+ * (the gateway limits and the core pod settings, see docs/DEPLOYMENT_8GB_NODE.md);
+ * no hardware, host names or paths: the public site does not describe the machine.
+ */
+export const NODE_FACTS: readonly { term: string; detail: string }[] = [
+  { term: "ประมวลผลบน CPU", detail: "ไม่มี GPU คำตอบออกมาทีละส่วนด้วยความเร็วระดับ CPU" },
+  {
+    term: "โมเดล",
+    detail: "qwen2.5-coder:1.5b เป็นค่าเริ่มต้น เครื่องสลับไป qwen2.5-coder:0.5b เองเมื่อหน่วยความจำเหลือน้อย",
+  },
+  { term: "ทีละคำขอ", detail: "โหลดโมเดลไว้ครั้งละ 1 ตัว และตอบครั้งละ 1 คำขอ คนอื่นต่อคิวแบบผลัดกันทีละคีย์" },
+  { term: "บริบท", detail: "อ่านบริบทได้ราว 8,192 โทเคนต่อคำขอ ข้อความละไม่เกิน 16,000 ตัวอักษร" },
+  { term: "ความยาวคำตอบ", detail: "ไม่เกินราว 600 โทเคน เพื่อให้จบก่อนการเชื่อมต่อหมดเวลา" },
+];
+
 const free = TIERS.find((t) => t.id === "free");
 
 export function docSections(base: string | null): readonly DocSection[] {
@@ -94,6 +110,15 @@ export function docSections(base: string | null): readonly DocSection[] {
       },
     ],
     more: { label: "สัญญา API ฉบับเต็ม", url: repoDoc("docs/FRONTEND_BACKEND_CONTRACT.md") },
+  },
+  {
+    id: "node",
+    title: "เครื่องประมวลผล",
+    blocks: [
+      { p: "LCA ตอบจากเครื่องเดียวที่ผู้ดูแลเปิดไว้ ไม่ใช่คลาวด์ ข้อจำกัดด้านล่างจึงมาจากตัวเครื่องจริง" },
+      { list: NODE_FACTS.map((f) => `${f.term}: ${f.detail}`) },
+    ],
+    more: { label: "การตั้งค่าเครื่อง 8 GB (DEPLOYMENT_8GB_NODE.md)", url: repoDoc("docs/DEPLOYMENT_8GB_NODE.md") },
   },
   {
     id: "limits",
