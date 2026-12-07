@@ -84,8 +84,10 @@ agent_workspace/
 .env.*.bak
 
 
-# agents_team runtime queue
+# agents_team runtime queue (legacy/agents_team.py keeps it beside itself)
 /state/
+/legacy/state/
+/legacy/autopilot/logs/
 
 
 # Task runner output
