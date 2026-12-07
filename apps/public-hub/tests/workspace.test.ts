@@ -37,6 +37,7 @@ test("phase 5B routes: docs, status, pricing and the developer console", () => {
   assert.equal(parseRoute("#/platform/keys"), "platform/keys");
   assert.equal(parseRoute("#/platform//keys/"), "platform/keys");
   assert.equal(parseRoute("#/Platform/Keys?tab=1"), "platform/keys");
+  assert.equal(parseRoute("#/platform/usage"), "platform/usage");
   assert.equal(parseRoute("#/platform/other"), "home");
   assert.equal(parseRoute("#/constructor"), "home", "no prototype keys");
   assert.equal(parseRoute("#/__proto__"), "home");

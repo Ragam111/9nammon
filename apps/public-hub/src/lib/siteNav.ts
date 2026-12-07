@@ -26,6 +26,7 @@ export const FOOTER_COLUMNS: readonly { title: string; links: readonly NavLink[]
     links: [
       { label: "Console", route: "platform" },
       { label: "API Keys", route: "platform/keys" },
+      { label: "การใช้งานและเครดิต", route: "platform/usage" },
       { label: "เข้าสู่ระบบผู้พัฒนา (กุญแจ)", route: "dev" },
       { label: "คู่มือ (Docs)", route: "docs" },
     ],
