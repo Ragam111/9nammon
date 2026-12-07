@@ -34,6 +34,7 @@ USAGE_DB_NAME = "usage.db"
 TIER_UNIT_PRICE = {
     "free": 0.0,
     "paid": 0.10,
+    "max": 0.10,
 }
 _DEFAULT_PRICE = 0.0  # tier ที่ไม่รู้จัก = ไม่คิดเงิน (ปลอดภัยไว้ก่อน)
 

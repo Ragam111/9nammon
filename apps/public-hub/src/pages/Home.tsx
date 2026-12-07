@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { AccessForm } from "../components/AccessForm";
 import { FeatureMatrix } from "../components/FeatureMatrix";
-import { FAQ, formatTokens, PILLARS, STEPS, TIERS, type TierId } from "../lib/catalog";
+import { BONUS_TOKENS, FAQ, PILLARS, shortTokens, STEPS, TIERS, type TierId } from "../lib/catalog";
 import type { FxMode, FxStyle } from "../lib/pixelScene";
 import { href } from "../lib/router";
 import { Accordion, Button, ButtonLink, Card } from "../ui";
@@ -9,13 +9,14 @@ import { HomeHero } from "./home/HomeHero";
 
 interface Props {
   apiBase: string | null;
+  coreBase: string | null;
   scenery?: FxMode;
   sceneryStyle?: FxStyle;
   /** Section to scroll to on arrival (#/pricing). */
   section?: string;
 }
 
-export function Home({ apiBase, scenery = "off", sceneryStyle = "nature", section }: Props) {
+export function Home({ apiBase, coreBase, scenery = "off", sceneryStyle = "nature", section }: Props) {
   const [tier, setTier] = useState<TierId>("free");
 
   // Arriving with #/pricing (or an old #pricing link): scroll once the section exists.
@@ -27,7 +28,7 @@ export function Home({ apiBase, scenery = "off", sceneryStyle = "nature", sectio
 
   return (
     <main id="top">
-      <HomeHero scenery={scenery} sceneryStyle={sceneryStyle} />
+      <HomeHero scenery={scenery} sceneryStyle={sceneryStyle} coreBase={coreBase} />
 
       <section aria-labelledby="how" className="mx-auto max-w-6xl px-4 py-16">
         <h2 id="how" className="text-2xl">
@@ -69,10 +70,13 @@ export function Home({ apiBase, scenery = "off", sceneryStyle = "nature", sectio
 
       <section id="pricing" aria-labelledby="pricing-title" className="mx-auto max-w-5xl px-4 py-16">
         <h2 id="pricing-title" className="text-2xl">
-          ราคา
+          แพ็กเกจรายเดือน
         </h2>
-        <p className="mt-2 text-muted">ตัวเลขสำหรับวางแผน ระบบชำระเงินยังไม่เปิด คีย์แบบจ่ายตามการใช้งานออกให้ด้วยมือในตอนนี้</p>
-        <ul className="mt-8 grid gap-4 md:grid-cols-2">
+        <p className="mt-2 text-muted">
+          API Key ฟรี 20M token ต่อเดือน หรือ 50M และ 1000M (ยังไม่ประกาศราคา) บัญชีใหม่ได้โบนัส {shortTokens(BONUS_TOKENS)} token
+          ครั้งเดียว <a href={href("packages")} className="text-accent underline-offset-2 hover:underline">ดูแพ็กเกจและ token ของคุณ</a>
+        </p>
+        <ul className="mt-8 grid gap-4 md:grid-cols-3">
           {TIERS.map((t) => (
             <Card as="li" key={t.id} className={t.id === "paid" ? "flex flex-col ring-2 ring-accent" : "flex flex-col"}>
               <h3 className="font-sans text-lg font-semibold">{t.name}</h3>
@@ -83,8 +87,8 @@ export function Home({ apiBase, scenery = "off", sceneryStyle = "nature", sectio
               <p className="mt-3 text-muted">{t.summary}</p>
               <ul className="mt-4 grid gap-1.5 text-sm">
                 <li>✓ {t.dailyLimit > 0 ? `วันละ ${t.dailyLimit} คำขอ` : "ไม่จำกัดจำนวนคำขอต่อวัน"}</li>
-                <li>✓ {formatTokens(t.burstTokens)} token ต่อ 5 ชั่วโมง</li>
-                <li>✓ {formatTokens(t.weeklyTokens)} token ต่อสัปดาห์ (รีเซ็ตพุธ 15:00 น.)</li>
+                <li>✓ {shortTokens(t.monthlyTokens)} token ต่อเดือน (รีเซ็ตวันที่ 1)</li>
+                <li>✓ {shortTokens(t.burstTokens)} token ต่อ 5 ชั่วโมง</li>
               </ul>
               <Button
                 variant={t.id === "paid" ? "primary" : "secondary"}

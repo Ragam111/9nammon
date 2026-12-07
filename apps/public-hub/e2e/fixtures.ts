@@ -52,9 +52,10 @@ export const newAccounts = (): FakeAccounts => ({
 export const CHAT_COST = 5;
 
 const QUOTA = {
-  burst: { used: 1200, limit: 15000, percent: 8, resets_at: "2026-12-07T10:00:00+07:00" },
-  weekly: { used: 4000, limit: 50000, percent: 8, resets_at: "2026-12-09T15:00:00+07:00" },
+  burst: { used: 1200, limit: 200000, percent: 1, resets_at: "2026-12-07T10:00:00+07:00" },
+  monthly: { used: 1600000, limit: 20000000, percent: 8, resets_at: "2027-01-01T00:00:00+07:00" },
   daily_requests: { used: 3, limit: 100, percent: 3, resets_at: "2026-12-08T00:00:00+07:00" },
+  plan: { tier: "free", scope: "account", bonus: { granted: 5000000, remaining: 5000000 } },
 };
 
 /** Answer the fake core and GitHub from inside the test; block anything else off-site. */

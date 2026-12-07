@@ -3,10 +3,10 @@ import { test } from "node:test";
 import { href, parseRoute } from "../src/lib/router.ts";
 import { FOOTER_COLUMNS, NAV } from "../src/lib/siteNav.ts";
 
-test("header nav is Workspace, Docs, Pricing, Download, Status and every link resolves", () => {
+test("header nav is Workspace, Docs, Packages, Download, Status and every link resolves", () => {
   assert.deepEqual(
     NAV.map((n) => n.label),
-    ["Workspace", "Docs", "Pricing", "Download", "Status"],
+    ["Workspace", "Docs", "Packages", "Download", "Status"],
   );
   for (const n of NAV) assert.equal(parseRoute(href(n.route)), n.route, n.label);
 });
