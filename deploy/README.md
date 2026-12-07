@@ -82,6 +82,35 @@ How it behaves:
 
 Ports `8420` (worker) and `11434` (Ollama) stay unpublished.
 
+## Trained model (LCA AI)
+
+Release your own fine-tuned model (a GGUF exported from `.venv_gpu`) to the pod's Ollama as `lca-ai:latest`. No compose change and no gateway restart: the script writes `deploy/core/data/models.json` and the gateway reloads it on the next request.
+
+1. Check the file (GGUF, at most 2 GiB, trained from `qwen2.5-coder:1.5b` or `0.5b` only):
+
+   ```bash
+   python3 scripts/model_refresh.py check ~/lca-models/lca-ai.gguf --base qwen2.5-coder:1.5b
+   ```
+
+2. Release it. Leave out `--apply` first to see the commands; add `--default` to make LCA AI the default chat model:
+
+   ```bash
+   python3 scripts/model_refresh.py release ~/lca-models/lca-ai.gguf --base qwen2.5-coder:1.5b --apply
+   ```
+
+3. Weekly refresh, Wednesday 15:00 Bangkok (cron inside WSL; on a UTC clock use `0 8 * * 3`):
+
+   ```bash
+   0 15 * * 3 cd ~/9nammon-git && python3 scripts/model_refresh.py weekly --inbox ~/lca-models --base qwen2.5-coder:1.5b --apply >> ~/lca-model.log 2>&1
+   ```
+
+| Situation | Result |
+|---|---|
+| The new model gives no answer to the smoke prompt | The new tag is removed; `lca-ai:latest` and the chat list stay as they were; exit 1 |
+| The inbox file is the same as the current one | `unchanged`, nothing runs |
+| Something is wrong after release | `model_refresh.py rollback --apply` points `lca-ai:latest` back at the previous tag |
+| Take LCA AI off the chat list | `model_refresh.py off --apply`; the stock models stay |
+
 ## Desktop downloads
 
 The Download page lists the files of the latest GitHub Release. Releases are made by

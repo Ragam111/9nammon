@@ -104,7 +104,7 @@ REPO_ROOT = HERE if (HERE / "lca_gateway.py").exists() else HERE.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 import org_store  # noqa: E402
-from app import chat_rag, db, dev_store, model_backend, webauthn  # noqa: E402
+from app import chat_rag, db, dev_store, model_backend, trained_model, webauthn  # noqa: E402
 from app.tier_params import validate_params  # noqa: E402
 from app.key_issuance import issue_signed  # noqa: E402
 from lca_core.access_gate import looks_like_access_key  # noqa: E402
@@ -406,10 +406,25 @@ class Gateway:
         self.generate = model_backend.generate
         self.chat_models = CHAT_MODELS
         self.default_model = CHAT_MODELS[0]
+        self._models_stamp = None             # (mtime_ns, size) of data/models.json last loaded
         self.slot_started: dict = {}          # token -> monotonic start, for /healthz
         self.tunnel_metrics = (self.env.get("LCA_TUNNEL_METRICS") or "").strip()
         self._public_health: tuple[float, int, str] | None = None
         self._public_health_lock = threading.Lock()
+
+    def refresh_models(self) -> None:
+        """Offer the operator's trained model (app/trained_model, data/models.json) next to the
+        stock ones. Re-read only when the file changes; a removed or bad file means stock only."""
+        try:
+            st = trained_model.models_file(self.project_root).stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        if stamp == self._models_stamp:
+            return
+        self._models_stamp = stamp
+        record = trained_model.load(self.project_root) if stamp else None
+        self.chat_models, self.default_model = trained_model.chat_models(record, CHAT_MODELS)
 
     def google_ready(self) -> bool:
         """All of client id, secret and an https callback URI on this gateway, plus a hub to return to."""
@@ -708,6 +723,7 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             ident = self._guard(WHOAMI_PATH, sess)
             if ident is None:
                 return
+            gw.refresh_models()
             # Pinned, not picked by free RAM: switching models on a 3 GB Ollama budget
             # forces a reload on every flip (resource_budget measures the whole VM).
             default_model = gw.default_model
@@ -733,6 +749,7 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             ident = self._guard(CHAT_PATH, sess)
             if ident is None:
                 return
+            gw.refresh_models()
             if not gw.chat_slots.admits(caller_id(ident, self._client())):
                 return self._rate_limited(5)   # this key already has its share queued
             try:
