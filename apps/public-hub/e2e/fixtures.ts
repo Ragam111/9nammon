@@ -21,6 +21,8 @@ export interface FakeCore {
   googleError?: string;
   /** F5b PR 2: satang per 1,000 tokens; above 0, account keys pay CHAT_COST per chat. */
   creditPrice?: number;
+  /** PR-B: the gateway reports this many older messages left out of the model's context. */
+  dropped?: number;
   /** Hold POST /api/account/session this long (ms), to see the "please wait" screen. */
   slowSession?: number;
   /** Server-side account state, kept across page loads within a test. */
@@ -133,6 +135,7 @@ export async function fakeNetwork(page: Page, core: FakeCore = { health: "ok" })
           reply: `ได้รับแล้ว: ${last.split("\n")[0]}\n\n\`\`\`python\nprint("hi")\n\`\`\``,
           model: body.model ?? "qwen2.5-coder:1.5b",
           quota: QUOTA,
+          context: { num_ctx: 8192, prompt_tokens: 900, dropped_messages: core.dropped ?? 0, shortened_messages: 0 },
         }),
       });
     }

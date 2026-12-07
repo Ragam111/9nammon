@@ -231,7 +231,28 @@ def get_tuning_options(num_ctx: int) -> dict:
     ที่เสนอมา — เก็บ 1 core ไว้ให้ OS ถ้ามีหลาย core, ปล่อย RAM คืนถ้าไม่ใช้เกิน 5 นาที)"""
     cpu_cores = os.cpu_count() or 2
     threads = max(1, cpu_cores - 1) if cpu_cores >= 4 else max(1, cpu_cores)
-    return {"num_ctx": num_ctx, "num_thread": threads, "keep_alive": "5m"}
+    return {"num_ctx": num_ctx, "num_thread": threads}
+
+
+_KEEP_ALIVE = re.compile(r"^(?:-1|0|[1-9][0-9]{0,4}[smh])$")
+
+
+def ollama_keep_alive() -> str | None:
+    """How long Ollama keeps the model loaded after a request, sent as the request's top-level
+    ``keep_alive`` (Ollama ignores it inside ``options``, where it used to be). Set
+    ``LCA_OLLAMA_KEEP_ALIVE`` (e.g. ``30m``, ``1h``, ``0``) to choose it per request; unset or
+    malformed means None: the field is left out and the Ollama server's own OLLAMA_KEEP_ALIVE
+    applies (10m in deploy/core/compose.yml)."""
+    value = (os.environ.get("LCA_OLLAMA_KEEP_ALIVE") or "").strip()
+    return value if _KEEP_ALIVE.match(value) else None
+
+
+def with_keep_alive(payload: dict) -> dict:
+    """``payload`` plus ``keep_alive`` when one is configured."""
+    keep = ollama_keep_alive()
+    if keep is not None:
+        payload["keep_alive"] = keep
+    return payload
 
 
 class OllamaText(str):
@@ -254,6 +275,7 @@ def call_ollama(model: str, messages: list, num_ctx: int = 8192,
         "stream": False,
         "options": opts,
     }
+    with_keep_alive(payload)
     req = urllib.request.Request(
         OLLAMA_URL,
         data=json.dumps(payload).encode("utf-8"),
@@ -299,6 +321,7 @@ def stream_chat(model: str, messages: list, num_ctx: int = 8192,
         "stream": True,
         "options": get_tuning_options(num_ctx),
     }
+    with_keep_alive(payload)
     req = urllib.request.Request(
         OLLAMA_URL,
         data=json.dumps(payload).encode("utf-8"),

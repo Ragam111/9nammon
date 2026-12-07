@@ -40,8 +40,48 @@ export interface Credit {
   availableSatang: number;
 }
 
+/** What the gateway fitted into the model's context (PR-B), or null from an older gateway. */
+export interface ChatContext {
+  numCtx: number;
+  promptTokens: number;
+  droppedMessages: number;
+  shortenedMessages: number;
+}
+
+function parseContext(raw: unknown): ChatContext | null {
+  if (!raw || typeof raw !== "object") return null;
+  const c = raw as Record<string, unknown>;
+  const n = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
+  const numCtx = n(c.num_ctx);
+  const promptTokens = n(c.prompt_tokens);
+  if (numCtx === null || promptTokens === null) return null;
+  return {
+    numCtx,
+    promptTokens,
+    droppedMessages: n(c.dropped_messages) ?? 0,
+    shortenedMessages: n(c.shortened_messages) ?? 0,
+  };
+}
+
+/** "ตัดข้อความเก่า 6 ข้อความออก…" when the gateway left something out, else null. */
+export function contextNote(c: ChatContext | null): string | null {
+  if (!c || (c.droppedMessages === 0 && c.shortenedMessages === 0)) return null;
+  const parts: string[] = [];
+  if (c.droppedMessages > 0) parts.push(`ไม่ได้ส่งข้อความเก่า ${c.droppedMessages} ข้อความ`);
+  if (c.shortenedMessages > 0) parts.push(`ย่อข้อความยาว ${c.shortenedMessages} ข้อความ`);
+  return `${parts.join(" และ")} เพื่อให้พอดีกับความจำของโมเดล (${c.numCtx.toLocaleString("en-US")} token) ถ้าคำตอบลืมเรื่องก่อนหน้า ให้เริ่มแชตใหม่พร้อมสรุปสั้นๆ`;
+}
+
 export type ChatResult =
-  | { kind: "ok"; reply: string; model: string; remaining: number | null; quota: Quota | null; credit: Credit | null }
+  | {
+      kind: "ok";
+      reply: string;
+      model: string;
+      remaining: number | null;
+      quota: Quota | null;
+      credit: Credit | null;
+      context: ChatContext | null;
+    }
   | { kind: "credit"; credit: Credit | null; priceSatangPer1k: number }
   | { kind: "unconfigured" }
   | { kind: "invalid" }
@@ -211,6 +251,7 @@ export async function sendChat(
       remaining: typeof body.remaining === "number" ? body.remaining : null,
       quota: parseQuota(body.quota),
       credit: parseCredit(body.credit),
+      context: parseContext(body.context),
     };
   }
   if (res.status === 401 || res.status === 403) return { kind: "invalid" };
