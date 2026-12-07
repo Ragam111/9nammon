@@ -66,3 +66,4 @@ dialog { width: min(900px, 94vw); border: 1px solid var(--line); border-radius: 
 dialog pre { max-height: 60vh; overflow: auto; background: var(--bg); padding: 10px; border-radius: 6px; font-size: 12px; white-space: pre-wrap; }
 .switch { display: flex; gap: 8px; align-items: center; }
 @media (max-width: 520px) { .grid { padding: 10px; } .top { flex-direction: column; } .activity li { grid-template-columns: 56px 1fr; } .activity .actor { display: none; } }
+a.pill { color: inherit; text-decoration: none; }
