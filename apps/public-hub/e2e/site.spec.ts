@@ -121,3 +121,10 @@ test("keyboard: skip link moves focus to the page content", async ({ page }, inf
   await page.keyboard.press("Enter");
   await expect(page.locator("#main")).toBeFocused();
 });
+
+test("phone: desktop-only header controls are hidden", async ({ page }, info) => {
+  test.skip(info.project.name !== "phone", "phone layout");
+  await page.goto("/#/");
+  await expect(page.getByRole("banner").getByRole("link", { name: "Console" })).toBeHidden();
+  await expect(page.getByRole("banner").getByRole("button", { name: "เมนู" })).toBeVisible();
+});

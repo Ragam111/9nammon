@@ -55,3 +55,12 @@ test("sign-in methods: Access Key is ready; Google is listed but not offered unt
     ["google"],
   );
 });
+
+test("buttonClass: a button hidden at some sizes does not also get inline-flex", async () => {
+  const { buttonClass } = await import("../src/ui/buttonClass.ts");
+  const shown = buttonClass("ghost", "sm").split(" ");
+  assert.ok(shown.includes("inline-flex"));
+  const hidden = buttonClass("ghost", "sm", "hidden md:inline-flex").split(" ");
+  assert.ok(hidden.includes("hidden") && hidden.includes("md:inline-flex"));
+  assert.ok(!hidden.includes("inline-flex"));
+});

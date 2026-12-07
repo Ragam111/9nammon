@@ -8,7 +8,17 @@ export const BAD_KEY = `lca_f_${"x".repeat(40)}`;
 
 export interface FakeCore {
   health: "ok" | "degraded" | "down";
+  /** How /api/chat answers: an echo reply, quota used up, or the node unreachable. */
+  chat?: "ok" | "quota" | "down";
+  /** Every chat request body the page sent, for assertions. */
+  sent?: unknown[];
 }
+
+const QUOTA = {
+  burst: { used: 1200, limit: 15000, percent: 8, resets_at: "2026-12-07T10:00:00+07:00" },
+  weekly: { used: 4000, limit: 50000, percent: 8, resets_at: "2026-12-09T15:00:00+07:00" },
+  daily_requests: { used: 3, limit: 100, percent: 3, resets_at: "2026-12-08T00:00:00+07:00" },
+};
 
 /** Answer the fake core and GitHub from inside the test; block anything else off-site. */
 export async function fakeNetwork(page: Page, core: FakeCore = { health: "ok" }) {
@@ -26,7 +36,34 @@ export async function fakeNetwork(page: Page, core: FakeCore = { health: "ok" })
       return route.fulfill({
         status: 200,
         headers: cors,
-        body: JSON.stringify({ username: "e2e", tier: "free", default_model: "qwen2.5-coder:1.5b", models: ["qwen2.5-coder:1.5b"] }),
+        body: JSON.stringify({
+          username: "e2e",
+          tier: "free",
+          default_model: "qwen2.5-coder:1.5b",
+          models: ["qwen2.5-coder:1.5b", "qwen2.5-coder:0.5b"],
+          quota: QUOTA,
+        }),
+      });
+    }
+    if (url.pathname === "/api/chat") {
+      const body = route.request().postDataJSON();
+      core.sent?.push(body);
+      if (core.chat === "down") return route.abort("connectionrefused");
+      if (core.chat === "quota")
+        return route.fulfill({
+          status: 429,
+          headers: cors,
+          body: JSON.stringify({ error: "quota", quota: { ...QUOTA, blocked_by: "burst" } }),
+        });
+      const last = body.messages.at(-1).content as string;
+      return route.fulfill({
+        status: 200,
+        headers: cors,
+        body: JSON.stringify({
+          reply: `ได้รับแล้ว: ${last.split("\n")[0]}\n\n\`\`\`python\nprint("hi")\n\`\`\``,
+          model: body.model ?? "qwen2.5-coder:1.5b",
+          quota: QUOTA,
+        }),
       });
     }
     return route.fulfill({ status: 404, headers: cors, body: "{}" });
@@ -34,10 +71,13 @@ export async function fakeNetwork(page: Page, core: FakeCore = { health: "ok" })
   await page.route("https://api.github.com/**", (route) => route.fulfill({ status: 404, body: "{}" }));
 }
 
-export const test = base.extend<{ net: void }>({
+export const test = base.extend<{ core: FakeCore; net: void }>({
+  core: async ({}, use) => {
+    await use({ health: "ok", chat: "ok", sent: [] });
+  },
   net: [
-    async ({ page }, use) => {
-      await fakeNetwork(page);
+    async ({ page, core }, use) => {
+      await fakeNetwork(page, core);
       await use();
     },
     { auto: true },
