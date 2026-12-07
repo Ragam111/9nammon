@@ -31,6 +31,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 import uuid
 from http import HTTPStatus
@@ -38,11 +39,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.append(str(HERE))
+import lan_send  # noqa: E402
+from hq import HQ  # noqa: E402
 ROOT = HERE.parent.parent
 STATE = Path(os.environ.get("AGENT_DASH_STATE", HERE / "state"))
 PLAN = HERE / "plan.json"
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
-          "/app.css": ("app.css", "text/css")}
+          "/app.css": ("app.css", "text/css"), "/hq": ("hq.html", "text/html"),
+          "/hq.js": ("hq.js", "text/javascript"), "/hq3d.js": ("hq3d.js", "text/javascript"),
+          "/hq.css": ("hq.css", "text/css"),
+          "/vendor/three.module.min.js": ("vendor/three.module.min.js", "text/javascript")}
 DEFAULT_PORT = 8430
 REPO = "Ragam111/9nammon"
 PY = sys.executable
@@ -55,7 +63,8 @@ CHECKS: dict[str, dict] = {
     "boundary": {"label": "Domain boundary", "cmd": [PY, "scripts/check_domain_boundary.py"]},
     "unit_fast": {"label": "Unit tests (deploy + edge)", "cmd": [
         PY, "-m", "unittest", "tests.test_check_edge", "tests.test_core_compose",
-        "tests.test_cicd_workflows", "tests.test_domain_boundary", "tests.test_agent_dashboard"]},
+        "tests.test_cicd_workflows", "tests.test_domain_boundary", "tests.test_agent_dashboard",
+        "tests.test_agent_hq"]},
     "unit_all": {"label": "Unit tests (all, ~3 min)", "cmd": [PY, "-m", "unittest", "discover", "-s", "tests"]},
     "pod_status": {"label": "Core pod status", "cmd": [
         "docker", "ps", "-a", "--filter", "name=lca-core", "--format", "{{.Names}}\t{{.Status}}\t{{.Image}}"]},
@@ -70,12 +79,16 @@ ACTIONS: dict[str, dict] = {
                   "cmd": ["bash", "scripts/build_public_hub.sh"]},
     "deploy_core": {"label": "Deploy core pod (deploy_core.sh)", "risk": "high", "flag": "allow_deploy_actions",
                     "cmd": ["bash", "scripts/deploy_core.sh", "--yes"]},
+    "lan_sync": {"label": "LAN sync: send HQ status to the i5-7400 (data only)", "risk": "low",
+                 "flag": "allow_lan_sync", "cmd": [PY, "tools/agent-dashboard/lan_send.py"]},
 }
 
 FLAGS = {
     "allow_deploy_actions": (False, "Allow high-risk actions (core deploy) to be queued"),
     "ci_polling": (True, "Fetch GitHub Actions status (public API, no token)"),
     "check_hub_on_start": (False, "Run the hub edge check when the dashboard starts"),
+    "allow_lan_sync": (False, "Allow LAN sync to the i5-7400 receiver to be queued"),
+    "hq_llm": (False, "Agent HQ: add a local-model note to status reports (one call at a time)"),
 }
 
 ENV_FILE = ROOT / "deploy" / "core" / ".env"
@@ -213,6 +226,34 @@ class Dashboard:
         self.running: dict[str, float] = {}
         self.run_lock = threading.Lock()
         self.ci_cache: dict = {"at": 0.0, "data": None}
+        self.hq = HQ(store.base / "hq")
+
+    # Agent HQ ----------------------------------------------------------------------------
+    def hq_control(self, dept: str, op: str) -> dict:
+        depts = list(hq_departments()) if dept == "all" else [dept]
+        changed = {}
+        for d in depts:
+            if op == "start":
+                changed[d] = self.hq.start(d, llm=self.flags()["hq_llm"]["value"])
+            elif op == "stop":
+                changed[d] = self.hq.stop(d)
+            elif op == "toggle":
+                changed[d] = self.hq.toggle(d)
+            else:
+                raise KeyError(op)
+        log_activity(self.store, "operator", "hq", f"{op}: {dept}")
+        return changed
+
+    def hq_dispatch(self, dept: str, kind: str, note: str = "") -> dict:
+        task = self.hq.dispatch(dept, kind, redact(note))
+        log_activity(self.store, "operator", "hq", f"dispatch {kind} -> {dept}")
+        return task
+
+    def lan_preview(self) -> dict:
+        try:
+            return lan_send.send(self.store.base, dry_run=True)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
 
     # flags -------------------------------------------------------------------------------
     def flags(self) -> dict:
@@ -350,6 +391,11 @@ class Dashboard:
         }
 
 
+def hq_departments():
+    from hq_roster import DEPARTMENTS
+    return DEPARTMENTS
+
+
 def make_handler(dash: Dashboard):
     allowed_hosts = {f"127.0.0.1:{dash.port}", f"localhost:{dash.port}"}
     allowed_origins = {f"http://{h}" for h in allowed_hosts}
@@ -394,6 +440,17 @@ def make_handler(dash: Dashboard):
                 return self._json(200, dash.state())
             if path == "/api/ci":
                 return self._json(200, dash.ci())
+            if path == "/api/hq":
+                return self._json(200, dash.hq.snapshot())
+            if path == "/api/hq/lan-preview":
+                return self._json(200, dash.lan_preview())
+            if path == "/api/hq/template":
+                q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+                try:
+                    text = dash.hq.template(q.get("dept", [""])[0], q.get("name", [""])[0])
+                except KeyError:
+                    return self._json(404, {"error": "no such template"})
+                return self._json(200, {"text": redact(text)})
             self._json(404, {"error": "not found"})
 
         def do_POST(self):
@@ -420,6 +477,13 @@ def make_handler(dash: Dashboard):
                     return self._json(201, dash.enqueue(str(body.get("action")), str(body.get("note", ""))))
                 if parts[:2] == ["api", "queue"] and len(parts) == 4 and parts[3] in ("approve", "reject"):
                     return self._json(200, dash.decide(parts[2], parts[3] == "approve"))
+                if parts == ["api", "hq", "lan-sync"]:
+                    return self._json(201, dash.enqueue("lan_sync", str(body.get("note", "")), "agent-hq"))
+                if parts[:2] == ["api", "hq"] and len(parts) == 4 and parts[3] in ("start", "stop", "toggle"):
+                    return self._json(200, dash.hq_control(parts[2], parts[3]))
+                if parts[:2] == ["api", "hq"] and len(parts) == 4 and parts[3] == "dispatch":
+                    return self._json(201, dash.hq_dispatch(parts[2], str(body.get("kind")),
+                                                            str(body.get("note", ""))))
             except KeyError as exc:
                 return self._json(404, {"error": f"unknown: {exc.args[0]}"})
             except PermissionError as exc:
@@ -443,6 +507,7 @@ def serve(host: str, port: int, store_dir: Path = STATE) -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        dash.hq.stop_all()
         httpd.server_close()
 
 

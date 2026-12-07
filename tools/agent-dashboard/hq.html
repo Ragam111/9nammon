@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent HQ</title>
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/hq.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>Agent HQ</h1>
+      <p class="sub">14 role agents in 4 departments, each its own process and database. Local only.</p>
+    </div>
+    <div class="top-right">
+      <a class="pill" href="/">← Agent Ops</a>
+      <div class="seg" role="group" aria-label="View">
+        <button type="button" data-view="auto" aria-pressed="true">Auto</button>
+        <button type="button" data-view="3d" aria-pressed="false">3D</button>
+        <button type="button" data-view="2d" aria-pressed="false">2D</button>
+      </div>
+      <span class="pill" id="mode" role="status">—</span>
+    </div>
+  </header>
+
+  <main class="hq">
+    <section class="card stage-card" aria-labelledby="h-floor">
+      <div class="row-between">
+        <h2 id="h-floor">Floor</h2>
+        <div class="btns">
+          <button type="button" id="start-all">Start all</button>
+          <button type="button" id="stop-all">Stop all</button>
+        </div>
+      </div>
+      <div class="stage" id="stage" aria-label="Agent HQ floor. Click an agent for details."></div>
+      <p class="sel" id="selected" aria-live="polite">Click an agent to see what it is doing.</p>
+    </section>
+
+    <section class="depts" id="depts" aria-label="Departments"></section>
+
+    <section class="card" aria-labelledby="h-tpl">
+      <h2 id="h-tpl">Templates</h2>
+      <p class="muted">Variable names only, never values. Copy, then fill the values on the target machine.</p>
+      <ul class="tpl-list" id="templates"></ul>
+      <div class="tpl-view" id="tpl-view" hidden>
+        <div class="row-between"><strong id="tpl-name"></strong><button type="button" id="tpl-copy">Copy</button></div>
+        <pre id="tpl-text"></pre>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="h-lan">
+      <h2 id="h-lan">LAN link → i5-7400</h2>
+      <p class="muted">Data only, HMAC-signed, outbound from this laptop. Setup: <code>deploy/lan/README.md</code>.</p>
+      <div class="btns">
+        <button type="button" id="lan-build">Build LAN payload</button>
+        <button type="button" id="lan-preview">Preview</button>
+        <button type="button" id="lan-sync">Queue LAN sync</button>
+      </div>
+      <p id="lan-msg" role="status"></p>
+      <pre id="lan-out" hidden></pre>
+    </section>
+  </main>
+
+  <script type="module" src="/hq.js"></script>
+</body>
+</html>

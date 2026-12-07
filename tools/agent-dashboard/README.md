@@ -50,3 +50,41 @@ python3 tools/agent-dashboard/log_event.py --queue build_hub "hub copy changed o
 - Things only you can do (Cloudflare and Plesk dashboards, typing a token into
   `deploy/core/.env`) stay in the One-Plan as **operator** tasks. The dashboard never asks
   for them.
+
+## Agent HQ (`/hq`)
+
+Open `http://127.0.0.1:8430/hq`. 14 original role agents work in four departments:
+Infrastructure, Software Development and Operations (3 each), and the Data Center Unit
+(2 Architect Engineers, 3 Senior Software Engineers).
+
+- **One process per department.** The dashboard starts `hq_worker.py --dept <id>` for each
+  department you start. A worker opens only its own `state/hq/<dept>/<dept>.db`. The
+  dashboard never opens these databases: it drops tasks into `state/hq/<dept>/inbox/`, writes
+  `control.json` (pause) or `stop`, and reads `status.json`.
+- **Fixed task kinds** (`hq_roster.TASK_KINDS`): `.env` template, JSON config, PowerShell
+  receiver template, status report, LAN payload. They only write files under
+  `state/hq/templates/<dept>/` (variable **names** only, with copy-paste deploy steps) or
+  `state/hq/dcu/outbox/latest.json`. No task runs a command.
+- **Local model (optional).** With the *Agent HQ: local-model note* flag on, status reports
+  get a short note from Ollama on a loopback URL (`HQ_OLLAMA_URL`, default
+  `http://127.0.0.1:11434`), `qwen2.5-coder:1.5b` or `0.5b` only, one call at a time across
+  all departments (`state/hq/llm.lock`).
+- **3D / 2D.** 3D uses Three.js r160, vendored in `vendor/` (MIT, `vendor/three.LICENSE`), so
+  the page keeps `script-src 'self'` and needs no CDN. *Auto* switches to 2D when WebGL is
+  missing or the 3D view stays under 20 FPS for 3 seconds; the *3D* / *2D* buttons force one
+  (remembered in this browser).
+- **LAN sync** to the i5-7400 is an approval-queue action (`lan_sync`), available only after
+  you turn on *Allow LAN sync*. It runs `lan_send.py`, which signs the Data Center Unit's
+  payload with HMAC and POSTs it to the PowerShell receiver. Setup and firewall steps:
+  `deploy/lan/README.md`.
+
+HTTP API (same token, Origin and Host checks as every other POST):
+
+| Method | Path | Does |
+|---|---|---|
+| GET | `/api/hq` | departments, agents, task kinds, templates, last payload |
+| POST | `/api/hq/<dept\|all>/start` · `stop` · `toggle` | start / stop the process, pause / resume |
+| POST | `/api/hq/<dept>/dispatch` `{kind, note}` | queue a task for that department |
+| GET | `/api/hq/template?dept=&name=` | a generated template (redacted) |
+| GET | `/api/hq/lan-preview` | what LAN sync would send (key shown as set/missing only) |
+| POST | `/api/hq/lan-sync` | add LAN sync to the approval queue |
