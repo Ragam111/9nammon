@@ -86,7 +86,8 @@ class Cli(unittest.TestCase):
         code, out, env = self.run_cli(f"TUNNEL_TOKEN=<{TOKEN}>\r\nLCA_ISSUANCE_SECRET=\r\n", "--fix")
         self.assertEqual(code, 0, out)
         self.assertEqual(fce.values(env.read_text())["TUNNEL_TOKEN"], TOKEN)
-        self.assertEqual(stat.S_IMODE(os.stat(env).st_mode), 0o600)
+        if os.name != "nt":  # POSIX file mode; Windows has no 0600 (the rest still runs there)
+            self.assertEqual(stat.S_IMODE(os.stat(env).st_mode), 0o600)
         self.assertTrue(env.with_name(".env.bak").exists())
         new_secret = fce.values(env.read_text())["LCA_ISSUANCE_SECRET"]
         self.assertNotIn(new_secret, out)

@@ -117,12 +117,14 @@ class AccountPlanTests(unittest.TestCase):
     def test_cli_sets_and_shows_a_plan_without_secrets(self):
         script = ROOT / "scripts" / "account_plan.py"
         out = subprocess.run([sys.executable, str(script), "--data-dir", str(self.root),
-                              "set", self.user, "paid"], capture_output=True, text=True, timeout=60)
+                              "set", self.user, "paid"], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn('"tier": "paid"', out.stdout)
         self.assertNotIn("lca_", out.stdout)
         bad = subprocess.run([sys.executable, str(script), "--data-dir", str(self.root),
-                              "set", self.user, "gold"], capture_output=True, text=True, timeout=60)
+                              "set", self.user, "gold"], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=60)
         self.assertEqual(bad.returncode, 2)
 
 

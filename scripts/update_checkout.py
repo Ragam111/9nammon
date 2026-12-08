@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -36,6 +38,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 QUICK = (["scripts/check_domain_boundary.py"], ["scripts/scan_secrets.py"])
 FULL = QUICK + (["-m", "unittest", "discover", "-s", "tests", "-q"],)
+# Read git and check output as UTF-8 whatever the console code page (cp1252/cp874 on Windows),
+# and make the child Pythons write UTF-8 to our pipes so a Thai/arrow print cannot crash them.
+TEXT = {"text": True, "encoding": "utf-8", "errors": "replace"}
+CHECK_ENV = {"PYTHONIOENCODING": "utf-8"}
 
 
 class Refused(RuntimeError):
@@ -47,7 +53,7 @@ class Failed(RuntimeError):
 
 
 def git(root: Path, *args: str, check: bool = True, strip: bool = True) -> str:
-    p = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+    p = subprocess.run(["git", "-C", str(root), *args], capture_output=True, **TEXT)
     if check and p.returncode != 0:
         raise Failed(f"git {' '.join(args)}: {(p.stderr or p.stdout).strip()}")
     return p.stdout.strip() if strip else p.stdout
@@ -57,7 +63,8 @@ def run_checks(where: Path, checks, log) -> None:
     for argv in checks:
         name = " ".join(argv)
         log(f"  check: {name}")
-        p = subprocess.run([sys.executable, *argv], cwd=where, capture_output=True, text=True)
+        p = subprocess.run([sys.executable, *argv], cwd=where, capture_output=True,
+                           env={**os.environ, **CHECK_ENV}, **TEXT)
         if p.returncode != 0:
             tail = "\n".join((p.stdout + p.stderr).strip().splitlines()[-15:])
             raise Failed(f"check failed: {name}\n{tail}")
@@ -84,6 +91,25 @@ def plan(root: Path, branch: str | None) -> dict:
             "commits": git(root, "log", "--oneline", f"{old}..{new}").splitlines() if old != new else []}
 
 
+def _clear_readonly_and_retry(func, path, _exc) -> None:
+    """rmtree error handler: Windows cannot delete read-only files (git's .git/objects/pack/*),
+    so clear the read-only bit and try once more. Anything else is left behind, not raised."""
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        func(path)
+    except OSError:
+        pass
+
+
+def remove_tree(path: Path) -> None:
+    if not path.exists():
+        return
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_clear_readonly_and_retry)
+    else:
+        shutil.rmtree(path, onerror=_clear_readonly_and_retry)
+
+
 def rehearse(root: Path, new: str, checks, log) -> None:
     tmp = Path(tempfile.mkdtemp(prefix="lca-rehearse-"))
     work = tmp / "tree"
@@ -94,7 +120,7 @@ def rehearse(root: Path, new: str, checks, log) -> None:
     finally:
         git(root, "worktree", "remove", "--force", str(work), check=False)
         git(root, "worktree", "prune", check=False)
-        shutil.rmtree(tmp, ignore_errors=True)
+        remove_tree(tmp)
 
 
 def dirty_tracked(root: Path) -> list[str]:
