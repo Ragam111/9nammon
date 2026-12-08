@@ -1,11 +1,4 @@
-import { AccessPanel } from "./components/AccessPanel";
-import { DevPortal } from "./components/DevPortal";
-import { Docs } from "./components/Docs";
-import { Download } from "./components/Download";
-import { Packages } from "./components/Packages";
-import { Platform } from "./components/Platform";
-import { Status } from "./components/Status";
-import { useId, useState } from "react";
+import { lazy, Suspense, useId, useState } from "react";
 import { coreApiBase } from "./lib/coreApi";
 import { saveKey } from "./lib/keyStore";
 import { type FxMode, type FxStyle, loadFxMode, loadFxStyle, saveFxMode, saveFxStyle } from "./lib/pixelScene";
@@ -13,9 +6,22 @@ import { isHomeRoute, isPlatformRoute, navigate, useRoute } from "./lib/router";
 import { subscriptionApiBase } from "./lib/subscriptionApi";
 import { SiteLayout } from "./layouts/SiteLayout";
 import { Home } from "./pages/Home";
-import { SignIn } from "./pages/SignIn";
-import { UiShowcase } from "./pages/UiShowcase";
-import { Workspace } from "./pages/Workspace";
+
+// Only the home page ships in the first bundle; every other route is its own chunk, fetched
+// when someone opens it. Keeps the first load small on low-end phones and laptops.
+const AccessPanel = lazy(() => import("./components/AccessPanel").then((m) => ({ default: m.AccessPanel })));
+const DevPortal = lazy(() => import("./components/DevPortal").then((m) => ({ default: m.DevPortal })));
+const Docs = lazy(() => import("./components/Docs").then((m) => ({ default: m.Docs })));
+const Download = lazy(() => import("./components/Download").then((m) => ({ default: m.Download })));
+const Packages = lazy(() => import("./components/Packages").then((m) => ({ default: m.Packages })));
+const Platform = lazy(() => import("./components/Platform").then((m) => ({ default: m.Platform })));
+const Status = lazy(() => import("./components/Status").then((m) => ({ default: m.Status })));
+const SignIn = lazy(() => import("./pages/SignIn").then((m) => ({ default: m.SignIn })));
+const UiShowcase = lazy(() => import("./pages/UiShowcase").then((m) => ({ default: m.UiShowcase })));
+const Workspace = lazy(() => import("./pages/Workspace").then((m) => ({ default: m.Workspace })));
+
+/** Keeps the footer below the fold while a route chunk loads, so it does not jump into view and back. */
+const routeFallback = <div className="min-h-screen" aria-busy="true" />;
 
 const CORE_APP_URL = (import.meta.env.VITE_CORE_APP_URL ?? "").trim();
 const CORE_API = coreApiBase(import.meta.env.VITE_CORE_API_URL);
@@ -39,7 +45,12 @@ export function App() {
   };
 
   // The workspace owns the whole viewport (sidebar + chat), like a chat app.
-  if (route === "new") return <Workspace coreBase={CORE_API} coreAppUrl={CORE_APP_URL} />;
+  if (route === "new")
+    return (
+      <Suspense fallback={null}>
+        <Workspace coreBase={CORE_API} coreAppUrl={CORE_APP_URL} />
+      </Suspense>
+    );
 
   const scenerySelect = isHomeRoute(route) ? (
     <ScenerySelect
@@ -74,6 +85,7 @@ export function App() {
 
   return (
     <SiteLayout route={route} coreBase={CORE_API} extra={scenerySelect} footerExtra={footerControls}>
+      <Suspense fallback={routeFallback}>
       {route === "download" && <Download repo={RELEASE_REPO} />}
       {route === "docs" && <Docs coreBase={CORE_API} />}
       {route === "status" && <Status coreBase={CORE_API} />}
@@ -100,6 +112,7 @@ export function App() {
           section={route === "pricing" ? "pricing" : undefined}
         />
       )}
+      </Suspense>
     </SiteLayout>
   );
 }
