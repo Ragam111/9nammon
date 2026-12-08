@@ -177,3 +177,24 @@ test("a long chat says when older messages were left out of the model's context"
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("context-note")).toContainText("ข้อความเก่า 6 ข้อความ");
 });
+
+test.describe("streaming node", () => {
+  test.use({ core: { health: "ok", chat: "ok", sent: [], streamPaceMs: 250, dropped: 6 } });
+  test("the answer appears piece by piece, then the final line fills quota and the context note", async ({ page, core }, info) => {
+    await signedIn(page);
+    const bar = page.getByRole("progressbar", { name: "5 ชั่วโมง" });
+    if (info.project.name !== "phone") await expect(bar).toHaveAttribute("aria-valuenow", "1");
+    await input(page).fill("stream me");
+    await input(page).press("Enter");
+    const live = page.getByTestId("stream-reply");
+    await expect(live).toContainText("ได้รับ");
+    expect(await live.innerText(), "the first pieces show before the whole answer").not.toContain('print("hi")');
+    await expect(live).toHaveCount(0);
+    const answer = page.getByRole("article", { name: "LCA" });
+    await expect(answer).toContainText("ได้รับแล้ว: stream me");
+    await expect(answer.getByRole("button", { name: "คัดลอก" })).toBeVisible();
+    await expect(page.getByTestId("context-note")).toContainText("ข้อความเก่า 6 ข้อความ");
+    if (info.project.name !== "phone") await expect(bar).toHaveAttribute("aria-valuenow", "7");
+    expect((core.sent?.[0] as { stream?: boolean }).stream).toBe(true);
+  });
+});

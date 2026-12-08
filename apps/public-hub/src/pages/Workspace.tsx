@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AccessPanel } from "../components/AccessPanel";
 import { type Attachment, withAttachments } from "../lib/attach";
-import { type ChatMessage, checkKey, contextNote, type Identity, sendChat } from "../lib/coreApi";
+import { type ChatMessage, checkKey, contextNote, type Identity, sendChatStream } from "../lib/coreApi";
 import { clearHandoff, PROMPT_CHIPS, peekHandoff } from "../lib/handoff";
 import { append, type Conversation, loadHistory, newConversation, saveHistory, upsert } from "../lib/history";
 import { clearKey, loadKey, saveKey } from "../lib/keyStore";
@@ -51,6 +51,7 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
   const [draft, setDraft] = useState(peekHandoff); // text from the home page box, cleared below
   const [files, setFiles] = useState<Attachment[]>([]);
   const [sending, setSending] = useState(false);
+  const [streamed, setStreamed] = useState(""); // the answer so far while it streams in
   const [chatError, setChatError] = useState("");
   const [fitNote, setFitNote] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(loadSidebarOpen); // desktop
@@ -90,12 +91,12 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
   useEffect(() => {
     saveHistory(history);
   }, [history]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll when a message or the spinner appears
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll when a message, the spinner or a streamed piece appears
   useEffect(() => {
     // braces matter: newer browsers return a Promise from scrollIntoView, and React would
     // call whatever an effect returns as its cleanup.
     endRef.current?.scrollIntoView({ block: "end" });
-  }, [current.messages.length, sending]);
+  }, [current.messages.length, sending, streamed]);
 
   const listed = useMemo(
     () => filterConversations([...history].sort((a, b) => b.updated - a.updated), query),
@@ -164,8 +165,9 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
     setFiles([]);
     setChatError("");
     setSending(true);
-    const result = await sendChat(coreBase, key, withUser.messages as ChatMessage[], undefined, undefined, model);
+    const result = await sendChatStream(coreBase, key, withUser.messages as ChatMessage[], setStreamed, undefined, undefined, model);
     setSending(false);
+    setStreamed("");
     if (result.kind === "ok") {
       setRemaining(result.remaining);
       if (result.quota) setQuota(result.quota);
@@ -322,7 +324,12 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
                   // biome-ignore lint/suspicious/noArrayIndexKey: messages are append-only
                   <Message key={i} message={m} />
                 ))}
-                {sending && (
+                {sending && streamed && (
+                  <div data-testid="stream-reply" aria-busy="true">
+                    <Message message={{ role: "assistant", content: streamed }} />
+                  </div>
+                )}
+                {sending && !streamed && (
                   <p className="flex items-center gap-2 text-sm text-muted" role="status">
                     <span aria-hidden="true" className="size-2 animate-pulse rounded-full bg-brand" />
                     LCA กำลังคิด… (เครื่องรันบน CPU อาจใช้เวลาสักครู่)

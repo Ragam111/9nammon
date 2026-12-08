@@ -39,7 +39,10 @@ What it does, per request:
    keys. The server has a fixed pool of ``LCA_MAX_WORKERS`` threads (default 32) plus a
    short queue; past that a caller gets an immediate 503. Only the small models
    in ``CHAT_MODELS`` are accepted, with one context size and a bounded answer
-   so a reply finishes inside Cloudflare's 100 s window.
+   so a reply finishes inside Cloudflare's 100 s window. ``"stream": true`` in the chat body
+   (opt-in) answers ``application/x-ndjson`` in HTTP/1.1 chunks after the same gates:
+   ``{"delta"}`` lines, then one line with the usual reply fields plus ``usage`` and ``done``
+   (or ``{"error", "done"}`` with the quota released). The slot is held until the stream ends.
 7. CORS: only origins in ``LCA_CORS_ORIGINS`` (default: https://lcacode.com,
    https://www.lcacode.com; chat.lcacode.com is retired) may call ``/api/*`` from a
    browser. Cross-origin calls never use the ``lca_sid`` cookie: the key must come
@@ -404,6 +407,7 @@ class Gateway:
         self.dev_attempts = Attempts(DEV_ATTEMPTS, ACCESS_WINDOW_S)
         self.dev_user_attempts = Attempts(DEV_USER_ATTEMPTS, ACCESS_WINDOW_S)
         self.generate = model_backend.generate
+        self.stream_events = model_backend.stream_events   # /api/chat with "stream": true
         self.chat_models = CHAT_MODELS
         self.default_model = CHAT_MODELS[0]
         self.models_record = None             # validated data/models.json, for /api/whoami model_info
@@ -818,6 +822,13 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                 return self._json(503, {"error": "busy", "detail": "the node is answering someone else"})
             token = object()
             gw.slot_started[token] = time.monotonic()
+            if data.get("stream") is True:   # opt-in NDJSON; the slot is held until the stream ends
+                try:
+                    return self._chat_stream(ident, model, messages, params, options, fitted,
+                                             reservation, quota, remaining, refund)
+                finally:
+                    gw.slot_started.pop(token, None)
+                    gw.chat_slots.release()
             try:
                 reply = gw.generate(gw.project_root, model, messages, params["num_ctx"], options)
             except Exception as exc:  # noqa: BLE001 — any model failure is a clean 502, never a dropped socket
@@ -861,6 +872,109 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                     org_store.refund_quota(gw.project_root, key_id)
                     return gw.audit.write("warn", "chat not delivered (write failed); quota refunded")
                 return refund("write failed")
+
+        def _chat_stream(self, ident, model, messages, params, options, fitted,
+                         reservation, quota, remaining, refund):
+            """``"stream": true``: every gate already passed and the slot is held by the caller.
+            Writes ``application/x-ndjson`` in HTTP/1.1 chunks, one ``{"delta"}`` line per piece,
+            then one final line with the non-stream reply's fields plus ``usage`` and ``done``.
+            A model failure before the first piece is the normal 502 JSON; after it, a final
+            ``{"error", "done"}`` line, and the reservation is released either way. A caller who
+            hangs up stops the model; what was produced is settled (nothing produced: released)."""
+            events = gw.stream_events(gw.project_root, model, messages, params["num_ctx"], options)
+            deadline = time.monotonic() + model_backend.OLLAMA_TIMEOUT_S
+            try:
+                first = next(events)
+            except Exception as exc:  # noqa: BLE001 — incl. StopIteration: nothing sent yet, a clean 502
+                events.close()
+                refund(f"model {type(exc).__name__}")
+                return self._json(502, {"error": "model_unavailable", "model": model})
+
+            def emit(obj: dict):
+                line = json.dumps(obj, ensure_ascii=False).encode("utf-8", "replace") + b"\n"
+                self.wfile.write(b"%X\r\n%s\r\n" % (len(line), line))
+
+            parts, usage, failed, gone = [], None, None, False
+            try:
+                self.send_response(200)
+                for k, v in {"Content-Type": "application/x-ndjson; charset=utf-8",
+                             "Transfer-Encoding": "chunked", "Cache-Control": "no-store",
+                             "X-Accel-Buffering": "no", "X-Content-Type-Options": "nosniff",
+                             "Referrer-Policy": "same-origin", **getattr(self, "_cors", {})}.items():
+                    self.send_header(k, v)
+                self.end_headers()
+            except OSError:
+                gone = True
+            ev = first
+            while not gone:
+                kind, value = ev
+                if kind == "done":
+                    usage = value if isinstance(value, dict) else {}
+                    break
+                if kind == "delta" and isinstance(value, str) and value:
+                    parts.append(value)
+                    try:
+                        emit({"delta": value})
+                    except OSError:
+                        gone = True
+                        break
+                if time.monotonic() > deadline:
+                    failed = "deadline"
+                    break
+                try:
+                    ev = next(events)
+                except StopIteration:
+                    failed = "ended early"
+                    break
+                except Exception as exc:  # noqa: BLE001 — reported in the final line
+                    failed = type(exc).__name__
+                    break
+            events.close()   # stops reading from the model (closes the Ollama connection)
+            if gone or failed:
+                self.close_connection = True
+            if gone and not parts:
+                return refund("caller hung up")
+            if failed:
+                refund(f"model {failed}")
+                try:
+                    emit({"error": "model_unavailable", "model": model, "done": True})
+                    self.wfile.write(b"0\r\n\r\n")
+                except OSError:
+                    pass
+                return None
+            text = "".join(parts)
+            if gone:   # hung up mid-answer: charge the prompt and what was produced (estimated)
+                usage = {"prompt_tokens": fitted["prompt_tokens"],
+                         "completion_tokens": chat_context.estimate_tokens(text)}
+            credit = None
+            if reservation is not None:
+                try:
+                    settled = org_store.quota_settle(gw.project_root, reservation, ident.get("username"),
+                                                     ident.get("tier"), model, usage,
+                                                     credit_satang_per_1k=gw.credit_price)
+                    quota, credit = settled["quota"], settled.get("credit")
+                except Exception:  # noqa: BLE001 — metering must not break the answer
+                    gw.audit.write("warn", "usage settle failed")
+            if gone:
+                gw.audit.write("warn", "chat stream: caller hung up; the produced part was settled")
+                return None
+            body = {"reply": text, "model": model, "remaining": remaining,
+                    "context": {"num_ctx": params["num_ctx"], "prompt_tokens": fitted["prompt_tokens"],
+                                "dropped_messages": fitted["dropped"],
+                                "shortened_messages": fitted["shortened"]},
+                    "usage": {"prompt_tokens": usage.get("prompt_tokens"),
+                              "completion_tokens": usage.get("completion_tokens")}}
+            if quota is not None:
+                body["quota"] = quota
+            if credit is not None:
+                body["credit"] = credit
+            body["done"] = True
+            try:
+                emit(body)
+                self.wfile.write(b"0\r\n\r\n")
+            except OSError:   # the text was already delivered; the settle stands
+                self.close_connection = True
+            return None
 
         # ---- F5b: Google accounts on the hub ----
         def _to_hub(self, fragment: dict):

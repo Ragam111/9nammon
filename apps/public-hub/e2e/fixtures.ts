@@ -23,6 +23,11 @@ export interface FakeCore {
   creditPrice?: number;
   /** PR-B: the gateway reports this many older messages left out of the model's context. */
   dropped?: number;
+  /**
+   * Answer `"stream": true` chats as NDJSON like a streaming node (deltas, then the final line),
+   * paced in the page at this many ms per line. Unset: plain JSON, like an older node.
+   */
+  streamPaceMs?: number;
   /** Hold POST /api/account/session this long (ms), to see the "please wait" screen. */
   slowSession?: number;
   /** Server-side account state, kept across page loads within a test. */
@@ -59,10 +64,34 @@ const QUOTA = {
   daily_requests: { used: 3, limit: 100, percent: 3, resets_at: "2026-12-08T00:00:00+07:00" },
   plan: { tier: "free", scope: "account", bonus: { granted: 5000000, remaining: 5000000 } },
 };
+/** The quota a streamed answer's final line carries: 5-hour window at 7%, so the bar visibly moves. */
+const STREAMED_QUOTA = { ...QUOTA, burst: { ...QUOTA.burst, used: 14000, percent: 7 } };
 
 /** Answer the fake core and GitHub from inside the test; block anything else off-site. */
 export async function fakeNetwork(page: Page, core: FakeCore = { health: "ok" }) {
   const cors = { "access-control-allow-origin": "*", "content-type": "application/json" };
+  if (core.streamPaceMs !== undefined) {
+    // page.route answers a body in one piece; re-deliver NDJSON line by line, like a slow node.
+    await page.addInitScript((pace: number) => {
+      const original = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const res = await original(input, init);
+        if (!(res.headers.get("content-type") ?? "").startsWith("application/x-ndjson")) return res;
+        const lines = (await res.text()).split("\n").filter(Boolean);
+        const enc = new TextEncoder();
+        const body = new ReadableStream<Uint8Array>({
+          async start(c) {
+            for (const line of lines) {
+              await new Promise((r) => setTimeout(r, pace));
+              c.enqueue(enc.encode(`${line}\n`));
+            }
+            c.close();
+          },
+        });
+        return new Response(body, { status: res.status, headers: res.headers });
+      };
+    }, core.streamPaceMs);
+  }
   await page.route(`${CORE}/**`, async (route) => {
     const url = new URL(route.request().url());
     if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: { ...cors, "access-control-allow-headers": "*" } });
@@ -135,16 +164,25 @@ export async function fakeNetwork(page: Page, core: FakeCore = { health: "ok" })
           body: JSON.stringify({ error: "quota", quota: { ...QUOTA, blocked_by: "burst" } }),
         });
       const last = body.messages.at(-1).content as string;
-      return route.fulfill({
-        status: 200,
-        headers: cors,
-        body: JSON.stringify({
-          reply: `ได้รับแล้ว: ${last.split("\n")[0]}\n\n\`\`\`python\nprint("hi")\n\`\`\``,
-          model: body.model ?? "qwen2.5-coder:1.5b",
-          quota: QUOTA,
-          context: { num_ctx: 8192, prompt_tokens: 900, dropped_messages: core.dropped ?? 0, shortened_messages: 0 },
-        }),
-      });
+      const answer = {
+        reply: `ได้รับแล้ว: ${last.split("\n")[0]}\n\n\`\`\`python\nprint("hi")\n\`\`\``,
+        model: body.model ?? "qwen2.5-coder:1.5b",
+        quota: QUOTA,
+        context: { num_ctx: 8192, prompt_tokens: 900, dropped_messages: core.dropped ?? 0, shortened_messages: 0 },
+      };
+      if (core.streamPaceMs !== undefined && body.stream === true) {
+        const pieces = answer.reply.match(/[\s\S]{1,6}/g) ?? [];
+        const lines = [
+          ...pieces.map((delta) => JSON.stringify({ delta })),
+          JSON.stringify({ ...answer, quota: STREAMED_QUOTA, usage: { prompt_tokens: 900, completion_tokens: 20 }, done: true }),
+        ];
+        return route.fulfill({
+          status: 200,
+          headers: { ...cors, "content-type": "application/x-ndjson; charset=utf-8" },
+          body: `${lines.join("\n")}\n`,
+        });
+      }
+      return route.fulfill({ status: 200, headers: cors, body: JSON.stringify(answer) });
     }
     return route.fulfill({ status: 404, headers: cors, body: "{}" });
   });

@@ -27,6 +27,7 @@ import json
 import os
 import socket
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -102,6 +103,21 @@ class Backend:
         ผู้เรียกจึงเขียนโค้ดทางเดียว (วนรับ chunk) ใช้ได้กับทุก backend"""
         yield self.generate(model, messages, num_ctx, options)
 
+    def stream_events(self, model: str, messages: list, num_ctx: int = 8192,
+                      options: Optional[dict] = None):
+        """Chat answer as events: ``("delta", str)`` per piece, then one ``("done", usage)``.
+
+        ``usage`` is ``{"prompt_tokens", "completion_tokens"}`` from the backend, or ``{}``.
+        Default for backends that cannot stream: one delta with the whole answer. Raises
+        BackendError (or the backend's own error) on failure; closing the generator stops
+        reading from the backend."""
+        reply = self.generate(model, messages, num_ctx, options)
+        if not isinstance(reply, str):
+            raise BackendError("backend reply is not text")
+        if reply:
+            yield ("delta", str(reply))
+        yield ("done", dict(getattr(reply, "usage", None) or {}))
+
 
 class OllamaBackend(Backend):
     """ของที่พิสูจน์แล้ววันนี้ — ห่อ call_ollama เดิม (local 127.0.0.1:11434)"""
@@ -161,6 +177,54 @@ class OllamaBackend(Backend):
                         yield content
         except urllib.error.URLError as e:
             raise BackendError(f"stream จาก Ollama ไม่สำเร็จ: {e}") from e
+
+    def stream_events(self, model, messages, num_ctx=8192, options=None, timeout_s=None):
+        """Ollama ``/api/chat`` with ``"stream": true``: yield ``("delta", text)`` per NDJSON line,
+        then ``("done", usage)`` from the final line (``prompt_eval_count`` / ``eval_count``).
+
+        ``timeout_s`` (default OLLAMA_TIMEOUT_S) is an overall deadline for the whole answer, so a
+        streamed chat ends before Cloudflare's 100 s just like ``generate``. Closing the generator
+        (caller hung up) closes the connection to Ollama, which stops the generation."""
+        limit = OLLAMA_TIMEOUT_S if timeout_s is None else float(timeout_s)
+        deadline = time.monotonic() + limit
+        opts = get_tuning_options(num_ctx)
+        if options:
+            opts.update(options)
+        payload = with_keep_alive({"model": model, "messages": messages, "stream": True, "options": opts})
+        req = urllib.request.Request(
+            OLLAMA_URL,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=limit) as resp:
+                for raw_line in resp:
+                    if time.monotonic() > deadline:
+                        raise BackendError("Ollama ตอบไม่ทันเวลา (deadline)")
+                    line = raw_line.decode("utf-8", "replace").strip()
+                    if not line:
+                        continue
+                    try:
+                        chunk = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(chunk, dict):
+                        continue
+                    if chunk.get("error"):
+                        raise BackendError("Ollama ตอบ error กลางสตรีม")
+                    message = chunk.get("message")
+                    content = message.get("content") if isinstance(message, dict) else None
+                    if isinstance(content, str) and content:
+                        yield ("delta", content)
+                    if chunk.get("done"):
+                        yield ("done", ollama_token_counts(chunk))
+                        return
+        except BackendError:
+            raise
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            # ต่อไม่ได้ / HTTP error / socket timeout / Ollama ถูก kill กลางคำตอบ
+            raise BackendError(f"stream จาก Ollama ไม่สำเร็จ: {type(e).__name__}") from e
+        raise BackendError("Ollama ปิดสตรีมก่อนจบคำตอบ")
 
 
 class OpenAICompatBackend(Backend):
@@ -267,6 +331,13 @@ def generate_stream(project_root, model, messages, num_ctx: int = 8192,
                     options: Optional[dict] = None):
     """สะดวก: เลือก backend ตาม config แล้ว stream — yield คำตอบทีละ chunk"""
     yield from get_backend(project_root).generate_stream(model, messages, num_ctx, options)
+
+
+def stream_events(project_root, model, messages, num_ctx: int = 8192,
+                  options: Optional[dict] = None):
+    """สะดวก: เลือก backend ตาม config แล้ว stream เป็น event (``("delta", str)`` ... ``("done", usage)``)
+    — ทางที่ gateway ใช้ตอบ ``/api/chat`` แบบ ``"stream": true``"""
+    yield from get_backend(project_root).stream_events(model, messages, num_ctx, options)
 
 
 # ---------- Settings: ตั้งค่า/เสียบ cloud GPU ผ่าน OpenAI-compatible adapter ----------
