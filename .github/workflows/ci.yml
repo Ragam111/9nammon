@@ -33,6 +33,35 @@ jobs:
       - name: Unit tests
         run: python -m unittest discover -s tests -v
 
+  # The operator's checkout is on Windows: scripts/update_checkout.py rehearses every update by
+  # running these same checks there. This job is the Windows proof; it does not gate the others.
+  windows-tests:
+    name: Unit tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      # Same as update_checkout.py gives its checks: UTF-8 pipes. Not PYTHONUTF8, so a file opened
+      # without encoding= still fails here the way it would on the operator's code page.
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Domain boundary (Domain A / Domain B)
+        run: python scripts/check_domain_boundary.py
+
+      - name: Secret scan (tracked files)
+        run: python scripts/scan_secrets.py
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+
   backend-frontend:
     name: Backend-frontend (tests, lint, E2E)
     runs-on: ubuntu-latest

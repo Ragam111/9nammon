@@ -23,6 +23,7 @@ esac
 """
 
 
+@unittest.skipIf(os.name == "nt", "watchdog_core.sh is a Linux/WSL cron script (bash, flock, POSIX PATH)")
 @unittest.skipUnless(shutil.which("bash") and shutil.which("flock"), "needs bash and flock")
 class WatchdogTests(unittest.TestCase):
     def run_once(self, state, tunnel="ready", *args):

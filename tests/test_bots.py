@@ -129,7 +129,7 @@ class AgentWorkspaceTest(unittest.TestCase):
 
     def test_workspace_created_under_agent_workspace(self):
         ws = bots._agent_workspace(self.tmp, ".")
-        self.assertTrue(str(ws).startswith(str(self.tmp)))
+        self.assertTrue(str(ws).startswith(str(self.tmp.resolve())))  # 8.3 names on Windows
         self.assertIn("agent_workspace", str(ws))
 
     def test_workspace_traversal_rejected(self):

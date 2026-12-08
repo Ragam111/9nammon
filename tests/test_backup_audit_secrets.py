@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import importlib.util
+import os
 import sqlite3
 import subprocess
 import sys
@@ -51,7 +52,8 @@ class BackupTests(unittest.TestCase):
     def test_round_trip_restores_both_stores(self):
         path = backup.create(self.root, self.out, PASS)
         self.assertTrue(path.name.startswith("lca-backup-") and path.suffix == ".lcabak")
-        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":  # POSIX file mode; Windows has no 0600 (the rest still runs there)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         blob = path.read_bytes()
         self.assertTrue(blob.startswith(backup.MAGIC))
         self.assertNotIn(b"row1", blob)  # encrypted, not just zipped
@@ -158,8 +160,9 @@ class BackupTests(unittest.TestCase):
 
 class ScriptTests(unittest.TestCase):
     def test_backup_script_refuses_public_folders_and_has_valid_syntax(self):
-        script = (ROOT / "scripts" / "backup_data.sh").read_text()
-        subprocess.run(["bash", "-n", str(ROOT / "scripts" / "backup_data.sh")], check=True)
+        script = (ROOT / "scripts" / "backup_data.sh").read_text(encoding="utf-8")
+        if os.name != "nt":  # a Linux cron script; on Windows `bash` may be WSL's, which cannot take a C:\ path
+            subprocess.run(["bash", "-n", str(ROOT / "scripts" / "backup_data.sh")], check=True)
         self.assertIn("*/httpdocs/*", script)
         self.assertIn("private/lca-backups", script)
         self.assertIn("-e LCA_BACKUP_PASSPHRASE)", script)  # the name is passed, never the value

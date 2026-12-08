@@ -76,23 +76,29 @@ def connect_raw(path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     fresh = not path.exists() or path.stat().st_size == 0
     conn = sqlite3.connect(str(path), timeout=5.0, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    if fresh:
-        conn.execute("PRAGMA page_size=4096")
-        conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA busy_timeout=5000")
-    conn.execute("PRAGMA temp_store=MEMORY")
-    conn.execute("PRAGMA cache_size=-8000")
-    conn.execute("PRAGMA mmap_size=67108864")
-    conn.execute("PRAGMA journal_size_limit=16777216")
-    skip_close_checkpoint(conn)
     try:
-        conn.create_function("lca_seg", 1, seg, deterministic=True)
-    except TypeError:  # pragma: no cover - very old sqlite bindings
-        conn.create_function("lca_seg", 1, seg)
+        conn.row_factory = sqlite3.Row
+        if fresh:
+            conn.execute("PRAGMA page_size=4096")
+            conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA temp_store=MEMORY")
+        conn.execute("PRAGMA cache_size=-8000")
+        conn.execute("PRAGMA mmap_size=67108864")
+        conn.execute("PRAGMA journal_size_limit=16777216")
+        skip_close_checkpoint(conn)
+        try:
+            conn.create_function("lca_seg", 1, seg, deterministic=True)
+        except TypeError:  # pragma: no cover - very old sqlite bindings
+            conn.create_function("lca_seg", 1, seg)
+    except BaseException:
+        # A corrupt file opens fine and fails on the first PRAGMA. Close it here: an open
+        # handle keeps lca.db locked on Windows (no restore, no cleanup) until GC runs.
+        conn.close()
+        raise
     return conn
 
 
@@ -278,10 +284,14 @@ def ensure_ready(project_root) -> Path:
 def connect_light(path) -> sqlite3.Connection:
     """Connection for a db that is already migrated (WAL is persistent in the file)."""
     conn = sqlite3.connect(str(path), timeout=5.0, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=5000")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    skip_close_checkpoint(conn)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        skip_close_checkpoint(conn)
+    except BaseException:
+        conn.close()  # see connect_raw: never leave a handle open on a failed open
+        raise
     return conn
 
 

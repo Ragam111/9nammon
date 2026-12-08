@@ -88,7 +88,7 @@ def check_domain_a() -> list[str]:
     root = DOMAIN_A.resolve()
     for f in _a_files():
         text = f.read_text(encoding="utf-8")
-        rel = Path("apps/public-hub") / f.relative_to(DOMAIN_A)
+        rel = (Path("apps/public-hub") / f.relative_to(DOMAIN_A)).as_posix()  # same report on Windows
         for m in IMPORT_RE.finditer(text):
             spec = next(g for g in m.groups() if g)
             if spec.startswith("."):
@@ -131,7 +131,7 @@ def check_domain_b() -> list[str]:
             continue
         for lineno, line in enumerate(f.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             if needle.search(line):
-                errors.append(f"B1 {f.relative_to(ROOT)}:{lineno}: references Domain A")
+                errors.append(f"B1 {f.relative_to(ROOT).as_posix()}:{lineno}: references Domain A")
     return errors
 
 

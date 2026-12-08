@@ -175,7 +175,7 @@ def run_cmd(cmd: list[str]) -> tuple[int, str, float]:
     started = time.time()
     try:
         p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=CMD_TIMEOUT_S,
-                           stdin=subprocess.DEVNULL)
+                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
         code, out = p.returncode, (p.stdout or "") + (p.stderr or "")
     except FileNotFoundError as exc:
         code, out = 127, f"not installed: {exc.filename}"
@@ -190,7 +190,8 @@ def run_cmd(cmd: list[str]) -> tuple[int, str, float]:
 def git_state() -> dict:
     def git(*args: str) -> str:
         try:
-            return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, timeout=10).stdout.strip()
+            return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, timeout=10,
+                                  encoding="utf-8", errors="replace").stdout.strip()
         except (OSError, subprocess.TimeoutExpired):
             return ""
     status = [line for line in git("status", "--porcelain").splitlines() if line]

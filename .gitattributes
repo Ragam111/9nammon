@@ -1,2 +1,5 @@
 # Shell scripts run inside Linux containers: keep LF even on Windows checkouts
 *.sh text eol=lf
+# Vendored three.js is pinned by its SHA-256 (tests/test_agent_hq.py): serve the exact upstream
+# bytes, not a CRLF copy made by core.autocrlf on a Windows checkout
+tools/agent-dashboard/vendor/*.js text eol=lf

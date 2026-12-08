@@ -2,10 +2,13 @@
 
 import importlib.util
 import os
+import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("update_checkout", ROOT / "scripts" / "update_checkout.py")
@@ -132,6 +135,71 @@ class UpdateCheckoutTests(unittest.TestCase):
         self.assertEqual(self.run_uc("--apply"), 2)
         self.assertEqual(self.head(), before)
         self.assertIn("fast-forward", self.lines[-1])
+
+
+class WindowsBehaviourTests(unittest.TestCase):
+    """What breaks on the operator's Windows checkout, simulated on any OS."""
+
+    def test_remove_tree_clears_read_only_files_like_windows_needs(self):
+        # Windows refuses to delete a read-only file (git marks .git/objects/pack/* read-only).
+        # Simulate that refusal here, then check the handler clears the bit and the tree goes.
+        real_unlink = os.unlink
+
+        def windows_unlink(path, *, dir_fd=None):
+            if not os.stat(path, dir_fd=dir_fd).st_mode & stat.S_IWRITE:
+                raise PermissionError(13, "Access is denied", path)
+            real_unlink(path, dir_fd=dir_fd)
+
+        with tempfile.TemporaryDirectory() as d:
+            tree = Path(d) / "lca-rehearse-x"
+            pack = tree / "tree" / ".git" / "objects" / "pack"
+            pack.mkdir(parents=True)
+            for name in ("pack-1.pack", "pack-1.idx"):
+                (pack / name).write_bytes(b"x")
+                os.chmod(pack / name, stat.S_IREAD)
+            with mock.patch.object(os, "unlink", windows_unlink):
+                with self.assertRaises(PermissionError):  # what ignore_errors=True used to swallow
+                    windows_unlink(pack / "pack-1.idx")
+                uc.remove_tree(tree)
+            self.assertFalse(tree.exists())
+
+    def test_remove_tree_never_raises(self):
+        with tempfile.TemporaryDirectory() as d:
+            uc.remove_tree(Path(d) / "missing")  # nothing there: no error
+            tree = Path(d) / "t"
+            tree.mkdir()
+            (tree / "f").write_text("x", encoding="utf-8")
+            with mock.patch.object(os, "unlink", side_effect=PermissionError(13, "in use")):
+                uc.remove_tree(tree)  # a file another process holds open is left, not raised
+
+    def test_checks_get_a_utf8_pipe_and_a_spaced_interpreter_path_stays_one_argument(self):
+        seen = {}
+
+        def fake_run(argv, **kw):
+            seen.update(argv=argv, **kw)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        spaced = r"C:\Program Files\Python312\python.exe"
+        with mock.patch.object(uc.subprocess, "run", fake_run), mock.patch.object(uc.sys, "executable", spaced):
+            uc.run_checks(Path("."), (["-m", "unittest"],), lambda _m: None)
+        self.assertEqual(seen["argv"], [spaced, "-m", "unittest"])
+        self.assertNotIn("shell", seen)
+        self.assertEqual(seen["env"]["PYTHONIOENCODING"], "utf-8")
+        self.assertEqual((seen["encoding"], seen["errors"]), ("utf-8", "replace"))
+
+    def test_failing_check_with_thai_output_reports_its_tail(self):
+        # The child writes UTF-8 (PYTHONIOENCODING) and we decode UTF-8, whatever the code page.
+        argv = ["-c", "import sys; print('\\u0e17\\u0e14\\u0e2a\\u0e2d\\u0e1a \\u2192 fail'); sys.exit(1)"]
+        with self.assertRaises(uc.Failed) as cm:
+            uc.run_checks(Path("."), (argv,), lambda _m: None)
+        self.assertIn("\u0e17\u0e14\u0e2a\u0e2d\u0e1a \u2192 fail", str(cm.exception))
+
+    def test_check_failure_with_crlf_output_keeps_clean_lines(self):
+        argv = ["-c", "import sys; sys.stdout.buffer.write(b'one\\r\\ntwo\\r\\n'); sys.exit(1)"]
+        with self.assertRaises(uc.Failed) as cm:
+            uc.run_checks(Path("."), (argv,), lambda _m: None)
+        self.assertNotIn("\r", str(cm.exception))
+        self.assertTrue(str(cm.exception).endswith("one\ntwo"))
 
 
 if __name__ == "__main__":
