@@ -49,7 +49,11 @@ Rules for every Claude session and subagent in this repo. Read this first.
 - Before changing `deploy/core/compose.yml`, tunnel ingress, CORS, or Access Key
   auth: present 3 options with files and risks, and wait for a choice.
 - Work on a branch and open a draft PR. Merge only after the operator writes
-  "merge #N".
+  "merge #N", except in the autonomous loop the operator turned on (2026-12-08):
+  the manager session may merge a PR it or its agents opened when the checks in
+  "Done means" pass locally, CI is green on the head, and the PR does not touch
+  `deploy/core/compose.yml`, tunnel ingress, CORS or Access Key auth (those still
+  wait for the operator's choice of 3 options).
 - Done means, with the output shown:
   - `python3 -m unittest discover -s tests` passes
   - `python3 scripts/check_domain_boundary.py` passes
