@@ -195,7 +195,7 @@ class WindowsBehaviourTests(unittest.TestCase):
         self.assertIn("\u0e17\u0e14\u0e2a\u0e2d\u0e1a \u2192 fail", str(cm.exception))
 
     def test_check_failure_with_crlf_output_keeps_clean_lines(self):
-        argv = ["-c", "import sys; sys.stdout.write('one\\r\\ntwo\\r\\n'); sys.exit(1)"]
+        argv = ["-c", "import sys; sys.stdout.buffer.write(b'one\\r\\ntwo\\r\\n'); sys.exit(1)"]
         with self.assertRaises(uc.Failed) as cm:
             uc.run_checks(Path("."), (argv,), lambda _m: None)
         self.assertNotIn("\r", str(cm.exception))

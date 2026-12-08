@@ -25,7 +25,6 @@ import argparse
 import http.client
 import importlib.util
 import json
-import resource
 import sys
 import tempfile
 import threading
@@ -56,6 +55,12 @@ def jain(values: list[int]) -> float:
 
 
 def _rss_mb() -> float:
+    try:
+        import resource  # POSIX only
+    except ImportError:  # Windows: peak working set from psutil (in requirements.txt)
+        import psutil
+        info = psutil.Process().memory_info()
+        return getattr(info, "peak_wset", info.rss) / (1024 * 1024)
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return peak / 1024 if sys.platform != "darwin" else peak / (1024 * 1024)
 

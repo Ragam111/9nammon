@@ -265,6 +265,28 @@ class TestConnectRaw(unittest.TestCase):
 
         self.assertEqual(val, 42)
 
+    def test_corrupt_file_closes_the_handle_it_opened(self):
+        # A garbage file opens, then the first PRAGMA fails. The handle must be closed at once:
+        # on Windows an open handle locks lca.db (no restore, no temp-dir cleanup).
+        from unittest import mock
+        import app.db as db_mod
+
+        bad = self.tmp_path / "lca.db"
+        bad.write_bytes(b"not a database" * 100)
+        opened = []
+        real_connect = sqlite3.connect
+
+        def track(*args, **kwargs):
+            opened.append(real_connect(*args, **kwargs))
+            return opened[-1]
+
+        with mock.patch.object(db_mod.sqlite3, "connect", track):
+            with self.assertRaises(sqlite3.DatabaseError):
+                connect_raw(bad)
+        self.assertEqual(len(opened), 1)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            opened[0].execute("SELECT 1")  # "Cannot operate on a closed database"
+
 
 
 # ---------------------------------------------------------------------------
