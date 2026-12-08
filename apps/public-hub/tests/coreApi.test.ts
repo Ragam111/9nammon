@@ -58,7 +58,7 @@ test("sendChat posts messages and maps errors", async () => {
   const seen: Request[] = [];
   const msgs = [{ role: "user" as const, content: "hi" }];
   const ok = await sendChat(BASE, KEY, msgs, fakeFetch(200, { reply: "yo", model: "m", remaining: 4 }, seen));
-  assert.deepEqual(ok, { kind: "ok", reply: "yo", model: "m", remaining: 4, quota: null, credit: null });
+  assert.deepEqual(ok, { kind: "ok", reply: "yo", model: "m", remaining: 4, quota: null, credit: null, context: null });
   assert.equal(seen[0].method, "POST");
   assert.deepEqual(await seen[0].json(), { messages: msgs });
   assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(429, {})), { kind: "quota", quota: null });

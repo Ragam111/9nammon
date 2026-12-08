@@ -155,3 +155,15 @@ test("phone: only the chat-list button shows, not the desktop sidebar controls",
   await expect(page.getByRole("button", { name: "แชต", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 });
+
+test("a long chat says when older messages were left out of the model's context", async ({ page, core }) => {
+  await signedIn(page);
+  await input(page).fill("first");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("ได้รับแล้ว: first")).toBeVisible();
+  await expect(page.getByTestId("context-note")).toHaveCount(0);
+  core.dropped = 6;
+  await input(page).fill("second");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("context-note")).toContainText("ข้อความเก่า 6 ข้อความ");
+});

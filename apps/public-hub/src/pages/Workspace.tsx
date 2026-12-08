@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AccessPanel } from "../components/AccessPanel";
 import { type Attachment, withAttachments } from "../lib/attach";
-import { type ChatMessage, checkKey, type Identity, sendChat } from "../lib/coreApi";
+import { type ChatMessage, checkKey, contextNote, type Identity, sendChat } from "../lib/coreApi";
 import { clearHandoff, PROMPT_CHIPS, peekHandoff } from "../lib/handoff";
 import { append, type Conversation, loadHistory, newConversation, saveHistory, upsert } from "../lib/history";
 import { clearKey, loadKey, saveKey } from "../lib/keyStore";
@@ -52,6 +52,7 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
   const [files, setFiles] = useState<Attachment[]>([]);
   const [sending, setSending] = useState(false);
   const [chatError, setChatError] = useState("");
+  const [fitNote, setFitNote] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(loadSidebarOpen); // desktop
   const [drawer, setDrawer] = useState(false); // phones
   const [query, setQuery] = useState("");
@@ -126,6 +127,7 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
 
   function startNew() {
     setCurrent(newConversation());
+    setFitNote(null);
     setChatError("");
     setDrawer(false);
     document.getElementById(inputId)?.focus();
@@ -133,6 +135,7 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
 
   function open(conv: Conversation) {
     setCurrent(conv);
+    setFitNote(null);
     setChatError("");
     setDrawer(false);
   }
@@ -166,6 +169,7 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
     if (result.kind === "ok") {
       setRemaining(result.remaining);
       if (result.quota) setQuota(result.quota);
+      setFitNote(contextNote(result.context));
       const done = append(withUser, { role: "assistant", content: result.reply || "(ไม่มีคำตอบ)" });
       setCurrent(done);
       setHistory((h) => upsert(h, done));
@@ -319,6 +323,11 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
                   <p className="flex items-center gap-2 text-sm text-muted" role="status">
                     <span aria-hidden="true" className="size-2 animate-pulse rounded-full bg-brand" />
                     LCA กำลังคิด… (เครื่องรันบน CPU อาจใช้เวลาสักครู่)
+                  </p>
+                )}
+                {fitNote && !sending && (
+                  <p className="text-xs text-muted" data-testid="context-note">
+                    {fitNote}
                   </p>
                 )}
                 {chatError && <SoftError text={chatError} />}

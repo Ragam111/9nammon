@@ -36,7 +36,7 @@ from typing import Optional
 # ให้ import local_coder (repo root) ได้ ไม่ว่าถูกเรียกจากไหน
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from local_coder import call_ollama, get_tuning_options, OLLAMA_URL  # noqa: E402
+from local_coder import call_ollama, get_tuning_options, with_keep_alive, OLLAMA_URL  # noqa: E402
 from app import config_manager  # noqa: E402
 from app.providers.base import first_int  # noqa: E402
 from app.providers.ollama import token_counts as ollama_token_counts  # noqa: E402
@@ -139,7 +139,7 @@ class OllamaBackend(Backend):
         opts = get_tuning_options(num_ctx)
         if options:
             opts.update(options)
-        payload = {"model": model, "messages": messages, "stream": True, "options": opts}
+        payload = with_keep_alive({"model": model, "messages": messages, "stream": True, "options": opts})
         req = urllib.request.Request(
             OLLAMA_URL,
             data=json.dumps(payload).encode("utf-8"),

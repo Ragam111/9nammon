@@ -104,7 +104,7 @@ REPO_ROOT = HERE if (HERE / "lca_gateway.py").exists() else HERE.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 import org_store  # noqa: E402
-from app import chat_rag, db, dev_store, model_backend, trained_model, webauthn  # noqa: E402
+from app import chat_context, chat_rag, db, dev_store, model_backend, trained_model, webauthn  # noqa: E402
 from app.tier_params import validate_params  # noqa: E402
 from app.key_issuance import issue_signed  # noqa: E402
 from lca_core.access_gate import looks_like_access_key  # noqa: E402
@@ -328,10 +328,10 @@ def _reject_constant(name: str):
 
 
 def _token_estimate(messages: list, num_ctx: int, max_tokens: int) -> int:
-    """Tokens to hold before the model runs: the prompt (about 3 characters per token, which
-    over-counts English and roughly fits Thai, capped at the context size) plus the answer cap."""
-    chars = sum(len(m.get("content") or "") for m in messages)
-    return min(-(-chars // 3) + 4 * len(messages), num_ctx) + max_tokens
+    """Tokens to hold before the model runs: the prompt as sent (chat_context's estimate, which
+    over-counts a little; the prompt is already fitted, capped at the context size anyway) plus
+    the answer cap."""
+    return min(chat_context.message_tokens(messages), num_ctx) + max_tokens
 
 
 def _daily_remaining(quota: dict | None) -> int | None:
@@ -786,6 +786,9 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             key_id = ident.get("key_id")
             messages = [{"role": "system", "content": CHAT_SYSTEM_PROMPT}] + clean
             messages = chat_rag.augment(gw.project_root, ident, messages, params["num_ctx"])
+            # PR-B: fit the chat here, so Ollama never cuts the instructions off the front and
+            # nobody pays for tokens the model would drop anyway
+            messages, fitted = chat_context.fit(messages, params["num_ctx"], params["max_tokens"])
             remaining, reservation, quota = None, None, None
             if key_id:  # L3; settled to the real count or released below
                 held = self._reserve_quota(ident, messages, params)
@@ -837,7 +840,10 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                     event_id, quota, credit = settled["event_id"], settled["quota"], settled.get("credit")
                 except Exception:  # noqa: BLE001 — metering must not break the answer
                     gw.audit.write("warn", "usage settle failed")
-            body = {"reply": reply, "model": model, "remaining": remaining}
+            body = {"reply": reply, "model": model, "remaining": remaining,
+                    "context": {"num_ctx": params["num_ctx"], "prompt_tokens": fitted["prompt_tokens"],
+                                "dropped_messages": fitted["dropped"],
+                                "shortened_messages": fitted["shortened"]}}
             if quota is not None:
                 body["quota"] = quota
             if credit is not None:
