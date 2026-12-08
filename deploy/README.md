@@ -11,6 +11,40 @@ Templates only. Nothing here deploys itself, and nothing here holds a secret.
 | `core/` (`compose.yml`, `Dockerfile`) | B | Layer 2: the gateway, the tunnel and (optionally) Ollama as one loopback-only container pod. No published ports. |
 | `CICD.md` | A + B | Layer 3: what CI checks, the approved FTPS deploy of the hub to Plesk, and `scripts/deploy_core.sh` for the pod. |
 
+## Update this folder in place
+
+`scripts/update_checkout.py` updates an existing checkout (e.g. `E:\9nammon-git`) over its old files. It needs only git and Python, installs nothing and needs no admin rights. It rehearses first: the new version is checked out into a temporary folder and the checks run there (domain boundary, secret scan, Python unit tests). Your folder changes only with `--apply` and only after the rehearsal passed.
+
+1. Rehearse (changes nothing; lists the new commits and files):
+
+   ```bash
+   python scripts/update_checkout.py
+   ```
+
+2. Update this folder:
+
+   ```bash
+   python scripts/update_checkout.py --apply
+   ```
+
+3. Undo the last update:
+
+   ```bash
+   python scripts/update_checkout.py --rollback
+   ```
+
+| Situation | Result |
+|---|---|
+| A tracked file has uncommitted changes | Refused before anything runs; the files are listed. Commit or `git stash` them. |
+| An untracked file is where the update adds a file | Moved to `backups/update-<time>/`, not deleted |
+| `.env`, `data/` and other untracked files | Left as they are |
+| The rehearsal fails | Exit 1; this folder is not touched |
+| The quick checks fail after the update | Goes back to the old commit, exit 1 |
+| Local commits that are not on origin | Refused (not a fast-forward) |
+| The full unit tests are too slow or not for this machine | `--skip-tests` rehearses with the quick checks only |
+
+The pod is updated separately with `bash scripts/deploy_core.sh`, which also builds and smoke-tests the image.
+
 ## Public hub (Domain A)
 
 ```bash
