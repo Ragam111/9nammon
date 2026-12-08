@@ -91,6 +91,9 @@ test("sign-in fragment: code or error, and where to go next", () => {
   assert.equal(parseRoute("#/signin?code=abc&return=workspace"), "signin");
   assert.equal(returnRoute("workspace"), "new");
   assert.equal(returnRoute("console"), "platform/keys");
+  assert.equal(returnRoute("packages"), "packages");
+  assert.equal(parseSignInHash("#/signin?code=x&return=packages").back, "packages");
+  assert.equal(parseSignInHash("#/signin?code=x&return=evil").back, "console");
   assert.match(signInErrorText("disabled"), /ถูกปิด/);
   assert.ok(signInErrorText("whatever").length > 0);
 });

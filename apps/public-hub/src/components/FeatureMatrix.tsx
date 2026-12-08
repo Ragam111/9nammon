@@ -22,7 +22,10 @@ export function FeatureMatrix() {
                 ฟรี
               </th>
               <th scope="col" className="px-4 py-3 font-medium">
-                จ่ายตามการใช้งาน
+                50M
+              </th>
+              <th scope="col" className="px-4 py-3 font-medium">
+                1000M
               </th>
             </tr>
           </thead>
@@ -37,6 +40,9 @@ export function FeatureMatrix() {
                 </td>
                 <td className="px-4 py-3">
                   <CellValue value={row.paid} />
+                </td>
+                <td className="px-4 py-3">
+                  <CellValue value={row.max} />
                 </td>
               </tr>
             ))}

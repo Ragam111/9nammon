@@ -337,7 +337,7 @@ export async function devCall(
 // (lca_s_...) in the Authorization header, never a cookie.
 
 export type KeyPurpose = "web" | "terminal" | "agent";
-export type SignInReturn = "console" | "workspace";
+export type SignInReturn = "console" | "workspace" | "packages";
 
 export interface Account {
   username: string;

@@ -5,7 +5,7 @@ import type { Route } from "./router";
 export const NAV: readonly { route: Route; label: string }[] = [
   { route: "new", label: "Workspace" },
   { route: "docs", label: "Docs" },
-  { route: "pricing", label: "Pricing" },
+  { route: "packages", label: "Packages" },
   { route: "download", label: "Download" },
   { route: "status", label: "Status" },
 ];
@@ -18,7 +18,7 @@ export const FOOTER_COLUMNS: readonly { title: string; links: readonly NavLink[]
     links: [
       { label: "Workspace", route: "new" },
       { label: "ดาวน์โหลด LCA", route: "download" },
-      { label: "ราคา", route: "pricing" },
+      { label: "แพ็กเกจ", route: "packages" },
     ],
   },
   {
@@ -27,6 +27,7 @@ export const FOOTER_COLUMNS: readonly { title: string; links: readonly NavLink[]
       { label: "Console", route: "platform" },
       { label: "API Keys", route: "platform/keys" },
       { label: "การใช้งานและเครดิต", route: "platform/usage" },
+      { label: "LCA AI / Chat ecosystem", route: "platform/ecosystem" },
       { label: "เข้าสู่ระบบผู้พัฒนา (กุญแจ)", route: "dev" },
       { label: "คู่มือ (Docs)", route: "docs" },
     ],

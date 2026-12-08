@@ -11,6 +11,40 @@ Templates only. Nothing here deploys itself, and nothing here holds a secret.
 | `core/` (`compose.yml`, `Dockerfile`) | B | Layer 2: the gateway, the tunnel and (optionally) Ollama as one loopback-only container pod. No published ports. |
 | `CICD.md` | A + B | Layer 3: what CI checks, the approved FTPS deploy of the hub to Plesk, and `scripts/deploy_core.sh` for the pod. |
 
+## Update this folder in place
+
+`scripts/update_checkout.py` updates an existing checkout (e.g. `E:\9nammon-git`) over its old files. It needs only git and Python, installs nothing and needs no admin rights. It rehearses first: the new version is checked out into a temporary folder and the checks run there (domain boundary, secret scan, Python unit tests). Your folder changes only with `--apply` and only after the rehearsal passed.
+
+1. Rehearse (changes nothing; lists the new commits and files):
+
+   ```bash
+   python scripts/update_checkout.py
+   ```
+
+2. Update this folder:
+
+   ```bash
+   python scripts/update_checkout.py --apply
+   ```
+
+3. Undo the last update:
+
+   ```bash
+   python scripts/update_checkout.py --rollback
+   ```
+
+| Situation | Result |
+|---|---|
+| A tracked file has uncommitted changes | Refused before anything runs; the files are listed. Commit or `git stash` them. |
+| An untracked file is where the update adds a file | Moved to `backups/update-<time>/`, not deleted |
+| `.env`, `data/` and other untracked files | Left as they are |
+| The rehearsal fails | Exit 1; this folder is not touched |
+| The quick checks fail after the update | Goes back to the old commit, exit 1 |
+| Local commits that are not on origin | Refused (not a fast-forward) |
+| The full unit tests are too slow or not for this machine | `--skip-tests` rehearses with the quick checks only |
+
+The pod is updated separately with `bash scripts/deploy_core.sh`, which also builds and smoke-tests the image.
+
 ## Public hub (Domain A)
 
 ```bash
@@ -77,8 +111,8 @@ How it behaves:
 | A gateway restart | Sessions are lost, so people paste their key again |
 | `POST /api/keys/issue` | For the subscription service only. Signed with `X-LCA-Signature` (HMAC of the body with `LCA_ISSUANCE_SECRET`). Returns `503` until that secret (32+ characters) is set. The issued key is never logged. |
 
-| `GET /api/whoami`, `POST /api/chat` | The lcacode.com workspace. Bearer key only. Model parameters are checked against the key's tier, token quota per 5 hours and per week (F3), a token bucket per key (429 `rate_limited`), one generation at a time (`LCA_CHAT_CONCURRENCY`) shared round robin across keys, at most 32 handler threads (`LCA_MAX_WORKERS`). |
 | A long chat | The gateway fits it into `num_ctx` (8,192) itself (`app/chat_context.py`): the instructions and the newest message always stay, older turns go first, long older replies are shortened in the middle, a resend right after itself is dropped. The cut point is picked from message content, so it stays put for several turns and Ollama can reuse its cached prompt. The reply's `context` says how many messages were left out; the Workspace shows a note. Before this, Ollama cut the front (the instructions) and every sent token was still charged. |
+| `GET /api/whoami`, `POST /api/chat` | The lcacode.com workspace. Bearer key only. Model parameters are checked against the key's tier, token quota per 5 hours and per calendar month (monthly packages, shared by all keys of one Google account), a token bucket per key (429 `rate_limited`), one generation at a time (`LCA_CHAT_CONCURRENCY`) shared round robin across keys, at most 32 handler threads (`LCA_MAX_WORKERS`). |
 | A browser call from another site | Allowed only from `LCA_CORS_ORIGINS` (default `https://lcacode.com,https://www.lcacode.com`). Cross-site calls never use the `lca_sid` cookie, so the key has to be in the header. |
 
 Ports `8420` (worker) and `11434` (Ollama) stay unpublished.

@@ -85,11 +85,15 @@ VALID_ROLES = set(ROLE_LEVEL)
 # Asia/Bangkok ไม่มี DST — ใช้ offset คงที่ (ไม่ต้องพึ่ง tzdata ใน container slim)
 BANGKOK = timezone(timedelta(hours=7), "Asia/Bangkok")
 
-# Hybrid Dual-Window Quota (F3): token ต่อหน้าต่าง 5 ชั่วโมง และต่อสัปดาห์ (พุธ 15:00 เวลาไทย)
+# Quota (F3 + monthly packages): token ต่อหน้าต่าง 5 ชั่วโมง (กันยิงรัว) และเพดานรายเดือน
+# (ต้นเดือนตามเวลาไทย). แพ็กเกจ: free = ฟรี 20M, paid = 50M, max = 1000M token ต่อเดือน
 TIER_TOKEN_LIMITS = {
-    "free": {"burst": 15_000, "weekly": 50_000},
-    "paid": {"burst": 200_000, "weekly": 1_000_000},
+    "free": {"burst": 200_000, "monthly": 20_000_000},
+    "paid": {"burst": 500_000, "monthly": 50_000_000},
+    "max": {"burst": 2_000_000, "monthly": 1_000_000_000},
 }
+# โบนัสครั้งเดียวต่อบัญชี Google (ใช้เมื่อเพดานรายเดือนเต็ม; ไม่หมดอายุ; โอนให้ใครไม่ได้)
+ACCOUNT_BONUS_TOKENS = 5_000_000
 BURST_WINDOW_MS = 5 * 3600 * 1000
 WEEK_MS = 7 * 24 * 3600 * 1000
 RESERVATION_TTL_MS = 15 * 60 * 1000   # จองค้างนานกว่านี้ (process ตายกลางทาง) = ไม่นับ
@@ -98,6 +102,7 @@ RESERVATION_TTL_MS = 15 * 60 * 1000   # จองค้างนานกว่�
 TIER_DAILY_LIMIT = {
     "free": 100,   # ฟรี: จำกัดกันคนยิงถล่ม
     "paid": 0,     # จ่ายเงิน/ซื้อ API: ไม่จำกัดโควตารายวัน
+    "max": 0,
 }
 VALID_TIERS = set(TIER_DAILY_LIMIT)
 
@@ -543,6 +548,12 @@ _CONSUME_SQL = (
     " AND (usage_date IS NOT :today OR used_today < daily_limit)"
     " RETURNING used_today, daily_limit"
 )
+# Account keys share one daily count (checked over all the account's keys before this runs).
+_ACCOUNT_CONSUME_SQL = (
+    "UPDATE org_api_keys SET"
+    " used_today = CASE WHEN usage_date = :today THEN used_today + 1 ELSE 1 END,"
+    " usage_date = :today WHERE key_id = :key_id AND active = 1"
+)
 
 
 def consume_quota(project_root: Path, key_id: str) -> tuple:
@@ -651,7 +662,7 @@ def drop_usage_event(project_root: Path, event_id: int) -> bool:
 
 def token_totals(project_root: Path, key_id: str, since_ms: int,
                  until_ms: int | None = None) -> dict:
-    """รวม token และจำนวนคำขอของ key ในช่วง [since_ms, until_ms) — ฐานของ burst/weekly window (F3)
+    """รวม token และจำนวนคำขอของ key ในช่วง [since_ms, until_ms) — ฐานของ burst/weekly window (F3, quota_rollover)
 
     unknown_requests = คำขอที่ backend ไม่ได้บอกจำนวน token (นับใน requests แต่ไม่อยู่ใน tokens)
     """
@@ -692,6 +703,18 @@ def week_start_ms(now_ms: int) -> int:
     return int(start.timestamp() * 1000)
 
 
+def month_start_ms(now_ms: int) -> int:
+    """ต้นเดือนโควตา = วันที่ 1 เวลา 00:00 Asia/Bangkok ของเดือนนี้"""
+    now = datetime.fromtimestamp(now_ms / 1000, BANGKOK)
+    return int(now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
+
+
+def next_month_start_ms(now_ms: int) -> int:
+    now = datetime.fromtimestamp(now_ms / 1000, BANGKOK)
+    year, month = (now.year + 1, 1) if now.month == 12 else (now.year, now.month + 1)
+    return int(datetime(year, month, 1, tzinfo=BANGKOK).timestamp() * 1000)
+
+
 def next_midnight_ms(now_ms: int) -> int:
     """เที่ยงคืนถัดไปตามเวลาไทย (รีเซ็ตตัวนับคำขอรายวันของ free)"""
     now = datetime.fromtimestamp(now_ms / 1000, BANGKOK)
@@ -707,15 +730,48 @@ def _quota_since(conn) -> int:
         return 0
 
 
-def _window_used(conn, key_id: str, start_ms: int, since_ms: int, now_ms: int) -> int:
+_ACCOUNT_KEYS = "SELECT key_id FROM org_api_keys WHERE owner=? AND purpose IS NOT NULL"
+
+
+def _scope(conn, key_id: str) -> dict | None:
+    """Who a key's quota belongs to.
+
+    A Google account's keys (purpose set) share one quota: the account's package, one 5-hour
+    window, one monthly window and the sign-up bonus, summed over all of its keys, revoked ones
+    included. Making more keys, or revoking and re-creating one, never adds tokens.
+    A key an admin issued (purpose NULL) keeps its own quota, as before."""
+    key = conn.execute("SELECT owner, purpose, tier, daily_limit, used_today, usage_date, active"
+                       " FROM org_api_keys WHERE key_id=?", (key_id,)).fetchone()
+    if key is None:
+        return None
+    if key["purpose"] is not None and key["owner"]:
+        plan = conn.execute("SELECT tier, bonus_tokens, bonus_used FROM account_plans WHERE username=?",
+                            (key["owner"],)).fetchone()
+        tier = plan["tier"] if plan is not None else "free"
+        bonus = (int(plan["bonus_tokens"]), max(0, int(plan["bonus_tokens"]) - int(plan["bonus_used"]))) \
+            if plan is not None else (0, 0)
+        return {"key_id": key_id, "key": key, "account": key["owner"], "tier": tier,
+                "burst_id": f"acct:{key['owner']}", "bonus": bonus,
+                "where": f"key_id IN ({_ACCOUNT_KEYS})", "arg": key["owner"]}
+    return {"key_id": key_id, "key": key, "account": None, "tier": key["tier"], "burst_id": key_id,
+            "bonus": None, "where": "key_id=?", "arg": key_id}
+
+
+def _window_used(conn, scope: dict, start_ms: int, since_ms: int, now_ms: int) -> int:
     charged = conn.execute(
         "SELECT COALESCE(SUM(COALESCE(charged_tokens, total_tokens, 0)), 0) FROM usage_events"
-        " WHERE key_id=? AND at_ms >= ?", (key_id, max(start_ms, since_ms))).fetchone()[0]
+        f" WHERE {scope['where']} AND at_ms >= ?", (scope["arg"], max(start_ms, since_ms))).fetchone()[0]
     held = conn.execute(
         "SELECT COALESCE(SUM(tokens), 0) FROM quota_reservations"
-        " WHERE key_id=? AND at_ms >= ? AND at_ms > ?",
-        (key_id, start_ms, now_ms - RESERVATION_TTL_MS)).fetchone()[0]
+        f" WHERE {scope['where']} AND at_ms >= ? AND at_ms > ?",
+        (scope["arg"], start_ms, now_ms - RESERVATION_TTL_MS)).fetchone()[0]
     return int(charged) + int(held)
+
+
+def _account_daily_used(conn, account: str) -> int:
+    return int(conn.execute(f"SELECT COALESCE(SUM(used_today), 0) FROM org_api_keys"
+                            f" WHERE key_id IN ({_ACCOUNT_KEYS}) AND usage_date=?",
+                            (account, _today_str())).fetchone()[0])
 
 
 def _meter(used: int, limit: int, resets_ms: int | None) -> dict:
@@ -723,37 +779,47 @@ def _meter(used: int, limit: int, resets_ms: int | None) -> dict:
     return {"used": used, "limit": limit, "percent": percent, "resets_at": _iso_bkk(resets_ms)}
 
 
-def _quota_view(conn, key_id: str, now_ms: int) -> dict | None:
-    """telemetry ของ key ณ now — burst / weekly / daily_requests (ไม่มี key/hash)"""
-    key = conn.execute("SELECT tier, daily_limit, used_today, usage_date, active FROM org_api_keys"
-                       " WHERE key_id=?", (key_id,)).fetchone()
-    if key is None:
+def _quota_view(conn, key_id: str, now_ms: int, scope: dict | None = None) -> dict | None:
+    """telemetry ของ key ณ now — burst / monthly / daily_requests / plan (ไม่มี key/hash)"""
+    scope = scope or _scope(conn, key_id)
+    if scope is None:
         return None
-    limits = TIER_TOKEN_LIMITS.get(key["tier"], TIER_TOKEN_LIMITS["free"])
+    key = scope["key"]
+    limits = TIER_TOKEN_LIMITS.get(scope["tier"], TIER_TOKEN_LIMITS["free"])
     since = _quota_since(conn)
-    row = conn.execute("SELECT start_ms FROM quota_burst WHERE key_id=?", (key_id,)).fetchone()
+    row = conn.execute("SELECT start_ms FROM quota_burst WHERE key_id=?", (scope["burst_id"],)).fetchone()
     if row is not None and now_ms < row["start_ms"] + BURST_WINDOW_MS:
-        burst = _meter(_window_used(conn, key_id, row["start_ms"], since, now_ms), limits["burst"],
+        burst = _meter(_window_used(conn, scope, row["start_ms"], since, now_ms), limits["burst"],
                        row["start_ms"] + BURST_WINDOW_MS)
     else:  # ยังไม่มีหน้าต่าง: คำขอถัดไปจะเปิดหน้าต่างใหม่ 5 ชั่วโมง
         burst = _meter(0, limits["burst"], None)
-    ws = week_start_ms(now_ms)
-    weekly = _meter(_window_used(conn, key_id, ws, since, now_ms), limits["weekly"], ws + WEEK_MS)
+    ms = month_start_ms(now_ms)
+    monthly = _meter(_window_used(conn, scope, ms, since, now_ms), limits["monthly"], next_month_start_ms(now_ms))
     daily = None
-    if key["daily_limit"] > 0:
+    if scope["account"] is not None:
+        limit = TIER_DAILY_LIMIT.get(scope["tier"], 0)
+        if limit > 0:
+            daily = {"used": _account_daily_used(conn, scope["account"]), "limit": limit,
+                     "resets_at": _iso_bkk(next_midnight_ms(now_ms))}
+    elif key["daily_limit"] > 0:
         used = key["used_today"] if key["usage_date"] == _today_str() else 0
         daily = {"used": used, "limit": key["daily_limit"], "resets_at": _iso_bkk(next_midnight_ms(now_ms))}
-    return {"burst": burst, "weekly": weekly, "daily_requests": daily, "blocked_by": None}
+    bonus = None
+    if scope["bonus"] is not None:
+        bonus = {"granted": scope["bonus"][0], "remaining": scope["bonus"][1]}
+    plan = {"tier": scope["tier"], "scope": "account" if scope["account"] else "key", "bonus": bonus}
+    return {"burst": burst, "monthly": monthly, "daily_requests": daily, "plan": plan, "blocked_by": None}
 
 
 def _blocked(view: dict, estimate: int) -> str | None:
-    burst, weekly = view["burst"], view["weekly"]
+    burst, monthly = view["burst"], view["monthly"]
     if burst["resets_at"] is not None and burst["used"] + estimate > burst["limit"]:
         return "burst"
     if burst["resets_at"] is None and estimate > burst["limit"]:
         return "burst"
-    if weekly["used"] + estimate > weekly["limit"]:
-        return "weekly"
+    bonus_left = (view["plan"]["bonus"] or {}).get("remaining", 0)
+    if monthly["used"] + estimate > monthly["limit"] + bonus_left:
+        return "monthly"
     daily = view["daily_requests"]
     if daily is not None and daily["used"] >= daily["limit"]:
         return "daily_requests"
@@ -787,13 +853,15 @@ def _credit_payer(conn, key_id: str) -> str | None:
 
 def quota_reserve(project_root: Path, key_id: str, estimate: int, now_ms: int | None = None,
                   credit_satang_per_1k: int = 0) -> dict:
-    """จอง token = estimate ในทั้งหน้าต่าง 5 ชั่วโมงและรายสัปดาห์ + หัก 1 คำขอรายวัน (free) — atomic
+    """จอง token = estimate ในทั้งหน้าต่าง 5 ชั่วโมงและรายเดือน + หัก 1 คำขอรายวัน (free) — atomic
+
+    คีย์ของบัญชี Google นับรวมทั้งบัญชี (ดู _scope); เพดานรายเดือนเต็มแล้วใช้โบนัสที่เหลือต่อได้
 
     เมื่อเปิดคิดเครดิต (credit_satang_per_1k > 0) และเป็นคีย์ของบัญชี Google: จองค่า estimate
     เป็นสตางค์จาก wallet ด้วยใน transaction เดียวกัน
 
     คืน {"ok", "reservation", "blocked_by", "quota", "credit"}:
-      ok=False + blocked_by "burst" | "weekly" | "daily_requests" = เต็ม (quota บอกเวลาปลดล็อก)
+      ok=False + blocked_by "burst" | "monthly" | "daily_requests" = เต็ม (quota บอกเวลาปลดล็อก)
       ok=False + blocked_by "credit" = เครดิตไม่พอ (credit บอกยอด, None = ยังไม่มี wallet)
       ok=False + blocked_by "unavailable" = store ใช้ไม่ได้ (fail closed)
     """
@@ -804,7 +872,8 @@ def quota_reserve(project_root: Path, key_id: str, estimate: int, now_ms: int | 
     def op(conn):
         conn.execute("DELETE FROM quota_reservations WHERE key_id=? AND at_ms <= ?",
                      (key_id, now_ms - RESERVATION_TTL_MS))
-        view = _quota_view(conn, key_id, now_ms)
+        scope = _scope(conn, key_id)
+        view = _quota_view(conn, key_id, now_ms, scope) if scope is not None else None
         if view is None:
             return {"ok": False, "reservation": None, "blocked_by": "unavailable", "quota": None}
         blocked = _blocked(view, estimate)
@@ -820,7 +889,14 @@ def quota_reserve(project_root: Path, key_id: str, estimate: int, now_ms: int | 
                 return {"ok": False, "reservation": None, "blocked_by": "credit", "quota": view,
                         "credit": credit}
         daily = 0
-        if view["daily_requests"] is not None:
+        if view["daily_requests"] is not None and scope["account"] is not None:
+            if view["daily_requests"]["used"] >= view["daily_requests"]["limit"]:
+                view["blocked_by"] = "daily_requests"
+                return {"ok": False, "reservation": None, "blocked_by": "daily_requests", "quota": view,
+                        "credit": None}
+            conn.execute(_ACCOUNT_CONSUME_SQL, {"today": _today_str(), "key_id": key_id})
+            daily = 1
+        elif view["daily_requests"] is not None:
             if conn.execute(_CONSUME_SQL, {"today": _today_str(), "key_id": key_id}).fetchone() is None:
                 view["blocked_by"] = "daily_requests"
                 return {"ok": False, "reservation": None, "blocked_by": "daily_requests", "quota": view,
@@ -828,7 +904,7 @@ def quota_reserve(project_root: Path, key_id: str, estimate: int, now_ms: int | 
             daily = 1
         if view["burst"]["resets_at"] is None:  # เปิดหน้าต่าง 5 ชั่วโมงใหม่ที่คำขอนี้
             conn.execute("INSERT OR REPLACE INTO quota_burst(key_id, start_ms) VALUES (?,?)",
-                         (key_id, now_ms))
+                         (scope["burst_id"], now_ms))
         cur = conn.execute("INSERT INTO quota_reservations(key_id, at_ms, tokens, daily, credit_owner,"
                            " credit_satang) VALUES (?,?,?,?,?,?)",
                            (key_id, now_ms, estimate, daily, payer, cost))
@@ -859,17 +935,21 @@ def quota_release(project_root: Path, reservation: int, now_ms: int | None = Non
         conn.execute("DELETE FROM quota_reservations WHERE id=?", (int(reservation),))
         if res["daily"]:
             conn.execute("UPDATE org_api_keys SET used_today = used_today - 1"
-                         " WHERE key_id=? AND daily_limit > 0 AND usage_date=? AND used_today > 0",
+                         " WHERE key_id=? AND usage_date=? AND used_today > 0",
                          (res["key_id"], _today_str()))
-        burst = conn.execute("SELECT start_ms FROM quota_burst WHERE key_id=?", (res["key_id"],)).fetchone()
+        scope = _scope(conn, res["key_id"])
+        if scope is None:
+            return True
+        burst = conn.execute("SELECT start_ms FROM quota_burst WHERE key_id=?", (scope["burst_id"],)).fetchone()
         if burst is not None and burst["start_ms"] == res["at_ms"]:
             busy = conn.execute(
-                "SELECT (SELECT COUNT(*) FROM usage_events WHERE key_id=? AND at_ms >= ?)"
-                " + (SELECT COUNT(*) FROM quota_reservations WHERE key_id=? AND at_ms >= ? AND at_ms > ?)",
-                (res["key_id"], burst["start_ms"], res["key_id"], burst["start_ms"],
+                f"SELECT (SELECT COUNT(*) FROM usage_events WHERE {scope['where']} AND at_ms >= ?)"
+                f" + (SELECT COUNT(*) FROM quota_reservations WHERE {scope['where']} AND at_ms >= ?"
+                " AND at_ms > ?)",
+                (scope["arg"], burst["start_ms"], scope["arg"], burst["start_ms"],
                  now_ms - RESERVATION_TTL_MS)).fetchone()[0]
             if not busy:
-                conn.execute("DELETE FROM quota_burst WHERE key_id=?", (res["key_id"],))
+                conn.execute("DELETE FROM quota_burst WHERE key_id=?", (scope["burst_id"],))
         return True
 
     try:
@@ -904,11 +984,21 @@ def quota_settle(project_root: Path, reservation: int, owner: str | None, tier: 
             raise ValueError("reservation not found (expired or already settled)")
         conn.execute("DELETE FROM quota_reservations WHERE id=?", (int(reservation),))
         charged = total if total is not None else int(res["tokens"])
+        bonus = 0
+        scope = _scope(conn, res["key_id"])
+        if scope is not None and scope["bonus"] is not None and scope["bonus"][1] > 0:
+            limit = TIER_TOKEN_LIMITS.get(scope["tier"], TIER_TOKEN_LIMITS["free"])["monthly"]
+            before = _window_used(conn, scope, month_start_ms(now_ms), _quota_since(conn), now_ms)
+            over = max(0, before + charged - limit) - max(0, before - limit)
+            bonus = min(over, scope["bonus"][1])
+            if bonus:
+                conn.execute("UPDATE account_plans SET bonus_used = bonus_used + ?, updated_ms=?"
+                             " WHERE username=?", (bonus, now_ms, scope["account"]))
         cur = conn.execute(
             "INSERT INTO usage_events(at_ms, key_id, owner, tier, endpoint, model, prompt_tokens,"
-            " completion_tokens, total_tokens, charged_tokens) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            " completion_tokens, total_tokens, charged_tokens, bonus_tokens) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (now_ms, res["key_id"], owner, tier or None, (endpoint or "chat").strip() or "chat",
-             model or None, prompt, completion, total, charged))
+             model or None, prompt, completion, total, charged, bonus))
         event_id = cur.lastrowid
         credit = None
         if res["credit_owner"]:
@@ -1033,7 +1123,7 @@ def check_and_consume_quota(username: str, tier: str = "free", project_root: Pat
     root = Path(project_root) if project_root is not None else Path.cwd()
     if tier not in VALID_TIERS:
         return True
-    if tier == "paid":
+    if TIER_DAILY_LIMIT[tier] == 0:
         return True
     params = {"u": username, "today": _today_str(), "limit": TIER_DAILY_LIMIT[tier]}
 
@@ -1055,6 +1145,53 @@ def check_and_consume_quota(username: str, tier: str = "free", project_root: Pat
 
 # ---------- google oauth ----------
 
+def _grant_signup_bonus(conn, username: str) -> None:
+    """One plan row per Google account, created once with the sign-up bonus. The row is never
+    deleted, so the bonus cannot be claimed twice by the same account."""
+    conn.execute("INSERT OR IGNORE INTO account_plans(username, tier, bonus_tokens, updated_ms)"
+                 " VALUES (?, 'free', ?, ?)", (username, ACCOUNT_BONUS_TOKENS, _now_ms()))
+
+
+ACCOUNT_TIERS = tuple(TIER_TOKEN_LIMITS)
+
+
+def set_account_plan(project_root: Path, username: str, tier: str) -> dict:
+    """Operator: put an account on a package (after it has paid). The sign-up bonus is kept."""
+    if tier not in ACCOUNT_TIERS:
+        raise ValueError(f"tier ต้องเป็น {', '.join(ACCOUNT_TIERS)}")
+
+    def op(conn):
+        if not conn.execute("SELECT 1 FROM org_users WHERE username=?", (username,)).fetchone():
+            raise ValueError("ไม่มีบัญชีนี้")
+        conn.execute("INSERT INTO account_plans(username, tier, bonus_tokens, updated_ms) VALUES (?,?,?,?)"
+                     " ON CONFLICT(username) DO UPDATE SET tier=excluded.tier, updated_ms=excluded.updated_ms",
+                     (username, tier, ACCOUNT_BONUS_TOKENS, _now_ms()))
+        return conn.execute("SELECT tier, bonus_tokens, bonus_used FROM account_plans WHERE username=?",
+                            (username,)).fetchone()
+
+    row = _write(project_root, op)
+    return {"username": username, "tier": row["tier"],
+            "monthly_tokens": TIER_TOKEN_LIMITS[row["tier"]]["monthly"],
+            "bonus": {"granted": row["bonus_tokens"], "remaining": row["bonus_tokens"] - row["bonus_used"]}}
+
+
+def account_plan(project_root: Path, username: str) -> dict | None:
+    """The account's package and bonus, or None when there is no such account."""
+    def op(conn):
+        if not conn.execute("SELECT 1 FROM org_users WHERE username=?", (username,)).fetchone():
+            return None
+        row = conn.execute("SELECT tier, bonus_tokens, bonus_used FROM account_plans WHERE username=?",
+                           (username,)).fetchone()
+        return row if row is not None else {"tier": "free", "bonus_tokens": 0, "bonus_used": 0}
+
+    row = _write(project_root, op)
+    if row is None:
+        return None
+    return {"username": username, "tier": row["tier"],
+            "monthly_tokens": TIER_TOKEN_LIMITS[row["tier"]]["monthly"],
+            "bonus": {"granted": row["bonus_tokens"], "remaining": row["bonus_tokens"] - row["bonus_used"]}}
+
+
 def create_or_update_google_user(project_root: Path, email: str, display_name: str) -> dict:
     """Create or update a Google-authenticated user (role USER for new accounts)."""
     email = (email or "").strip().lower()
@@ -1071,10 +1208,12 @@ def create_or_update_google_user(project_root: Path, email: str, display_name: s
                 "INSERT INTO org_users(username, role, password, active, display_name,"
                 " google_email, created_at) VALUES (?, 'USER', ?, 1, ?, ?, ?)",
                 (username, random_pw, display, email, _now_iso()))
+            _grant_signup_bonus(conn, username)
             return "USER", True
         # Signing in again never re-opens an account an admin closed (F5b).
         conn.execute("UPDATE org_users SET display_name=?, google_email=? WHERE username=?",
                      (display, email, username))
+        _grant_signup_bonus(conn, username)
         return row["role"] or "USER", bool(row["active"])
 
     role, active = _write(project_root, op)
