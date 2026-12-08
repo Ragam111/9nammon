@@ -102,11 +102,13 @@ export function removeAccount(username: string, store: AccountStore | null = bro
 export function parseSignInHash(hash: string): { code: string | null; error: string | null; back: SignInReturn } {
   const query = hash.includes("?") ? hash.slice(hash.indexOf("?") + 1) : "";
   const p = new URLSearchParams(query);
-  const back = p.get("return") === "workspace" ? "workspace" : "console";
+  const r = p.get("return");
+  const back: SignInReturn = r === "workspace" || r === "packages" ? r : "console";
   return { code: p.get("code"), error: p.get("error"), back };
 }
 
-export const returnRoute = (back: SignInReturn): Route => (back === "workspace" ? "new" : "platform/keys");
+export const returnRoute = (back: SignInReturn): Route =>
+  back === "workspace" ? "new" : back === "packages" ? "packages" : "platform/keys";
 
 /** Thai text for the errors the core sends back to #/signin. */
 export function signInErrorText(error: string): string {

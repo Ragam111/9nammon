@@ -11,6 +11,40 @@ Templates only. Nothing here deploys itself, and nothing here holds a secret.
 | `core/` (`compose.yml`, `Dockerfile`) | B | Layer 2: the gateway, the tunnel and (optionally) Ollama as one loopback-only container pod. No published ports. |
 | `CICD.md` | A + B | Layer 3: what CI checks, the approved FTPS deploy of the hub to Plesk, and `scripts/deploy_core.sh` for the pod. |
 
+## Update this folder in place
+
+`scripts/update_checkout.py` updates an existing checkout (e.g. `E:\9nammon-git`) over its old files. It needs only git and Python, installs nothing and needs no admin rights. It rehearses first: the new version is checked out into a temporary folder and the checks run there (domain boundary, secret scan, Python unit tests). Your folder changes only with `--apply` and only after the rehearsal passed.
+
+1. Rehearse (changes nothing; lists the new commits and files):
+
+   ```bash
+   python scripts/update_checkout.py
+   ```
+
+2. Update this folder:
+
+   ```bash
+   python scripts/update_checkout.py --apply
+   ```
+
+3. Undo the last update:
+
+   ```bash
+   python scripts/update_checkout.py --rollback
+   ```
+
+| Situation | Result |
+|---|---|
+| A tracked file has uncommitted changes | Refused before anything runs; the files are listed. Commit or `git stash` them. |
+| An untracked file is where the update adds a file | Moved to `backups/update-<time>/`, not deleted |
+| `.env`, `data/` and other untracked files | Left as they are |
+| The rehearsal fails | Exit 1; this folder is not touched |
+| The quick checks fail after the update | Goes back to the old commit, exit 1 |
+| Local commits that are not on origin | Refused (not a fast-forward) |
+| The full unit tests are too slow or not for this machine | `--skip-tests` rehearses with the quick checks only |
+
+The pod is updated separately with `bash scripts/deploy_core.sh`, which also builds and smoke-tests the image.
+
 ## Public hub (Domain A)
 
 ```bash
@@ -77,7 +111,8 @@ How it behaves:
 | A gateway restart | Sessions are lost, so people paste their key again |
 | `POST /api/keys/issue` | For the subscription service only. Signed with `X-LCA-Signature` (HMAC of the body with `LCA_ISSUANCE_SECRET`). Returns `503` until that secret (32+ characters) is set. The issued key is never logged. |
 
-| `GET /api/whoami`, `POST /api/chat` | The lcacode.com workspace. Bearer key only. Model parameters are checked against the key's tier, token quota per 5 hours and per week (F3), a token bucket per key (429 `rate_limited`), one generation at a time (`LCA_CHAT_CONCURRENCY`) shared round robin across keys, at most 32 handler threads (`LCA_MAX_WORKERS`). |
+| A long chat | The gateway fits it into `num_ctx` (8,192) itself (`app/chat_context.py`): the instructions and the newest message always stay, older turns go first, long older replies are shortened in the middle, a resend right after itself is dropped. The cut point is picked from message content, so it stays put for several turns and Ollama can reuse its cached prompt. The reply's `context` says how many messages were left out; the Workspace shows a note. Before this, Ollama cut the front (the instructions) and every sent token was still charged. |
+| `GET /api/whoami`, `POST /api/chat` | The lcacode.com workspace. Bearer key only. Model parameters are checked against the key's tier, token quota per 5 hours and per calendar month (monthly packages, shared by all keys of one Google account), a token bucket per key (429 `rate_limited`), one generation at a time (`LCA_CHAT_CONCURRENCY`) shared round robin across keys, at most 32 handler threads (`LCA_MAX_WORKERS`). |
 | A browser call from another site | Allowed only from `LCA_CORS_ORIGINS` (default `https://lcacode.com,https://www.lcacode.com`). Cross-site calls never use the `lca_sid` cookie, so the key has to be in the header. |
 
 Ports `8420` (worker) and `11434` (Ollama) stay unpublished.
@@ -115,6 +150,35 @@ python3 scripts/core_governor.py watch             # leave it running; Ctrl+C un
 
   The command runs at nice 19 on cores 1–3 and is stopped (SIGSTOP) while the host is hot. This works only for processes on this machine. Work inside a container, such as `docker build` or `docker compose exec ollama ollama pull`, is guarded by `watch`. The governor refuses to pull any model other than `qwen2.5-coder:1.5b` or `0.5b`.
 - **Effect on chat.** With Ollama capped at 1.5 CPUs, replies are a little slower. A pause longer than the gateway's model timeout (95 s) ends that chat with a normal error.
+
+## Trained model (LCA AI)
+
+Release your own fine-tuned model (a GGUF exported from `.venv_gpu`) to the pod's Ollama as `lca-ai:latest`. No compose change and no gateway restart: the script writes `deploy/core/data/models.json` and the gateway reloads it on the next request.
+
+1. Check the file (GGUF, at most 2 GiB, trained from `qwen2.5-coder:1.5b` or `0.5b` only):
+
+   ```bash
+   python3 scripts/model_refresh.py check ~/lca-models/lca-ai.gguf --base qwen2.5-coder:1.5b
+   ```
+
+2. Release it. Leave out `--apply` first to see the commands; add `--default` to make LCA AI the default chat model:
+
+   ```bash
+   python3 scripts/model_refresh.py release ~/lca-models/lca-ai.gguf --base qwen2.5-coder:1.5b --apply
+   ```
+
+3. Weekly refresh, Wednesday 15:00 Bangkok (cron inside WSL; on a UTC clock use `0 8 * * 3`):
+
+   ```bash
+   0 15 * * 3 cd ~/9nammon-git && python3 scripts/model_refresh.py weekly --inbox ~/lca-models --base qwen2.5-coder:1.5b --apply >> ~/lca-model.log 2>&1
+   ```
+
+| Situation | Result |
+|---|---|
+| The new model gives no answer to the smoke prompt | The new tag is removed; `lca-ai:latest` and the chat list stay as they were; exit 1 |
+| The inbox file is the same as the current one | `unchanged`, nothing runs |
+| Something is wrong after release | `model_refresh.py rollback --apply` points `lca-ai:latest` back at the previous tag |
+| Take LCA AI off the chat list | `model_refresh.py off --apply`; the stock models stay |
 
 ## Desktop downloads
 

@@ -1,6 +1,7 @@
 import { type FormEvent, type KeyboardEvent, useId, useState } from "react";
 import { PixelBackdrop } from "../../components/PixelBackdrop";
 import { useSession } from "../../layouts/SiteLayout";
+import { MyTokens } from "../../components/MyTokens";
 import { NodeStatus } from "../../layouts/NodeStatus";
 import { PROMPT_CHIPS, saveHandoff } from "../../lib/handoff";
 import type { FxMode, FxStyle } from "../../lib/pixelScene";
@@ -12,7 +13,15 @@ import { Button, ButtonLink } from "../../ui";
  * with an Access Key as the second. Below, a prompt box (nothing is sent from here; the text
  * waits in this tab for the Workspace).
  */
-export function HomeHero({ scenery, sceneryStyle }: { scenery: FxMode; sceneryStyle: FxStyle }) {
+export function HomeHero({
+  scenery,
+  sceneryStyle,
+  coreBase,
+}: {
+  scenery: FxMode;
+  sceneryStyle: FxStyle;
+  coreBase: string | null;
+}) {
   const id = useId();
   const [text, setText] = useState("");
   const session = useSession();
@@ -48,15 +57,15 @@ export function HomeHero({ scenery, sceneryStyle }: { scenery: FxMode; scenerySt
               <ButtonLink href={href("new")}>
                 เปิด Workspace
               </ButtonLink>
-              <ButtonLink href={href("platform/keys")} variant="secondary">
-                ไปที่ Console
+              <ButtonLink href={href("packages")} variant="secondary">
+                แพ็กเกจและ token
               </ButtonLink>
             </>
           ) : (
             <>
               <Button
                
-                onClick={() => session.startGoogle("workspace")}
+                onClick={() => session.startGoogle("packages")}
                 disabled={!session.googleReady}
                 aria-describedby={session.googleReady ? undefined : "google-off"}
               >
@@ -79,6 +88,11 @@ export function HomeHero({ scenery, sceneryStyle }: { scenery: FxMode; scenerySt
             </>
           )}
         </div>
+        {session.signedIn && (
+          <div className="mt-6 w-full max-w-xl">
+            <MyTokens coreBase={coreBase} compact />
+          </div>
+        )}
         <div className="mt-4 flex flex-wrap items-center justify-center gap-3 text-sm text-muted">
           <NodeStatus health={session.health} configured={session.configured} />
           <span aria-hidden="true">·</span>

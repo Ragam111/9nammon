@@ -21,6 +21,8 @@ export interface FakeCore {
   googleError?: string;
   /** F5b PR 2: satang per 1,000 tokens; above 0, account keys pay CHAT_COST per chat. */
   creditPrice?: number;
+  /** PR-B: the gateway reports this many older messages left out of the model's context. */
+  dropped?: number;
   /** Hold POST /api/account/session this long (ms), to see the "please wait" screen. */
   slowSession?: number;
   /** Server-side account state, kept across page loads within a test. */
@@ -52,9 +54,10 @@ export const newAccounts = (): FakeAccounts => ({
 export const CHAT_COST = 5;
 
 const QUOTA = {
-  burst: { used: 1200, limit: 15000, percent: 8, resets_at: "2026-12-07T10:00:00+07:00" },
-  weekly: { used: 4000, limit: 50000, percent: 8, resets_at: "2026-12-09T15:00:00+07:00" },
+  burst: { used: 1200, limit: 200000, percent: 1, resets_at: "2026-12-07T10:00:00+07:00" },
+  monthly: { used: 1600000, limit: 20000000, percent: 8, resets_at: "2027-01-01T00:00:00+07:00" },
   daily_requests: { used: 3, limit: 100, percent: 3, resets_at: "2026-12-08T00:00:00+07:00" },
+  plan: { tier: "free", scope: "account", bonus: { granted: 5000000, remaining: 5000000 } },
 };
 
 /** Answer the fake core and GitHub from inside the test; block anything else off-site. */
@@ -68,7 +71,8 @@ export async function fakeNetwork(page: Page, core: FakeCore = { health: "ok" })
       return route.fulfill({ status: 200, headers: cors, body: JSON.stringify({ status: core.health }) });
     }
     if (url.pathname === "/auth/google/start") {
-      const back = url.searchParams.get("return") === "workspace" ? "workspace" : "console";
+      const asked = url.searchParams.get("return");
+      const back = asked === "workspace" || asked === "packages" ? asked : "console";
       if (!core.google || core.googleError)
         return route.fulfill({
           status: 302,
@@ -133,6 +137,7 @@ export async function fakeNetwork(page: Page, core: FakeCore = { health: "ok" })
           reply: `ได้รับแล้ว: ${last.split("\n")[0]}\n\n\`\`\`python\nprint("hi")\n\`\`\``,
           model: body.model ?? "qwen2.5-coder:1.5b",
           quota: QUOTA,
+          context: { num_ctx: 8192, prompt_tokens: 900, dropped_messages: core.dropped ?? 0, shortened_messages: 0 },
         }),
       });
     }

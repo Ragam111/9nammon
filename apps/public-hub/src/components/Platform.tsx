@@ -12,6 +12,7 @@ import { Badge, Button, Input, Modal, ScrollArea, Segmented } from "../ui";
 import { ConsoleUsage } from "./ConsoleUsage";
 import { AccountKeys } from "./AccountKeys";
 import { useSession } from "../layouts/SiteLayout";
+import { Ecosystem } from "./Ecosystem";
 
 const TONE: Record<Tone, string> = { ok: "text-ok", warn: "text-warn", bad: "text-bad", muted: "text-muted" };
 const date = (t: number | null) => (t ? new Date(t).toLocaleDateString("th-TH", { dateStyle: "medium" }) : "-");
@@ -22,6 +23,7 @@ export function Platform({ route, coreBase }: { route: Route; coreBase: string |
     { route: "platform", label: "ภาพรวม" },
     { route: "platform/keys", label: "API Keys" },
     { route: "platform/usage", label: "การใช้งานและเครดิต" },
+    { route: "platform/ecosystem", label: "LCA AI / Chat ecosystem" },
   ];
   return (
     <div className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] gap-8 px-4 py-10 md:grid-cols-[12rem_minmax(0,1fr)]">
@@ -50,6 +52,7 @@ export function Platform({ route, coreBase }: { route: Route; coreBase: string |
         {route === "platform/keys" && <Keys coreBase={coreBase} />}
         {route === "platform/usage" && <ConsoleUsage coreBase={coreBase} />}
         {route === "platform" && <Overview coreBase={coreBase} />}
+        {route === "platform/ecosystem" && <Ecosystem />}
       </main>
     </div>
   );

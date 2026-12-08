@@ -28,8 +28,8 @@ What it does, per request:
    against the key's tier, and run one generation at a time
    (``LCA_CHAT_CONCURRENCY``, default 1). Quota is the Hybrid Dual-Window Quota
    (``org_store.TIER_TOKEN_LIMITS``): tokens per 5-hour window (opened by the key's
-   first request) and per week (Wednesday 15:00 Asia/Bangkok), plus a daily request
-   cap on free. The estimate is reserved before the model runs, settled to the real
+   first request) and per calendar month (the 1st, 00:00 Asia/Bangkok), plus a daily request
+   cap on free. Keys of one Google account share one quota (``org_store._scope``). The estimate is reserved before the model runs, settled to the real
    token count with the usage event, and released if the model fails, the node is
    busy, or the caller hung up. Chat replies, 429s and ``/api/whoami`` carry a
    ``quota`` object (used, limit, percent, resets_at); ``GET /api/quota`` returns the
@@ -104,7 +104,7 @@ REPO_ROOT = HERE if (HERE / "lca_gateway.py").exists() else HERE.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 import org_store  # noqa: E402
-from app import chat_rag, db, dev_store, model_backend, webauthn  # noqa: E402
+from app import chat_context, chat_rag, db, dev_store, model_backend, trained_model, webauthn  # noqa: E402
 from app.tier_params import validate_params  # noqa: E402
 from app.key_issuance import issue_signed  # noqa: E402
 from lca_core.access_gate import looks_like_access_key  # noqa: E402
@@ -137,7 +137,7 @@ DEV_ATTEMPTS = 20             # unauthenticated /api/dev/ calls per client per w
 DEV_USER_ATTEMPTS = 10        # failed enrol/sign-in tries per username per window
 DEV_RP_NAME = "Local Code Assistant"
 # quota_reserve blocked_by -> the 429 error code ("daily_quota_used" is the pre-F3 code, kept)
-QUOTA_ERRORS = {"burst": "quota_burst", "weekly": "quota_weekly", "daily_requests": "daily_quota_used"}
+QUOTA_ERRORS = {"burst": "quota_burst", "monthly": "quota_monthly", "daily_requests": "daily_quota_used"}
 DEFAULT_CORS_ORIGINS = "https://lcacode.com,https://www.lcacode.com"
 CORS_ALLOW_HEADERS = "Authorization, X-LCA-Access-Key, Content-Type"
 CHAT_SYSTEM_PROMPT = ("You are Local Code Assistant, a concise coding assistant. Answer in the user's "
@@ -151,7 +151,7 @@ ACCOUNT_PREFIX = "/api/account/"
 OAUTH_STATE_TTL_S = 600       # a sign-in must come back from Google within 10 minutes
 HANDOFF_TTL_S = 60            # the hub trades the one-time code right away
 ACCOUNT_ATTEMPTS = 30         # session trades per client per window
-HUB_RETURNS = ("console", "workspace")
+HUB_RETURNS = ("console", "workspace", "packages")
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 HEALTH_PATH = "/healthz"
 PUBLIC_HEALTH_PATH = "/api/health"
@@ -328,10 +328,10 @@ def _reject_constant(name: str):
 
 
 def _token_estimate(messages: list, num_ctx: int, max_tokens: int) -> int:
-    """Tokens to hold before the model runs: the prompt (about 3 characters per token, which
-    over-counts English and roughly fits Thai, capped at the context size) plus the answer cap."""
-    chars = sum(len(m.get("content") or "") for m in messages)
-    return min(-(-chars // 3) + 4 * len(messages), num_ctx) + max_tokens
+    """Tokens to hold before the model runs: the prompt as sent (chat_context's estimate, which
+    over-counts a little; the prompt is already fitted, capped at the context size anyway) plus
+    the answer cap."""
+    return min(chat_context.message_tokens(messages), num_ctx) + max_tokens
 
 
 def _daily_remaining(quota: dict | None) -> int | None:
@@ -406,10 +406,25 @@ class Gateway:
         self.generate = model_backend.generate
         self.chat_models = CHAT_MODELS
         self.default_model = CHAT_MODELS[0]
+        self._models_stamp = None             # (mtime_ns, size) of data/models.json last loaded
         self.slot_started: dict = {}          # token -> monotonic start, for /healthz
         self.tunnel_metrics = (self.env.get("LCA_TUNNEL_METRICS") or "").strip()
         self._public_health: tuple[float, int, str] | None = None
         self._public_health_lock = threading.Lock()
+
+    def refresh_models(self) -> None:
+        """Offer the operator's trained model (app/trained_model, data/models.json) next to the
+        stock ones. Re-read only when the file changes; a removed or bad file means stock only."""
+        try:
+            st = trained_model.models_file(self.project_root).stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        if stamp == self._models_stamp:
+            return
+        self._models_stamp = stamp
+        record = trained_model.load(self.project_root) if stamp else None
+        self.chat_models, self.default_model = trained_model.chat_models(record, CHAT_MODELS)
 
     def google_ready(self) -> bool:
         """All of client id, secret and an https callback URI on this gateway, plus a hub to return to."""
@@ -688,7 +703,7 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             return ident
 
         def _reserve_quota(self, ident: dict, messages: list, params: dict):
-            """L3: hold the estimate in the 5-hour and weekly windows (+1 daily request on free) in
+            """L3: hold the estimate in the 5-hour and monthly windows (+1 daily request on free) in
             one transaction. Returns (reservation, quota), or None after answering 429/503."""
             held = org_store.quota_reserve(gw.project_root, ident["key_id"],
                                            _token_estimate(messages, params["num_ctx"], params["max_tokens"]),
@@ -708,6 +723,7 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             ident = self._guard(WHOAMI_PATH, sess)
             if ident is None:
                 return
+            gw.refresh_models()
             # Pinned, not picked by free RAM: switching models on a 3 GB Ollama budget
             # forces a reload on every flip (resource_budget measures the whole VM).
             default_model = gw.default_model
@@ -733,6 +749,7 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             ident = self._guard(CHAT_PATH, sess)
             if ident is None:
                 return
+            gw.refresh_models()
             if not gw.chat_slots.admits(caller_id(ident, self._client())):
                 return self._rate_limited(5)   # this key already has its share queued
             try:
@@ -769,6 +786,9 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             key_id = ident.get("key_id")
             messages = [{"role": "system", "content": CHAT_SYSTEM_PROMPT}] + clean
             messages = chat_rag.augment(gw.project_root, ident, messages, params["num_ctx"])
+            # PR-B: fit the chat here, so Ollama never cuts the instructions off the front and
+            # nobody pays for tokens the model would drop anyway
+            messages, fitted = chat_context.fit(messages, params["num_ctx"], params["max_tokens"])
             remaining, reservation, quota = None, None, None
             if key_id:  # L3; settled to the real count or released below
                 held = self._reserve_quota(ident, messages, params)
@@ -820,7 +840,10 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                     event_id, quota, credit = settled["event_id"], settled["quota"], settled.get("credit")
                 except Exception:  # noqa: BLE001 — metering must not break the answer
                     gw.audit.write("warn", "usage settle failed")
-            body = {"reply": reply, "model": model, "remaining": remaining}
+            body = {"reply": reply, "model": model, "remaining": remaining,
+                    "context": {"num_ctx": params["num_ctx"], "prompt_tokens": fitted["prompt_tokens"],
+                                "dropped_messages": fitted["dropped"],
+                                "shortened_messages": fitted["shortened"]}}
             if quota is not None:
                 body["quota"] = quota
             if credit is not None:

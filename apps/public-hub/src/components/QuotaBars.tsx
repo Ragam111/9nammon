@@ -2,7 +2,7 @@ import { type Quota, quotaBars } from "../lib/quota";
 
 const FILL = { ok: "bg-ok", warn: "bg-warn", bad: "bg-bad" } as const;
 
-/** Progress bars for the key's quota windows (5 hours, this week, requests today on free). */
+/** Progress bars for the key's quota windows (5 hours, this month, requests today on free, the one-time bonus). */
 export function QuotaBars({ quota, compact = false }: { quota: Quota; compact?: boolean }) {
   return (
     <ul className={compact ? "grid gap-2" : "grid gap-4 sm:grid-cols-3"} aria-label="โควตาของคีย์นี้">

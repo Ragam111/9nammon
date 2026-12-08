@@ -45,6 +45,7 @@ from app import dataset_store  # noqa: E402  (เก็บตัวอย่า�
 from app import config_manager  # noqa: E402  (อ่าน flag COLLECT_TRAINING_DATA จาก config.json)
 from app import resource_budget  # noqa: E402  (ก้านสมอง: เลือกโมเดล/backend ตาม RAM)
 from app import chat_rag  # noqa: E402  (RAG: แนบโค้ดที่เกี่ยวข้องเข้า chat prompt, ปิดเป็นค่าเริ่มต้น)
+from app import chat_context  # noqa: E402  (ตัดประวัติแชตให้พอดี num_ctx ก่อนถึง Ollama)
 from app import model_backend  # noqa: E402  (adapter: Ollama / OpenAI-compatible สลับด้วย config)
 from app import chat_hub  # noqa: E402  (chat hub: providers + conversation DB; fallback ยังเป็น model_backend)
 from app import cluster_store  # noqa: E402  (ทะเบียน + มอนิเตอร์ health ของหลาย node)
@@ -74,6 +75,25 @@ from app import cloud_tunnel  # noqa: E402  (Cloudflare Quick Tunnel — เป�
 from app import session_store  # noqa: E402  (session token หลัง login username/password — in-memory)
 from sysmanager.monitor import collect as _collect, Analyzer as _Analyzer  # noqa: E402
 from sysmanager.monitor import lca_context as _lca_context  # noqa: E402  (Phase 2: บริบท Ollama)
+
+LOCAL_ANSWER_RESERVE = 1024   # tokens kept free for the answer when fitting a desktop chat
+
+
+def _fit_chat(messages, num_ctx):
+    """Fit the chat into num_ctx (app/chat_context) so Ollama never cuts the system prompt off
+    the front. Anything that is not plain role/content text goes through unchanged."""
+    try:
+        ctx = int(num_ctx)
+        if ctx < 1024 or not all(isinstance(m, dict) and isinstance(m.get("content"), str)
+                                 and m.get("role") in ("system", "user", "assistant") for m in messages):
+            return messages
+        if any(set(m) - {"role", "content"} for m in messages):
+            return messages  # images, tool calls ...: leave them alone
+        fitted, _ = chat_context.fit(messages, ctx, min(LOCAL_ANSWER_RESERVE, ctx // 4))
+        return fitted
+    except (TypeError, ValueError):
+        return messages
+
 
 def _resource_root() -> Path:
     """โฟลเดอร์รากของไฟล์โปรแกรม — รองรับตอนถูกแพ็กเป็น .exe ด้วย pyinstaller
@@ -2105,6 +2125,7 @@ def make_handler(project_root: Path, auth_token: Optional[str],
             # CHAT_RAG_ENABLED). Saved conversations get it in chat_hub instead.
             if not hub["conversation_id"] and data.get("rag") is not False:
                 messages = chat_rag.augment(project_root, ident, messages, num_ctx)
+                messages = _fit_chat(messages, num_ctx)
             return model, messages, num_ctx, hub
 
         def _chat_finalize(self, ident, model, messages, reply):

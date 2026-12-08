@@ -12,7 +12,8 @@ async function signInToWorkspace(page: Page, core: FakeCore) {
   core.googleUser = ANN;
   await page.goto("/#/");
   await page.getByRole("button", { name: "เข้าสู่ระบบด้วย Google" }).click();
-  await expect(page).toHaveURL(/#\/new$/);
+  await expect(page).toHaveURL(/#\/packages$/);
+  await page.goto("/#/new");
   await expect(page.getByText("เชื่อมต่อแล้ว · free")).toBeVisible();
 }
 
