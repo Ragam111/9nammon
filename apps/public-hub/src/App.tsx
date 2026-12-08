@@ -2,6 +2,7 @@ import { AccessPanel } from "./components/AccessPanel";
 import { DevPortal } from "./components/DevPortal";
 import { Docs } from "./components/Docs";
 import { Download } from "./components/Download";
+import { Packages } from "./components/Packages";
 import { Platform } from "./components/Platform";
 import { Status } from "./components/Status";
 import { useId, useState } from "react";
@@ -78,6 +79,7 @@ export function App() {
       {route === "status" && <Status coreBase={CORE_API} />}
       {route === "dev" && <DevPortal coreBase={CORE_API} />}
       {route === "signin" && <SignIn coreBase={CORE_API} />}
+      {route === "packages" && <Packages coreBase={CORE_API} />}
       {route === "ui" && <UiShowcase />}
       {isPlatformRoute(route) && <Platform route={route} coreBase={CORE_API} />}
       {route === "access" && (
@@ -92,6 +94,7 @@ export function App() {
       {isHomeRoute(route) && (
         <Home
           apiBase={API_BASE}
+          coreBase={CORE_API}
           scenery={scenery}
           sceneryStyle={style}
           section={route === "pricing" ? "pricing" : undefined}

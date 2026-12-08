@@ -77,7 +77,7 @@ How it behaves:
 | A gateway restart | Sessions are lost, so people paste their key again |
 | `POST /api/keys/issue` | For the subscription service only. Signed with `X-LCA-Signature` (HMAC of the body with `LCA_ISSUANCE_SECRET`). Returns `503` until that secret (32+ characters) is set. The issued key is never logged. |
 
-| `GET /api/whoami`, `POST /api/chat` | The lcacode.com workspace. Bearer key only. Model parameters are checked against the key's tier, token quota per 5 hours and per week (F3), a token bucket per key (429 `rate_limited`), one generation at a time (`LCA_CHAT_CONCURRENCY`) shared round robin across keys, at most 32 handler threads (`LCA_MAX_WORKERS`). |
+| `GET /api/whoami`, `POST /api/chat` | The lcacode.com workspace. Bearer key only. Model parameters are checked against the key's tier, token quota per 5 hours and per calendar month (monthly packages, shared by all keys of one Google account), a token bucket per key (429 `rate_limited`), one generation at a time (`LCA_CHAT_CONCURRENCY`) shared round robin across keys, at most 32 handler threads (`LCA_MAX_WORKERS`). |
 | A browser call from another site | Allowed only from `LCA_CORS_ORIGINS` (default `https://lcacode.com,https://www.lcacode.com`). Cross-site calls never use the `lca_sid` cookie, so the key has to be in the header. |
 
 Ports `8420` (worker) and `11434` (Ollama) stay unpublished.

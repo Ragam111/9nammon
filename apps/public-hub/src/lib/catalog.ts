@@ -3,14 +3,15 @@
 // Tier limits mirror the values the core enforces today, so the page never promises more
 // than the product does:
 //   free -> org_store.TIER_DAILY_LIMIT["free"] = 100 requests a day
-//   paid -> org_store.TIER_DAILY_LIMIT["paid"] = 0 (no daily cap), metered at
-//           usage_store TIER_UNIT_PRICE["paid"] = 0.10 THB per unit (docs/USAGE_BILLING.md)
-//   both -> org_store.TIER_TOKEN_LIMITS: tokens per 5-hour window (burstTokens) and per week
-//           (weeklyTokens, resets Wednesday 15:00 Asia/Bangkok)
+//   paid, max -> TIER_DAILY_LIMIT = 0 (no daily cap); usage_store TIER_UNIT_PRICE = 0.10
+//   all  -> org_store.TIER_TOKEN_LIMITS: tokens per 5-hour window (burstTokens) and per calendar
+//           month (monthlyTokens, resets on the 1st at 00:00 Asia/Bangkok)
+//   every new Google account -> org_store.ACCOUNT_BONUS_TOKENS once (BONUS_TOKENS below)
+// All keys of one Google account share one package: more keys never mean more tokens.
 // Domain A copies these numbers instead of importing them: the two domains share no code.
 // scripts/check_domain_boundary.py fails CI if the copies drift.
 
-export type TierId = "free" | "paid";
+export type TierId = "free" | "paid" | "max";
 
 export interface Tier {
   id: TierId;
@@ -19,11 +20,14 @@ export interface Tier {
   priceNote: string;
   dailyLimit: number; // 0 means no daily cap
   burstTokens: number; // tokens per 5-hour window, opened by the first request
-  weeklyTokens: number; // tokens per week, resets Wednesday 15:00 Asia/Bangkok
+  monthlyTokens: number; // tokens per calendar month, resets on the 1st at 00:00 Asia/Bangkok
   unitPriceThb: number;
   summary: string;
   cta: string;
 }
+
+/** One-time sign-up bonus per Google account, used after the month's tokens run out. */
+export const BONUS_TOKENS = 5000000;
 
 export const TIERS: readonly Tier[] = [
   {
@@ -32,25 +36,49 @@ export const TIERS: readonly Tier[] = [
     price: "฿0",
     priceNote: "ไม่ต้องใช้บัตร",
     dailyLimit: 100,
-    burstTokens: 15000,
-    weeklyTokens: 50000,
+    burstTokens: 200000,
+    monthlyTokens: 20000000,
     unitPriceThb: 0,
-    summary: "สำหรับคนเดียวที่อยากลอง LCA บนเครื่องตัวเอง",
-    cta: "ขอคีย์ฟรี",
+    summary: "API Key ฟรี 20M token ต่อเดือน เข้าสู่ระบบด้วย Google แล้วใช้ได้เลย",
+    cta: "รับ API Key ฟรี",
   },
   {
     id: "paid",
-    name: "จ่ายตามการใช้งาน",
-    price: "฿0.10",
-    priceNote: "ต่อคำขอ คิดตามที่ใช้จริง",
+    name: "50M",
+    price: "เร็วๆ นี้",
+    priceNote: "ยังไม่ประกาศราคา",
     dailyLimit: 0,
-    burstTokens: 200000,
-    weeklyTokens: 1000000,
+    burstTokens: 500000,
+    monthlyTokens: 50000000,
     unitPriceThb: 0.1,
-    summary: "สำหรับใช้ทำงานทุกวัน ไม่จำกัดจำนวนคำขอต่อวัน",
-    cta: "ขอคีย์แบบจ่ายตามการใช้งาน",
+    summary: "50M token ต่อเดือน สำหรับใช้ทำงานทุกวัน ไม่จำกัดจำนวนคำขอต่อวัน",
+    cta: "สนใจแพ็กเกจ 50M",
+  },
+  {
+    id: "max",
+    name: "1000M",
+    price: "เร็วๆ นี้",
+    priceNote: "ยังไม่ประกาศราคา",
+    dailyLimit: 0,
+    burstTokens: 2000000,
+    monthlyTokens: 1000000000,
+    unitPriceThb: 0.1,
+    summary: "1000M token ต่อเดือน สำหรับทีมและเอเจนต์ที่รันต่อเนื่อง",
+    cta: "สนใจแพ็กเกจ 1000M",
   },
 ];
+
+/** "ฟรี", "50M", "1000M": the package name for a tier the core reports. */
+export function planName(tier: string): string {
+  return tier === "free" ? "ฟรี" : (TIERS.find((t) => t.id === tier)?.name ?? tier);
+}
+
+/** "20M", "1000M", "200K": short token counts for package names and bars. */
+export function shortTokens(n: number): string {
+  if (n >= 1_000_000 && n % 1_000_000 === 0) return `${n / 1_000_000}M`;
+  if (n >= 1000 && n % 1000 === 0) return `${n / 1000}K`;
+  return n.toLocaleString("en-US");
+}
 
 export type Cell = boolean | string;
 
@@ -58,18 +86,19 @@ export interface FeatureRow {
   feature: string;
   free: Cell;
   paid: Cell;
+  max: Cell;
 }
 
 export const FEATURES: readonly FeatureRow[] = [
-  { feature: "รันโมเดลบนเครื่องผ่าน Ollama", free: true, paid: true },
-  { feature: "โค้ดอยู่บนเครื่องของคุณ", free: true, paid: true },
-  { feature: "คำขอต่อวัน", free: "100", paid: "ไม่จำกัดรายวัน" },
-  { feature: "token ต่อ 5 ชั่วโมง", free: "15,000", paid: "200,000" },
-  { feature: "token ต่อสัปดาห์ (รีเซ็ตพุธ 15:00 น.)", free: "50,000", paid: "1,000,000" },
-  { feature: "ใช้โมเดลคลาวด์ด้วยคีย์ผู้ให้บริการของคุณเอง", free: true, paid: true },
-  { feature: "เข้าเครื่องจากข้างนอกผ่าน Cloudflare Tunnel", free: true, paid: true },
-  { feature: "ประวัติการใช้งานแยกตามคีย์", free: true, paid: true },
-  { feature: "คิดเงินตามการใช้งาน", free: false, paid: true },
+  { feature: "รันโมเดลบนเครื่องผ่าน Ollama", free: true, paid: true, max: true },
+  { feature: "โค้ดอยู่บนเครื่องของคุณ", free: true, paid: true, max: true },
+  { feature: "token ต่อเดือน (รีเซ็ตวันที่ 1)", free: "20M", paid: "50M", max: "1000M" },
+  { feature: "token ต่อ 5 ชั่วโมง (กันใช้พรวดเดียว)", free: "200K", paid: "500K", max: "2M" },
+  { feature: "คำขอต่อวัน", free: "100", paid: "ไม่จำกัดรายวัน", max: "ไม่จำกัดรายวัน" },
+  { feature: "โบนัสบัญชีใหม่ครั้งเดียว", free: "5M", paid: "5M", max: "5M" },
+  { feature: "ทุกคีย์ของบัญชีใช้โควตาเดียวกัน", free: true, paid: true, max: true },
+  { feature: "เข้าเครื่องจากข้างนอกผ่าน Cloudflare Tunnel", free: true, paid: true, max: true },
+  { feature: "ประวัติการใช้งานแยกตามคีย์", free: true, paid: true, max: true },
 ];
 
 // Home page copy (Thai). Only claims the product makes good on today: no customers, no stats.
@@ -90,7 +119,7 @@ export const PILLARS = [
 
 export const STEPS = [
   { title: "ติดตั้ง LCA", body: "ดาวน์โหลดตัวติดตั้งสำหรับ Windows แล้วให้ Ollama โหลดโมเดลขนาดเล็กที่เครื่องรับไหว" },
-  { title: "รับ Access Key", body: `ขอคีย์ฟรีวันละ ${TIERS[0].dailyLimit} คำขอ หรือคีย์แบบจ่ายตามการใช้งานเมื่อใช้งานทุกวัน` },
+  { title: "รับ API Key", body: `เข้าสู่ระบบด้วย Google รับคีย์ฟรี ${shortTokens(TIERS[0].monthlyTokens)} token ต่อเดือน วันละ ${TIERS[0].dailyLimit} คำขอ` },
   { title: "เริ่มถามเรื่องโค้ด", body: "เปิด Workspace ใส่คีย์ แล้วถามได้เลย หรือเรียก API จากโปรแกรมของคุณเอง" },
 ] as const;
 
@@ -117,9 +146,14 @@ export const FAQ = [
     a: "ได้ Cloudflare Tunnel เปิดเครื่องของคุณผ่าน HTTPS โดยไม่ต้องเปิดพอร์ตบนเราเตอร์ ใช้ Workspace จากเบราว์เซอร์ไหนก็ได้ที่มีคีย์",
   },
   {
+    id: "fair-use",
+    q: "สร้างหลายคีย์หรือหลายบัญชีเพื่อได้ token เพิ่มได้ไหม",
+    a: "ไม่ได้ ทุกคีย์ของบัญชี Google เดียวใช้โควตาก้อนเดียวกัน ลบคีย์แล้วสร้างใหม่ยอดก็ไม่รีเซ็ต โบนัสได้ครั้งเดียวต่อบัญชี และโอน token ให้คนอื่นไม่ได้",
+  },
+  {
     id: "billing",
     q: "จ่ายเงินอย่างไร",
-    a: "ตอนนี้ระบบชำระเงินยังไม่เปิด ราคาบนหน้านี้เป็นตัวเลขวางแผน คีย์แบบจ่ายตามการใช้งานออกให้ด้วยมือ",
+    a: "ตอนนี้ระบบชำระเงินยังไม่เปิดและยังไม่ประกาศราคาแพ็กเกจ 50M และ 1000M ผู้ดูแลย้ายบัญชีเข้าแพ็กเกจให้ด้วยมือ",
   },
 ] as const;
 
