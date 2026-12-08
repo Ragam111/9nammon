@@ -95,7 +95,12 @@ export async function fakeNetwork(page: Page, core: FakeCore = { health: "ok" })
           username: "e2e",
           tier: "free",
           default_model: "qwen2.5-coder:1.5b",
-          models: ["qwen2.5-coder:1.5b", "qwen2.5-coder:0.5b"],
+          models: ["qwen2.5-coder:1.5b", "qwen2.5-coder:0.5b", "lca-ai:latest"],
+          model_info: {
+            "qwen2.5-coder:1.5b": { label: "Qwen2.5 Coder 1.5B", trained: false, released: null, base: null },
+            "qwen2.5-coder:0.5b": { label: "Qwen2.5 Coder 0.5B", trained: false, released: null, base: null },
+            "lca-ai:latest": { label: "LCA AI", trained: true, released: "2026-12-09", base: "qwen2.5-coder:1.5b" },
+          },
           quota: QUOTA,
         }),
       });

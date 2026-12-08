@@ -406,6 +406,7 @@ class Gateway:
         self.generate = model_backend.generate
         self.chat_models = CHAT_MODELS
         self.default_model = CHAT_MODELS[0]
+        self.models_record = None             # validated data/models.json, for /api/whoami model_info
         self._models_stamp = None             # (mtime_ns, size) of data/models.json last loaded
         self.slot_started: dict = {}          # token -> monotonic start, for /healthz
         self.tunnel_metrics = (self.env.get("LCA_TUNNEL_METRICS") or "").strip()
@@ -424,6 +425,7 @@ class Gateway:
             return
         self._models_stamp = stamp
         record = trained_model.load(self.project_root) if stamp else None
+        self.models_record = record
         self.chat_models, self.default_model = trained_model.chat_models(record, CHAT_MODELS)
 
     def google_ready(self) -> bool:
@@ -729,7 +731,8 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             default_model = gw.default_model
             body = {"username": ident.get("username"), "tier": ident.get("tier"),
                     "role": ident.get("role"), "default_model": default_model,
-                    "models": list(gw.chat_models)}
+                    "models": list(gw.chat_models),
+                    "model_info": trained_model.model_info(gw.chat_models, gw.models_record)}
             if ident.get("key_id"):
                 body["quota"] = org_store.quota_status(gw.project_root, ident["key_id"])
             self._json(200, body)

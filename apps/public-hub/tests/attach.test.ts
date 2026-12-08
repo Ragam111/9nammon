@@ -11,7 +11,7 @@ import {
   withAttachments,
 } from "../src/lib/attach.ts";
 import type { Conversation } from "../src/lib/history.ts";
-import { filterConversations, modelLabel } from "../src/lib/workspaceView.ts";
+import { filterConversations, modelLabel, modelName, modelNote, modelOption } from "../src/lib/workspaceView.ts";
 
 test("langFor: code and text files have a fence language, others are refused", () => {
   assert.equal(langFor("main.py"), "python");
@@ -67,6 +67,19 @@ test("filterConversations matches title or message text, case-insensitive", () =
     ["1"],
   );
   assert.equal(filterConversations(list, "  ").length, 2);
+});
+
+test("model picker labels: LCA AI marked trained with its release day, stock names kept", () => {
+  const info = {
+    "qwen2.5-coder:1.5b": { label: "Qwen2.5 Coder 1.5B", trained: false, released: null, base: null },
+    "lca-ai:latest": { label: "LCA AI", trained: true, released: "2026-12-09", base: "qwen2.5-coder:1.5b" },
+  };
+  assert.equal(modelOption("qwen2.5-coder:1.5b", info, true), "Qwen2.5 Coder 1.5B (ค่าเริ่มต้น)");
+  assert.equal(modelOption("lca-ai:latest", info, false), "LCA AI (เทรนเอง · 2026-12-09)");
+  assert.equal(modelNote("lca-ai:latest", { "lca-ai:latest": { ...info["lca-ai:latest"], released: null } }), "เทรนเอง");
+  assert.equal(modelNote("qwen2.5-coder:1.5b", info), null);
+  assert.equal(modelName("qwen2.5-coder:0.5b", info), "qwen2.5-coder 0.5b");
+  assert.equal(modelOption("qwen2.5-coder:0.5b", undefined, false), "qwen2.5-coder 0.5b");
 });
 
 test("modelLabel reads like the model's name", () => {

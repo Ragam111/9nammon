@@ -1,6 +1,7 @@
 import { type ChangeEvent, type FormEvent, type KeyboardEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { type Attachment, langFor, refuseFile, refuseText } from "../../lib/attach";
-import { modelLabel } from "../../lib/workspaceView";
+import type { ModelInfo } from "../../lib/coreApi";
+import { modelOption } from "../../lib/workspaceView";
 import { Button, cx } from "../../ui";
 import { growHeight } from "../../ui/logic";
 
@@ -11,6 +12,8 @@ interface Props {
   onFiles: (files: Attachment[]) => void;
   /** Models the node accepts, first is its default. Empty: the picker is hidden. */
   models: string[];
+  /** Labels from the node (may be empty: older gateway). */
+  modelInfo?: Record<string, ModelInfo>;
   model: string | null;
   onModel: (m: string | null) => void;
   sending: boolean;
@@ -19,7 +22,7 @@ interface Props {
   inputId: string;
 }
 
-export function Composer({ draft, onDraft, files, onFiles, models, model, onModel, sending, onSend, big, inputId }: Props) {
+export function Composer({ draft, onDraft, files, onFiles, models, modelInfo, model, onModel, sending, onSend, big, inputId }: Props) {
   const fileId = useId();
   const ref = useRef<HTMLTextAreaElement>(null);
   const [fileError, setFileError] = useState("");
@@ -121,7 +124,7 @@ export function Composer({ draft, onDraft, files, onFiles, models, model, onMode
               >
                 {models.map((m, i) => (
                   <option key={m} value={i === 0 ? "" : m}>
-                    {i === 0 ? `${modelLabel(m)} (ค่าเริ่มต้น)` : modelLabel(m)}
+                    {modelOption(m, modelInfo, i === 0)}
                   </option>
                 ))}
               </select>
