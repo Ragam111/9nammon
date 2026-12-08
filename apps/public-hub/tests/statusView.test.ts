@@ -15,7 +15,7 @@ test("every health state has a Thai label and a tone", () => {
 });
 
 test("key states", () => {
-  const me = { username: "nam", tier: "free", defaultModel: null, models: [], quota: null };
+  const me = { username: "nam", tier: "free", defaultModel: null, models: [], modelInfo: {}, quota: null };
   assert.equal(keyLine({ kind: "connected", me }).tone, "ok");
   assert.ok(keyLine({ kind: "connected", me }).detail.includes("nam"));
   assert.equal(keyLine({ kind: "invalid" }).tone, "bad");

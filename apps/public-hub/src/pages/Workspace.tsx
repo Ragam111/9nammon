@@ -8,7 +8,7 @@ import { clearKey, loadKey, saveKey } from "../lib/keyStore";
 import type { Quota } from "../lib/quota";
 import { href } from "../lib/router";
 import { chatErrorText } from "../lib/statusView";
-import { filterConversations, loadSidebarOpen, modelLabel, saveSidebarOpen } from "../lib/workspaceView";
+import { filterConversations, loadSidebarOpen, modelName, modelNote, saveSidebarOpen } from "../lib/workspaceView";
 import { Badge, type BadgeTone, BrandMark, Button, cx, Drawer } from "../ui";
 import { ChatSidebar } from "./workspace/ChatSidebar";
 import { Composer } from "./workspace/Composer";
@@ -193,6 +193,7 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
   const me = status.kind === "connected" ? status.me : null;
   const models = me?.models ?? [];
   const activeModel = model ?? models[0] ?? me?.defaultModel ?? null;
+  const activeNote = activeModel ? modelNote(activeModel, me?.modelInfo) : null;
 
   const sidebar = (
     <ChatSidebar
@@ -219,6 +220,7 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
       files={files}
       onFiles={setFiles}
       models={models}
+      modelInfo={me?.modelInfo}
       model={model}
       onModel={setModel}
       sending={sending}
@@ -273,8 +275,9 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
           )}
           <h1 className="min-w-0 flex-1 truncate px-1 font-sans text-sm font-semibold">{empty ? "แชตใหม่" : current.title}</h1>
           {activeModel && (
-            <span className="hidden sm:inline-flex">
-              <Badge>{modelLabel(activeModel)}</Badge>
+            <span className="hidden items-center gap-1 sm:inline-flex">
+              <Badge>{modelName(activeModel, me?.modelInfo)}</Badge>
+              {activeNote && <Badge tone="accent">{activeNote}</Badge>}
             </span>
           )}
           <output aria-live="polite" title={status.kind === "error" ? status.message : undefined}>

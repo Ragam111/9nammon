@@ -55,11 +55,21 @@ test("Shift+Enter makes a new line; Enter sends", async ({ page, core }) => {
 
 test("model picker: the chosen model is sent and shown", async ({ page, core }) => {
   await signedIn(page);
-  await page.getByLabel("โมเดล").selectOption({ label: "qwen2.5-coder 0.5b" });
+  await page.getByLabel("โมเดล").selectOption({ label: "Qwen2.5 Coder 0.5B" });
   await input(page).fill("hi");
   await input(page).press("Enter");
   await expect(page.getByText("ได้รับแล้ว: hi")).toBeVisible();
   expect((core.sent?.[0] as { model?: string }).model).toBe("qwen2.5-coder:0.5b");
+});
+
+test("model picker: the trained LCA AI shows its label, badge and release day", async ({ page, core }) => {
+  await signedIn(page);
+  await page.getByLabel("โมเดล").selectOption({ label: "LCA AI (เทรนเอง · 2026-12-09)" });
+  await expect(page.getByLabel("โมเดล").locator("option:checked")).toHaveText("LCA AI (เทรนเอง · 2026-12-09)");
+  await input(page).fill("hi");
+  await input(page).press("Enter");
+  await expect(page.getByText("ได้รับแล้ว: hi")).toBeVisible();
+  expect((core.sent?.[0] as { model?: string }).model).toBe("lca-ai:latest");
 });
 
 test("attach a code file: it goes into the message as a fenced block, binary is refused", async ({ page, core }) => {

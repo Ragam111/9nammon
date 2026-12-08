@@ -23,6 +23,9 @@ ALLOWED_BASES = STOCK_MODELS
 TAG = re.compile(r"^lca-ai:[a-z0-9][a-z0-9._-]{0,39}$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 MAX_FILE_BYTES = 4096
+LABEL = "LCA AI"
+STOCK_LABELS = {"qwen2.5-coder:1.5b": "Qwen2.5 Coder 1.5B", "qwen2.5-coder:0.5b": "Qwen2.5 Coder 0.5B"}
+DATE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 
 
 def models_file(project_root) -> Path:
@@ -63,3 +66,18 @@ def chat_models(record: dict | None, stock: tuple = STOCK_MODELS) -> tuple[tuple
         return tuple(stock), stock[0]
     models = tuple(stock) + (record["tag"],)
     return models, record["tag"] if record["default"] else stock[0]
+
+
+def model_info(models, record: dict | None) -> dict:
+    """Display facts per offered model for /api/whoami: label, trained, released date, base.
+    Only public facts: no sha256, no paths."""
+    info = {}
+    for name in models:
+        if record is not None and name == record["tag"]:
+            m = DATE.match(record.get("released") or "")
+            info[name] = {"label": LABEL, "trained": True, "released": m.group(1) if m else None,
+                          "base": record["base"]}
+        else:
+            info[name] = {"label": STOCK_LABELS.get(name, name), "trained": False, "released": None,
+                          "base": None}
+    return info

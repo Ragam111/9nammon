@@ -35,6 +35,17 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(tm.chat_models(r), (tm.STOCK_MODELS + ("lca-ai:latest",), "lca-ai:latest"))
         self.assertEqual(tm.chat_models(tm.parse(record()))[1], "qwen2.5-coder:1.5b")
 
+    def test_model_info_labels(self):
+        r = tm.parse(record(released="2026-12-09T15:00:00+07:00"))
+        info = tm.model_info(tm.chat_models(r)[0], r)
+        self.assertEqual(info["lca-ai:latest"], {"label": "LCA AI", "trained": True,
+                                                 "released": "2026-12-09", "base": "qwen2.5-coder:1.5b"})
+        self.assertEqual(info["qwen2.5-coder:1.5b"], {"label": "Qwen2.5 Coder 1.5B", "trained": False,
+                                                      "released": None, "base": None})
+        self.assertEqual(info["qwen2.5-coder:0.5b"]["label"], "Qwen2.5 Coder 0.5B")
+        self.assertIsNone(tm.model_info(["lca-ai:latest"], tm.parse(record(released="soon")))["lca-ai:latest"]["released"])
+        self.assertEqual(list(tm.model_info(tm.STOCK_MODELS, None)), list(tm.STOCK_MODELS))
+
     def test_bigger_bases_and_other_tags_are_refused(self):
         for bad in (record(base="qwen2.5-coder:7b"), record(tag="llama3:70b"), record(tag="lca-ai:../x"),
                     record(sha256="xyz"), json.dumps({"v": 2}), "not json", "[]"):
@@ -191,11 +202,15 @@ class GatewayModelsTests(Base):
         auth = {"Authorization": f"Bearer {self.key}"}
         me = json.loads(self.req("GET", "/api/whoami", headers=auth)[2])
         self.assertNotIn("lca-ai:latest", me["models"])
+        self.assertEqual(me["model_info"]["qwen2.5-coder:1.5b"]["label"], "Qwen2.5 Coder 1.5B")
         f = tm.models_file(self.project)
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(record(default=True))
         me = json.loads(self.req("GET", "/api/whoami", headers=auth)[2])
         self.assertEqual((me["models"][-1], me["default_model"]), ("lca-ai:latest", "lca-ai:latest"))
+        self.assertEqual(me["model_info"]["lca-ai:latest"],
+                         {"label": "LCA AI", "trained": True, "released": None, "base": "qwen2.5-coder:1.5b"})
+        self.assertNotIn("sha256", json.dumps(me["model_info"]))
         status, _, _ = self.chat({"messages": [{"role": "user", "content": "hi"}], "model": "lca-ai:latest"})
         self.assertEqual(status, 200)
         self.assertEqual(self.calls[-1]["model"], "lca-ai:latest")

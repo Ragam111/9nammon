@@ -14,8 +14,19 @@ export interface Identity {
   defaultModel: string | null;
   /** Models the node accepts (the first is its default). Empty for an older gateway. */
   models: string[];
+  /** Display facts per model from `model_info`. Empty for an older gateway (labels fall back). */
+  modelInfo: Record<string, ModelInfo>;
   /** This key's quota windows, or null from a gateway without quota telemetry. */
   quota: Quota | null;
+}
+
+/** How the picker names a model: "LCA AI" for the operator's trained model, with its release day. */
+export interface ModelInfo {
+  label: string;
+  trained: boolean;
+  /** YYYY-MM-DD, or null. */
+  released: string | null;
+  base: string | null;
 }
 
 /** What the public badge shows before (and without) a key. */
@@ -141,6 +152,29 @@ async function json(res: Response): Promise<Record<string, unknown>> {
 
 const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
 
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** `model_info` of /api/whoami, only for models the node offers; anything malformed is dropped. */
+export function parseModelInfo(raw: unknown, models: string[]): Record<string, ModelInfo> {
+  const out: Record<string, ModelInfo> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const m of models) {
+    const v = Object.hasOwn(raw, m) ? (raw as Record<string, unknown>)[m] : null;
+    if (!v || typeof v !== "object") continue;
+    const r = v as Record<string, unknown>;
+    const label = str(r.label);
+    if (!label) continue;
+    const released = str(r.released);
+    out[m] = {
+      label: label.slice(0, 40),
+      trained: r.trained === true,
+      released: released && DAY.test(released) ? released : null,
+      base: str(r.base),
+    };
+  }
+  return out;
+}
+
 // A gateway that is down usually refuses at once, but a stalled tunnel can hold a request
 // open. Every call has a deadline so the page shows "offline" instead of spinning.
 export const KEY_CHECK_TIMEOUT_MS = 10_000;
@@ -189,6 +223,7 @@ export async function checkKey(
       tier: str(body.tier),
       defaultModel: str(body.default_model),
       models,
+      modelInfo: parseModelInfo(body.model_info, models),
       quota: parseQuota(body.quota),
     },
   };

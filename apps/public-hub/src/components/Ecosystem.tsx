@@ -34,7 +34,8 @@ export function Ecosystem() {
     <>
       <h1 className="text-3xl">LCA AI / Chat ecosystem</h1>
       <p className="mt-2 text-muted">
-        บัญชีเดียวใช้ได้ทุกช่องทาง โมเดล LCA AI รันบนเครื่อง LCA (qwen2.5-coder 1.5b และ 0.5b) จนกว่าโมเดลที่เทรนเองจะพร้อม
+        บัญชีเดียวใช้ได้ทุกช่องทาง โมเดลรันบนเครื่อง LCA: qwen2.5-coder 1.5b และ 0.5b และ LCA AI ที่เทรนเอง
+        เมื่อเครื่องเปิดให้ใช้ (เลือกได้ในตัวเลือกโมเดลของ Workspace)
       </p>
       <ul className="mt-6 grid gap-4 sm:grid-cols-2">
         {SURFACES.map((s) => (

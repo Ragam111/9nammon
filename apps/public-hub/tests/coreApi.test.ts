@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CHAT_TIMEOUT_MS, checkHealth, checkKey, coreApiBase, looksLikeAccessKey, sendChat } from "../src/lib/coreApi.ts";
+import { CHAT_TIMEOUT_MS, checkHealth, checkKey, coreApiBase, looksLikeAccessKey, parseModelInfo, sendChat } from "../src/lib/coreApi.ts";
 
 const KEY = `lca_f_${"A".repeat(40)}`;
 const BASE = "https://core.lcacode.com";
@@ -35,11 +35,38 @@ test("checkKey sends the key as a bearer header, never cookies", async () => {
   const r = await checkKey(BASE, KEY, fakeFetch(200, { username: "dev", tier: "free", default_model: "m" }, seen));
   assert.deepEqual(r, {
     kind: "connected",
-    me: { username: "dev", tier: "free", defaultModel: "m", models: [], quota: null },
+    me: { username: "dev", tier: "free", defaultModel: "m", models: [], modelInfo: {}, quota: null },
   });
   assert.equal(seen[0].url, `${BASE}/api/whoami`);
   assert.equal(seen[0].headers.get("Authorization"), `Bearer ${KEY}`);
   assert.equal(seen[0].credentials, "omit");
+});
+
+test("checkKey reads model_info: LCA AI with its release day, older nodes without it", async () => {
+  const models = ["qwen2.5-coder:1.5b", "lca-ai:latest"];
+  const model_info = {
+    "qwen2.5-coder:1.5b": { label: "Qwen2.5 Coder 1.5B", trained: false, released: null, base: null },
+    "lca-ai:latest": { label: "LCA AI", trained: true, released: "2026-12-09", base: "qwen2.5-coder:1.5b" },
+    "other:7b": { label: "Not offered", trained: false },
+  };
+  const r = await checkKey(BASE, KEY, fakeFetch(200, { default_model: "qwen2.5-coder:1.5b", models, model_info }));
+  assert.equal(r.kind, "connected");
+  if (r.kind !== "connected") return;
+  assert.deepEqual(r.me.modelInfo["lca-ai:latest"], { label: "LCA AI", trained: true, released: "2026-12-09", base: "qwen2.5-coder:1.5b" });
+  assert.equal(r.me.modelInfo["qwen2.5-coder:1.5b"].label, "Qwen2.5 Coder 1.5B");
+  assert.equal("other:7b" in r.me.modelInfo, false);
+  const old = await checkKey(BASE, KEY, fakeFetch(200, { models }));
+  assert.equal(old.kind === "connected" && Object.keys(old.me.modelInfo).length, 0);
+});
+
+test("parseModelInfo drops junk", () => {
+  assert.deepEqual(parseModelInfo(null, ["a"]), {});
+  assert.deepEqual(parseModelInfo([], ["a"]), {});
+  assert.deepEqual(parseModelInfo({ a: { label: "" } }, ["a"]), {});
+  assert.deepEqual(parseModelInfo({ a: { label: "A", trained: "yes", released: "soon", base: 3 } }, ["a"]), {
+    a: { label: "A", trained: false, released: null, base: null },
+  });
+  assert.deepEqual(parseModelInfo({ ["__proto__"]: { label: "x" } }, ["__proto__"]), {});
 });
 
 test("checkKey maps statuses to inline states", async () => {
