@@ -45,6 +45,28 @@ Templates only. Nothing here deploys itself, and nothing here holds a secret.
 
 The pod is updated separately with `bash scripts/deploy_core.sh`, which also builds and smoke-tests the image.
 
+## Health check
+
+`scripts/doctor.py` prints one checklist of this checkout and the core pod, with the next command for each problem. It is read-only (no restart, no pull, no file writes), needs only Python, and never prints a secret: `deploy/core/.env` is read only to see which names are set. Run it inside WSL for the Docker, Ollama and cron checks; from Windows those say `skip`.
+
+```bash
+python3 scripts/doctor.py            # checklist; exit 1 if any check says FAIL
+python3 scripts/doctor.py --fetch    # also fetch origin/main to see if this folder is behind
+python3 scripts/doctor.py --json     # one JSON object
+```
+
+| Result | Next command |
+|---|---|
+| `[WARN] git checkout: ... behind origin/main` | `python scripts/update_checkout.py --apply` |
+| `[WARN] memory: ... WSL is not capped at 5 GB` | Copy `deploy\core\wslconfig.example` to `%UserProfile%\.wslconfig`, then `wsl --shutdown` |
+| `[FAIL] docker: the Docker daemon does not answer` | Start Docker Desktop (or `sudo service docker start` in WSL) |
+| `[FAIL] pod containers: ...` | `bash scripts/deploy_core.sh` (logs: `docker compose -f deploy/core/compose.yml logs --tail 50 core`) |
+| `[FAIL] gateway /healthz: HTTP 503` | `docker compose -f deploy/core/compose.yml logs --tail 50 core`, then `bash scripts/watchdog_core.sh` |
+| `[WARN] ollama models: ... too big for this 8 GB host` | `docker compose -f deploy/core/compose.yml exec -T ollama ollama rm <model>` |
+| `[WARN] data/models.json: ... invalid` | `python3 scripts/model_refresh.py rollback --apply` |
+| `[FAIL] deploy/core/.env: TUNNEL_TOKEN missing or empty` | Edit `deploy/core/.env`, then `python3 scripts/fix_core_env.py` |
+| `[WARN] cron jobs: no cron line for ...` | `crontab -e` and add the line printed after `fix:` |
+
 ## Public hub (Domain A)
 
 ```bash
