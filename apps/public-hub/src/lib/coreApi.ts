@@ -278,17 +278,23 @@ export async function sendChat(
     return { kind: "offline" };
   }
   const body = await json(res);
-  if (res.ok) {
-    return {
-      kind: "ok",
-      reply: str(body.reply) ?? "",
-      model: str(body.model) ?? "",
-      remaining: typeof body.remaining === "number" ? body.remaining : null,
-      quota: parseQuota(body.quota),
-      credit: parseCredit(body.credit),
-      context: parseContext(body.context),
-    };
-  }
+  if (res.ok) return chatOk(body);
+  return chatFailure(res, body);
+}
+
+function chatOk(body: Record<string, unknown>, streamed?: string): ChatResult {
+  return {
+    kind: "ok",
+    reply: str(body.reply) ?? streamed ?? "",
+    model: str(body.model) ?? "",
+    remaining: typeof body.remaining === "number" ? body.remaining : null,
+    quota: parseQuota(body.quota),
+    credit: parseCredit(body.credit),
+    context: parseContext(body.context),
+  };
+}
+
+function chatFailure(res: { status: number }, body: Record<string, unknown>): ChatResult {
   if (res.status === 401 || res.status === 403) return { kind: "invalid" };
   if (res.status === 402 && body.error === "insufficient_credit")
     return { kind: "credit", credit: parseCredit(body.credit), priceSatangPer1k: int(body.price_satang_per_1k) ?? 0 };
@@ -306,6 +312,111 @@ export async function sendChat(
   if (res.status === 400) return { kind: "rejected", message: str(body.error) ?? "The request wasn't accepted." };
   if (res.status >= 502) return { kind: "offline" };
   return { kind: "error", status: res.status };
+}
+
+// ---------- streamed chat ("stream": true, NDJSON) ----------
+// A node that streams answers `application/x-ndjson`: `{"delta": "..."}` lines, then one final
+// line with the usual reply fields plus `"done": true` (or `{"error", "done": true}`). An older
+// node ignores the flag and answers plain JSON, which is read exactly like sendChat's reply.
+
+export const NDJSON = "application/x-ndjson";
+
+/** Complete lines of `buffer` and the unfinished tail to keep for the next chunk. */
+export function splitLines(buffer: string): { lines: string[]; rest: string } {
+  const parts = buffer.split("\n");
+  const rest = parts.pop() ?? "";
+  return { lines: parts.map((l) => l.trim()).filter(Boolean), rest };
+}
+
+export type StreamLine =
+  | { kind: "delta"; text: string }
+  | { kind: "done"; body: Record<string, unknown> }
+  | { kind: "error"; model: string };
+
+/** One NDJSON line of a streamed chat, or null for anything malformed (skipped). */
+export function parseStreamLine(line: string): StreamLine | null {
+  let v: unknown;
+  try {
+    v = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  if (o.done === true) return o.error ? { kind: "error", model: str(o.model) ?? "" } : { kind: "done", body: o };
+  if (typeof o.delta === "string") return { kind: "delta", text: o.delta };
+  return null;
+}
+
+/** Can this browser read a response body as it arrives? */
+export function canStream(): boolean {
+  return (
+    typeof ReadableStream !== "undefined" &&
+    typeof TextDecoder !== "undefined" &&
+    typeof Response !== "undefined" &&
+    "body" in Response.prototype
+  );
+}
+
+/**
+ * Like sendChat, but asks the node to stream and calls `onText` with the answer so far after
+ * every piece. Falls back to sendChat when the browser cannot read a stream, and reads a plain
+ * JSON reply (an older node, or any error status) the same way sendChat does.
+ */
+export async function sendChatStream(
+  base: string | null,
+  key: string,
+  messages: ChatMessage[],
+  onText: (textSoFar: string) => void,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = CHAT_TIMEOUT_MS,
+  model?: string | null,
+  streamable: boolean = canStream(),
+): Promise<ChatResult> {
+  if (!streamable) return sendChat(base, key, messages, fetchImpl, timeoutMs, model);
+  if (!base) return { kind: "unconfigured" };
+  // One deadline for the whole answer, body included (fetchWithTimeout stops at the headers).
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const req = request(base, "chat", key, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: `${NDJSON}, application/json` },
+      body: JSON.stringify(model ? { messages, model, stream: true } : { messages, stream: true }),
+    });
+    const res = await fetchImpl(new Request(req, { signal: ctrl.signal }));
+    const ctype = (res.headers.get("Content-Type") ?? "").toLowerCase();
+    if (!res.ok || !ctype.startsWith(NDJSON) || !res.body) {
+      const body = await json(res);
+      return res.ok ? chatOk(body) : chatFailure(res, body);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let text = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      const { lines, rest } = splitLines(done ? `${buffer}\n` : buffer);
+      buffer = rest;
+      for (const line of lines) {
+        const ev = parseStreamLine(line);
+        if (!ev) continue;
+        if (ev.kind === "delta") {
+          text += ev.text;
+          onText(text);
+          continue;
+        }
+        void reader.cancel().catch(() => {});
+        return ev.kind === "done" ? chatOk(ev.body, text) : { kind: "model", model: ev.model };
+      }
+      if (done) return { kind: "offline" }; // the stream ended without its final line
+    }
+  } catch {
+    return { kind: "offline" };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // ---------- developer login (F5): hardware security keys / passkeys ----------
