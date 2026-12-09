@@ -136,6 +136,9 @@ WHOAMI_PATH = "/api/whoami"
 QUOTA_PATH = "/api/quota"
 DEV_PREFIX = "/api/dev/"      # F5 developer login with hardware keys / passkeys (WebAuthn)
 MAX_DEV_BODY = 16 * 1024
+# An over-limit body up to this size is read and dropped before the 413, so the client
+# gets the answer instead of a reset (Windows resets a socket closed with unread bytes).
+DRAIN_MAX = 1024 * 1024
 DEV_ATTEMPTS = 20             # unauthenticated /api/dev/ calls per client per window
 DEV_USER_ATTEMPTS = 10        # failed enrol/sign-in tries per username per window
 DEV_RP_NAME = "Local Code Assistant"
@@ -1319,9 +1322,23 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                      else MAX_DEV_BODY if req_path.startswith(DEV_PREFIX) else MAX_FORM)
             if length < 0 or length > limit:
                 self.close_connection = True
+                self._drain(length)
                 return False
             self._body = self.rfile.read(length) if length else b""
             return True
+
+        def _drain(self, length: int) -> None:
+            """Read and drop an over-limit body of at most DRAIN_MAX bytes."""
+            if length <= 0 or length > DRAIN_MAX:
+                return
+            try:
+                while length > 0:
+                    chunk = self.rfile.read(min(length, 65536))
+                    if not chunk:
+                        return
+                    length -= len(chunk)
+            except OSError:
+                return
 
         def _route(self):
             if not self._read_body():
