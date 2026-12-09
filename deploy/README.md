@@ -202,6 +202,26 @@ Release your own fine-tuned model (a GGUF exported from `.venv_gpu`) to the pod'
 | Something is wrong after release | `model_refresh.py rollback --apply` points `lca-ai:latest` back at the previous tag |
 | Take LCA AI off the chat list | `model_refresh.py off --apply`; the stock models stay |
 
+### Customer model kit
+
+Customers may download the trained model and keep training it. `scripts/customer_kit.py` packs the Hugging Face output of the LoRA run (`adapter_config.json` + `adapter_model.safetensors`, or a merged model) into a kit. Base `Qwen2.5-Coder-1.5B` only (`qwen2.5-coder:1.5b`); it copies model files from the top of the folder only, never datasets, databases, `.env*`, keys or trainer state, and refuses more than 4 GiB. Stdlib Python, from WSL (or Windows `python`):
+
+```bash
+cd /mnt/e/9nammon-git && python3 scripts/customer_kit.py check /mnt/e/9nammon-git/PATH/TO/ADAPTER
+```
+
+```bash
+cd /mnt/e/9nammon-git && python3 scripts/customer_kit.py pack /mnt/e/9nammon-git/PATH/TO/ADAPTER --out /mnt/e/lca-kit
+```
+
+The pack command prints what it would copy and skip. Add `--apply` to write the kit (`--with-gguf` also copies `*.gguf`), then check it:
+
+```bash
+cd /mnt/e/9nammon-git && python3 scripts/customer_kit.py verify /mnt/e/lca-kit
+```
+
+Put the upstream `LICENSE` (Apache-2.0, from the Qwen2.5-Coder-1.5B model repository) in the adapter folder before `pack`; the script warns when it is missing. The kit has `MANIFEST.json` (sha256 of every file), `NOTICE.txt` and `README_TH.md` (how customers continue training: transformers + peft, llama.cpp GGUF, `ollama create`). Its version table stays "tested by operator: ____" unless you pass the versions you really tested, e.g. `--tested transformers=VERSION --tested peft=VERSION` (names: python, torch, transformers, peft, datasets, llama.cpp, ollama). Do not edit files inside the kit afterwards: `verify` reports them as changed.
+
 ## Desktop downloads
 
 The Download page lists the files of the latest GitHub Release. Releases are made by

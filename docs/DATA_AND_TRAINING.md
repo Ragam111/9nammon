@@ -42,6 +42,17 @@ curl "$URL/api/admin/dataset/export?fmt=messages&min_rating=4" -H "X-Auth-Token:
 3. แปลงผลเป็น **GGUF** (llama.cpp) แล้วเอากลับมาที่เครื่อง
 4. `ollama create my-lca -f Modelfile` (ชี้ไป GGUF) → เสิร์ฟผ่าน LCA เหมือนเดิม
 
+### ให้ลูกค้าดาวน์โหลดไปเทรนต่อ (customer kit)
+ผู้ให้บริการอนุญาตให้ลูกค้าเอาโมเดลที่เทรนแล้วไปเทรนต่อได้ — **base ที่อนุญาตมีตัวเดียว: Qwen2.5-Coder-1.5B**
+(`qwen2.5-coder:1.5b`). แพ็กด้วย `scripts/customer_kit.py` (Python stdlib ล้วน รันได้ทั้ง WSL และ Windows):
+- `check` — ดูชื่อ base ใน `adapter_config.json`/`config.json` ต้องมี `qwen2.5-coder-1.5b` และ shape ต้องเป็น 1.5B
+  (Qwen2.5-1.5B ทั่วไปมี shape เหมือนกันเป๊ะ — ตัวที่แยกได้คือ "ชื่อ"); 7B ขึ้นไปไม่ผ่าน
+- `pack --out DIR` — ลองดูก่อน (dry run) แล้วค่อย `--apply`; คัดเฉพาะไฟล์โมเดล
+  **ไม่มีทางติด dataset (`*.jsonl`), `dataset.db`, `.env`, key หรือ trainer state ไปด้วย**; เกิน 4 GiB ไม่แพ็ก
+- `verify DIR` — เทียบ sha256 กับ `MANIFEST.json`
+ในชุดมี `NOTICE.txt` (Apache 2.0 ของทีม Qwen) และ `README_TH.md` สอนลูกค้าเทรน LoRA ต่อ → merge → GGUF → `ollama create`.
+ใส่ไฟล์ `LICENSE` ของ Qwen2.5-Coder-1.5B ไว้ในโฟลเดอร์ adapter ก่อนแพ็ก. คำสั่งเต็มดู `deploy/README.md` หัวข้อ "Customer model kit"
+
 ## ทางเลือกที่ "ไม่ต้องเทรน" แต่ได้ผลเร็วบน 8GB (แนะนำเริ่มจากอันนี้)
 เทรนแพง/ช้า — ก่อนจะถึงจุดนั้น ใช้ข้อมูลที่เก็บแบบนี้ก่อน ได้ผลทันทีบนเครื่องนี้:
 - **Few-shot / system prompt**: เอาตัวอย่างดี ๆ 5-10 อัน ยัดเป็นตัวอย่างใน system prompt
