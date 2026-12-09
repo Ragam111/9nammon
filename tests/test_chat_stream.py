@@ -150,6 +150,7 @@ class GatewayStreamTests(Base):
         self.assertEqual(final["model"], MODEL)
         self.assertEqual(final["usage"], {"prompt_tokens": 210, "completion_tokens": 64})
         self.assertIn("quota", final)
+        self.assertEqual(set(final["quota"]) & {"weekly", "monthly"}, {"weekly"})  # same shape as /api/chat
         self.assertEqual(final["context"]["num_ctx"], 8192)
         rows = self.events()
         self.assertEqual(len(rows), 1)

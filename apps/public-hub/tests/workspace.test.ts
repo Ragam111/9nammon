@@ -95,7 +95,7 @@ test("history: titles, caps and bad stored data", () => {
   assert.deepEqual(parse(JSON.stringify([{ id: 1 }, { id: "x", title: "t", updated: 1, messages: [{ role: "system", content: "x" }] }])), []);
 });
 
-test("monthly packages and the ecosystem menu are routes", () => {
+test("weekly packages and the ecosystem menu are routes", () => {
   assert.equal(parseRoute("#/packages"), "packages");
   assert.equal(parseRoute("#/platform/ecosystem"), "platform/ecosystem");
   assert.ok(isPlatformRoute("platform/ecosystem") && !isPlatformRoute("packages"));

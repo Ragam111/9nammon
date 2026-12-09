@@ -28,8 +28,9 @@ What it does, per request:
    against the key's tier, and run one generation at a time
    (``LCA_CHAT_CONCURRENCY``, default 1). Quota is the Hybrid Dual-Window Quota
    (``org_store.TIER_TOKEN_LIMITS``): tokens per 5-hour window (opened by the key's
-   first request) and per calendar month (the 1st, 00:00 Asia/Bangkok), plus a daily request
-   cap on free. Keys of one Google account share one quota (``org_store._scope``). The estimate is reserved before the model runs, settled to the real
+   first request) and per week (resets Wednesday 15:00 Asia/Bangkok), plus a daily request
+   cap on free. A Google account has two buckets, Chat AI (web keys) and API (terminal, agent
+   keys), each shared by its keys (``org_store._scope``). The estimate is reserved before the model runs, settled to the real
    token count with the usage event, and released if the model fails, the node is
    busy, or the caller hung up. Chat replies, 429s and ``/api/whoami`` carry a
    ``quota`` object (used, limit, percent, resets_at); ``GET /api/quota`` returns the
@@ -136,11 +137,15 @@ WHOAMI_PATH = "/api/whoami"
 QUOTA_PATH = "/api/quota"
 DEV_PREFIX = "/api/dev/"      # F5 developer login with hardware keys / passkeys (WebAuthn)
 MAX_DEV_BODY = 16 * 1024
+# An over-limit body up to this size is read and dropped before the 413, so the client
+# gets the answer instead of a reset (Windows resets a socket closed with unread bytes).
+DRAIN_MAX = 1024 * 1024
+DRAIN_DEADLINE_S = 5.0   # total time a drain may take, so a trickling sender can't hold a worker
 DEV_ATTEMPTS = 20             # unauthenticated /api/dev/ calls per client per window
 DEV_USER_ATTEMPTS = 10        # failed enrol/sign-in tries per username per window
 DEV_RP_NAME = "Local Code Assistant"
 # quota_reserve blocked_by -> the 429 error code ("daily_quota_used" is the pre-F3 code, kept)
-QUOTA_ERRORS = {"burst": "quota_burst", "monthly": "quota_monthly", "daily_requests": "daily_quota_used"}
+QUOTA_ERRORS = {"burst": "quota_burst", "weekly": "quota_weekly", "daily_requests": "daily_quota_used"}
 DEFAULT_CORS_ORIGINS = "https://lcacode.com,https://www.lcacode.com"
 CORS_ALLOW_HEADERS = "Authorization, X-LCA-Access-Key, Content-Type"
 CHAT_SYSTEM_PROMPT = ("You are Local Code Assistant, a concise coding assistant. Answer in the user's "
@@ -709,7 +714,7 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             return ident
 
         def _reserve_quota(self, ident: dict, messages: list, params: dict):
-            """L3: hold the estimate in the 5-hour and monthly windows (+1 daily request on free) in
+            """L3: hold the estimate in the 5-hour and weekly windows (+1 daily request on free) in
             one transaction. Returns (reservation, quota), or None after answering 429/503."""
             held = org_store.quota_reserve(gw.project_root, ident["key_id"],
                                            _token_estimate(messages, params["num_ctx"], params["max_tokens"]),
@@ -1319,9 +1324,29 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                      else MAX_DEV_BODY if req_path.startswith(DEV_PREFIX) else MAX_FORM)
             if length < 0 or length > limit:
                 self.close_connection = True
+                self._drain(length)
                 return False
             self._body = self.rfile.read(length) if length else b""
             return True
+
+        def _drain(self, length: int) -> None:
+            """Read and drop an over-limit body of at most DRAIN_MAX bytes, within
+            DRAIN_DEADLINE_S in total (the socket timeout alone is per read)."""
+            if length <= 0 or length > DRAIN_MAX:
+                return
+            deadline = time.monotonic() + DRAIN_DEADLINE_S
+            try:
+                while length > 0:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        return
+                    self.connection.settimeout(min(left, SOCKET_TIMEOUT_S))
+                    chunk = self.rfile.read1(min(length, 65536))
+                    if not chunk:
+                        return
+                    length -= len(chunk)
+            except OSError:
+                return
 
         def _route(self):
             if not self._read_body():

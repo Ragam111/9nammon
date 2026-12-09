@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { FeatureMatrix } from "../components/FeatureMatrix";
-import { BONUS_TOKENS, FAQ, PILLARS, shortTokens, STEPS, TIERS } from "../lib/catalog";
+import { BONUS_TOKENS, FAQ, FREE_START, PILLARS, shortTokens, STEPS, TIERS, WEEKLY_RESET } from "../lib/catalog";
 import type { FxMode, FxStyle } from "../lib/pixelScene";
 import { href } from "../lib/router";
 import { Accordion, ButtonLink, Card } from "../ui";
@@ -66,11 +66,12 @@ export function Home({ coreBase, scenery = "off", sceneryStyle = "nature", secti
 
       <section id="pricing" aria-labelledby="pricing-title" className="mx-auto max-w-5xl px-4 py-16">
         <h2 id="pricing-title" className="text-2xl">
-          แพ็กเกจรายเดือน
+          แพ็กเกจรายสัปดาห์
         </h2>
         <p className="mt-2 text-muted">
-          API Key ฟรี 20M token ต่อเดือน หรือ 50M และ 1000M (ยังไม่ประกาศราคา) บัญชีใหม่ได้โบนัส {shortTokens(BONUS_TOKENS)} token
-          ครั้งเดียว <a href={href("packages")} className="text-accent underline underline-offset-2">ดูแพ็กเกจและ token ของคุณ</a>
+          เริ่มต้นฟรี: API key 50M + Chat AI 50M token ต่อสัปดาห์ {WEEKLY_RESET} แพ็กเกจ 50M และ 1000M เร็วๆ นี้
+          บัญชีใหม่ได้โบนัส {shortTokens(BONUS_TOKENS)} token ครั้งเดียว{" "}
+          <a href={href("packages")} className="text-accent underline underline-offset-2">ดูแพ็กเกจและ token ของคุณ</a>
         </p>
         <ul className="mt-8 grid gap-4 md:grid-cols-3">
           {TIERS.map((t) => (
@@ -82,9 +83,15 @@ export function Home({ coreBase, scenery = "off", sceneryStyle = "nature", secti
               </p>
               <p className="mt-3 text-muted">{t.summary}</p>
               <ul className="mt-4 grid gap-1.5 text-sm">
-                <li>✓ {t.dailyLimit > 0 ? `วันละ ${t.dailyLimit} คำขอ` : "ไม่จำกัดจำนวนคำขอต่อวัน"}</li>
-                <li>✓ {shortTokens(t.monthlyTokens)} token ต่อเดือน (รีเซ็ตวันที่ 1)</li>
-                <li>✓ {shortTokens(t.burstTokens)} token ต่อ 5 ชั่วโมง</li>
+                {t.id === "free" ? (
+                  FREE_START.map((line) => <li key={line}>✓ {line}</li>)
+                ) : (
+                  <>
+                    <li>✓ API key และ Chat AI อย่างละ {shortTokens(t.weeklyTokens)} token ต่อสัปดาห์</li>
+                    <li>✓ {shortTokens(t.burstTokens)} token ต่อ 5 ชั่วโมง</li>
+                    <li>✓ ไม่จำกัดจำนวนคำขอต่อวัน</li>
+                  </>
+                )}
               </ul>
               {/* keys come from signing in with Google; the packages page has the sign-in button */}
               <ButtonLink href={href("packages")} variant={t.id === "paid" ? "primary" : "secondary"} className="mt-6 w-full">

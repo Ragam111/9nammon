@@ -168,7 +168,7 @@ def check_catalog() -> list[str]:
             errors.append(f"C1 tier '{tier}' unitPriceThb {shown_price:g} != usage_store {prices.get(tier)}")
     tokens = _py_dict(ROOT / "org_store.py", "TIER_TOKEN_LIMITS")
     for tier in sorted(tokens):
-        for window, field in (("burst", "burstTokens"), ("monthly", "monthlyTokens")):
+        for window, field in (("burst", "burstTokens"), ("weekly", "weeklyTokens")):
             shown = _ts_tier(catalog, tier, field)
             if shown is None:
                 errors.append(f"C1 catalog.ts tier '{tier}' has no {field}")
