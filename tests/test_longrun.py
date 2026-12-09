@@ -12,13 +12,15 @@ import tempfile
 import threading
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from app import longrun  # noqa: E402
+from localserver import EXCLUSIVE_BIND, LocalHTTPServer  # noqa: E402
 
 SCRIPT = ROOT / "scripts" / "lca_longrun.py"
 PART = re.compile(r"Part (\d+) of (\d+)")
@@ -27,7 +29,8 @@ PART = re.compile(r"Part (\d+) of (\d+)")
 class FakeOllama:
     """Ollama-shaped server: GET /api/version, POST /api/chat (NDJSON stream).
 
-    ``behave(messages, n)`` returns ("ok", text), ("hang", seconds) or ("error", status)."""
+    ``behave(messages, n)`` returns ("ok", text), ("hang", seconds), ("error", status) or
+    ("stream_error", text): HTTP 200, then {"error": text} inside the NDJSON stream."""
 
     def __init__(self, behave=None, port=0):
         self.behave = behave or (lambda messages, n: ("ok", "- note"))
@@ -74,6 +77,8 @@ class FakeOllama:
                 lines = [{"message": {"content": arg[:3]}, "done": False},
                          {"message": {"content": arg[3:]}, "done": False},
                          {"done": True, "prompt_eval_count": 100, "eval_count": 10}]
+                if kind == "stream_error":
+                    lines = [{"error": arg}]
                 try:
                     for obj in lines:
                         raw = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
@@ -85,7 +90,7 @@ class FakeOllama:
                 with outer.lock:
                     outer.completed.append(data)
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self.server = LocalHTTPServer(("127.0.0.1", port), Handler)
         self.server.daemon_threads = True
         self.server.handle_error = lambda request, address: None   # client hung up: expected
         self.port = self.server.server_address[1]
@@ -96,6 +101,62 @@ class FakeOllama:
         self.release.set()
         self.server.shutdown()
         self.server.server_close()
+
+
+def local_listener():
+    """A raw listening socket on 127.0.0.1, bound exclusively on Windows like LocalHTTPServer."""
+    import socket as _socket
+    srv = _socket.socket()
+    if EXCLUSIVE_BIND:
+        srv.setsockopt(_socket.SOL_SOCKET, _socket.SO_EXCLUSIVEADDRUSE, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    return srv
+
+
+def read_request(conn) -> bytes:
+    """Read one whole HTTP request (headers and Content-Length body). Returns what arrived if
+    the client hangs up first, instead of looping forever on recv() == b""."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = conn.recv(65536)
+        if not chunk:
+            return data
+        data += chunk
+    head, _, body = data.partition(b"\r\n\r\n")
+    length = next((int(line.split(b":", 1)[1]) for line in head.split(b"\r\n")
+                   if line.lower().startswith(b"content-length:")), 0)
+    while len(body) < length:
+        chunk = conn.recv(65536)
+        if not chunk:
+            break
+        body += chunk
+    return head + b"\r\n\r\n" + body
+
+
+def serve_once(srv, response: bytes) -> None:
+    """Answer one request on ``srv`` with ``response``, in a thread. The whole request is read
+    first: closing with unread bytes makes Windows send a reset, which the client rightly
+    reports as a broken (systemic) connection. SHUT_WR then ends the reply cleanly."""
+    import socket as _socket
+
+    def serve():
+        conn, _ = srv.accept()
+        try:
+            read_request(conn)
+            conn.sendall(response)
+            conn.shutdown(_socket.SHUT_WR)
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+
+
+def stream_error_reply(text: str) -> bytes:
+    return (b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n"
+            + json.dumps({"error": text}).encode("utf-8") + b"\n")
 
 
 def parts_of(bodies) -> list:
@@ -760,31 +821,9 @@ class TestFollowup(LongrunBase):
                          .fetchone()[0], 0)
 
     def test_in_stream_error_is_not_systemic_by_itself(self):
-        import socket as _socket
-        srv = _socket.socket()
-        srv.bind(("127.0.0.1", 0))
-        srv.listen(1)
+        srv = local_listener()
         self.addCleanup(srv.close)
-
-        def serve():
-            conn, _ = srv.accept()
-            # Read the whole request first: closing with unread bytes makes Windows send a
-            # reset, which the client rightly reports as a broken (systemic) connection.
-            data = b""
-            while b"\r\n\r\n" not in data:
-                data += conn.recv(65536)
-            head, _, body = data.partition(b"\r\n\r\n")
-            length = next((int(line.split(b":", 1)[1]) for line in head.split(b"\r\n")
-                           if line.lower().startswith(b"content-length:")), 0)
-            while len(body) < length:
-                body += conn.recv(65536)
-            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n"
-                         b"Connection: close\r\n\r\n"
-                         b'{"error":"llama runner process has terminated"}\n')
-            conn.shutdown(_socket.SHUT_WR)
-            conn.close()
-
-        threading.Thread(target=serve, daemon=True).start()
+        serve_once(srv, stream_error_reply("llama runner process has terminated"))
         client = longrun.OllamaClient(srv.getsockname()[1])
         with self.assertRaises(longrun.CallError) as caught:
             client.chat(longrun.DEFAULT_MODEL, [{"role": "user", "content": "hi"}], 2048, 64, 5)
@@ -822,6 +861,175 @@ class TestFollowup(LongrunBase):
             longrun.Runner(self.job, None, overrides={"num_ctx": 2048}, echo=False)
 
 
+class TestFollowup2(LongrunBase):
+    """Follow-ups to PR #311: missing model on small jobs, --port range, in-stream OOM."""
+
+    def tree(self, files=3):
+        self.src.mkdir(parents=True)
+        for i in range(files):
+            (self.src / f"f{i:02d}.py").write_text("x = 1\n" * 20, encoding="utf-8")
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True,
+                              text=True, encoding="utf-8", timeout=120)
+
+    def stored_config(self):
+        conn = longrun.open_db(self.job / longrun.STATE_DB)
+        try:
+            raw = longrun.get_meta(conn, "config")
+        finally:
+            conn.close()
+        return json.loads(raw) if raw else None
+
+    def run_job(self, client, **cfg):
+        r = longrun.Runner(self.job, self.cfg(**cfg), client=client, ram_check=lambda: False,
+                           sleep=lambda s: None, echo=False)
+        try:
+            with self.assertRaises(longrun.CircuitOpen) as caught:
+                r.run()
+            rows = [tuple(x) for x in r.conn.execute("SELECT status, attempts FROM items")]
+        finally:
+            r.close()
+        return str(caught.exception), rows
+
+    def test_missing_model_stops_on_the_first_call_even_on_a_tiny_job(self):
+        def answer(messages):
+            raise longrun.CallError("HTTP 404: model not found", model_missing=True)
+
+        for limit in (longrun.MAX_CONSECUTIVE_FAILURES, 0):
+            with self.subTest(max_consecutive_failures=limit):
+                shutil.rmtree(self.src, ignore_errors=True)
+                shutil.rmtree(self.job, ignore_errors=True)
+                self.tree(3)
+                client = ScriptedClient(answer)
+                msg, rows = self.run_job(client, max_attempts=1, max_consecutive_failures=limit)
+                self.assertEqual(len(client.calls), 1)
+                self.assertEqual(rows, [("pending", 0)] * 3)
+                self.assertIn(f"model {longrun.DEFAULT_MODEL}", msg)
+                self.assertIn(f"ollama pull {longrun.DEFAULT_MODEL}", msg)
+                self.assertIn(f"--model {longrun.FALLBACK_MODEL}", msg)
+
+    def test_missing_model_cli_exit_3_on_a_three_chunk_job_with_one_attempt(self):
+        self.tree(3)
+        self.fake = FakeOllama(lambda m, n: ("error", 404))
+        out = self.cli("run", "--input", str(self.src), "--task", "find bugs", "--num-ctx", "1024",
+                       "--job-dir", str(self.job), "--port", str(self.fake.port),
+                       "--max-attempts", "1")
+        self.assertEqual(out.returncode, 3, out.stderr)
+        self.assertIn(f"ollama pull {longrun.DEFAULT_MODEL}", out.stderr)
+        self.assertEqual(len(self.fake.requests), 1)
+        status = json.loads(self.cli("status", "--job-dir", str(self.job), "--json").stdout)
+        self.assertEqual(status["levels"][0]["failed"], 0)
+        self.assertEqual(status["levels"][0]["pending"], 3)
+
+    def test_port_out_of_range_is_refused(self):
+        self.tree(1)
+        for port in (0, -1, 65536):
+            with self.subTest(port=port), self.assertRaises(ValueError):
+                self.cfg(port=port).validate()
+        self.cfg(port=65535).validate()
+        self.cfg(port=1).validate()
+
+    def test_port_out_of_range_cli_new_job_exit_2_and_not_saved(self):
+        self.tree(1)
+        for port in ("0", "65536"):
+            with self.subTest(port=port):
+                out = self.cli("run", "--input", str(self.src), "--task", "find bugs",
+                               "--num-ctx", "1024", "--job-dir", str(self.job), "--port", port)
+                self.assertEqual(out.returncode, 2, out.stderr)
+                self.assertIn("--port must be", out.stderr)
+                if (self.job / longrun.STATE_DB).exists():
+                    self.assertIsNone(self.stored_config())
+
+    def test_port_out_of_range_cli_bare_resume_exit_2_and_not_saved(self):
+        self.tree(2)
+        self.fake = FakeOllama(echo_part)
+        base = ["run", "--job-dir", str(self.job)]
+        out = self.cli(*base, "--port", str(self.fake.port), "--input", str(self.src),
+                       "--task", "find bugs", "--num-ctx", "1024")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        for port in ("0", "70000"):
+            with self.subTest(port=port):
+                out = self.cli(*base, "--port", port)
+                self.assertEqual(out.returncode, 2, out.stderr)
+                self.assertIn("--port must be", out.stderr)
+                self.assertEqual(self.stored_config()["port"], self.fake.port)
+
+    def test_in_stream_oom_error_is_systemic(self):
+        for text in ("CUDA error: out of memory", "ggml: failed to allocate buffer",
+                     "model requires more system memory (5.0 GiB) than is available (3.0 GiB)",
+                     "Insufficient Memory", "not enough memory", "Cannot allocate memory"):
+            with self.subTest(text=text):
+                srv = local_listener()
+                self.addCleanup(srv.close)
+                serve_once(srv, stream_error_reply(text))
+                with self.assertRaises(longrun.CallError) as caught:
+                    longrun.OllamaClient(srv.getsockname()[1]).chat(
+                        longrun.DEFAULT_MODEL, [{"role": "user", "content": "hi"}], 2048, 64, 5)
+                self.assertTrue(caught.exception.oom)
+                self.assertTrue(caught.exception.systemic)
+        self.assertFalse(longrun.is_oom("llama runner process has terminated"))
+        self.assertFalse(longrun.is_oom("unexpected EOF"))
+
+    def test_host_that_keeps_running_out_of_memory_stops_resumably_every_time(self):
+        self.tree(4)
+
+        def answer(messages):
+            raise longrun.CallError("Ollama error: CUDA error: out of memory", oom=True)
+
+        for _ in range(2):          # the same parts again after a stop: still not bad input
+            msg, rows = self.run_job(ScriptedClient(answer, healthy=True), max_attempts=1,
+                                     max_consecutive_failures=3)
+            self.assertNotIn("failed", [status for status, _ in rows])
+            self.assertIn(f"--model {longrun.FALLBACK_MODEL}", msg)
+            self.assertIn("--num-ctx", msg)
+            self.assertIn("OLLAMA_MEM_LIMIT", msg)
+
+    def test_in_stream_oom_cli_exit_3_instead_of_failing_every_part(self):
+        self.tree(3)
+        self.fake = FakeOllama(lambda m, n: ("stream_error", "CUDA error: out of memory"))
+        out = self.cli("run", "--input", str(self.src), "--task", "find bugs", "--num-ctx", "1024",
+                       "--job-dir", str(self.job), "--port", str(self.fake.port),
+                       "--max-attempts", "1", "--max-consecutive-failures", "3")
+        self.assertEqual(out.returncode, 3, out.stderr)
+        self.assertIn("OLLAMA_MEM_LIMIT", out.stderr)
+        status = json.loads(self.cli("status", "--job-dir", str(self.job), "--json").stdout)
+        self.assertEqual(status["levels"][0]["failed"], 0)
+
+    def test_other_in_stream_errors_still_fail_the_part(self):
+        self.tree(3)
+        self.fake = FakeOllama(lambda m, n: ("stream_error", "llama runner process has terminated"))
+        out = self.cli("run", "--input", str(self.src), "--task", "find bugs", "--num-ctx", "1024",
+                       "--job-dir", str(self.job), "--port", str(self.fake.port),
+                       "--max-attempts", "1", "--max-consecutive-failures", "3")
+        self.assertEqual(out.returncode, 4, out.stderr)
+
+    def test_read_request_returns_when_the_client_hangs_up(self):
+        import socket as _socket
+        for sent in (b"POST /api/chat HTTP/1.1\r\nHost: x\r\n",
+                     b"POST /api/chat HTTP/1.1\r\nContent-Length: 100\r\n\r\nabc"):
+            with self.subTest(sent=sent):
+                srv = local_listener()
+                self.addCleanup(srv.close)
+                result = {}
+
+                def serve():
+                    conn, _ = srv.accept()
+                    try:
+                        result["data"] = read_request(conn)
+                    finally:
+                        conn.close()
+
+                t = threading.Thread(target=serve, daemon=True)
+                t.start()
+                c = _socket.create_connection(srv.getsockname(), timeout=5)
+                c.sendall(sent)
+                c.close()
+                t.join(5)
+                self.assertFalse(t.is_alive(), "read_request looped after the client hung up")
+                self.assertTrue(result["data"].startswith(b"POST"))
+
+
 class TestExitCodes(LongrunBase):
     def cli(self, *extra):
         cmd = [sys.executable, str(SCRIPT), "run", "--input", str(self.src), "--task", "find bugs",
@@ -835,7 +1043,7 @@ class TestExitCodes(LongrunBase):
         out = self.cli("--max-attempts", "1", "--max-consecutive-failures", "3")
         self.assertEqual(out.returncode, 3, out.stderr)
         self.assertIn("HTTP 404", out.stderr)
-        self.assertEqual(len(self.fake.requests), 3)
+        self.assertEqual(len(self.fake.requests), 1)    # a 404 stops on the first call
 
     def test_exit_4_when_the_final_merge_times_out_and_note_suggests_timeout(self):
         make_tree(self.src, files=4, lines=150)

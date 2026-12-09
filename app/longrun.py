@@ -76,6 +76,16 @@ BREAKER_MIN_ITEMS = 3
 # JobConfig fields outside the fingerprint: a resume may change them.
 TUNABLE_FIELDS = frozenset({"timeout_s", "max_attempts", "ram_threshold", "down_max_wait_s",
                             "max_consecutive_failures", "model", "port", "allow_fallback"})
+# Error text that means the host ran out of memory, matched case-insensitively inside an
+# in-stream {"error": ...} or an HTTP 5xx body. Why each one: "out of memory" is CUDA's and
+# llama.cpp's wording ("CUDA error: out of memory"); "failed to allocate" is ggml's ("failed to
+# allocate ... buffer"); "cannot allocate memory" is the C library's text for ENOMEM;
+# "insufficient memory" and "not enough memory" are the generic forms; "more system memory" is
+# Ollama's "model requires more system memory (...) than is available (...)". None of these was
+# checked against a real Ollama: the exact wording can differ between versions. "llama runner
+# process has terminated" is not here on purpose: one bad input can cause it too.
+OOM_PATTERNS = ("out of memory", "failed to allocate", "cannot allocate memory",
+                "insufficient memory", "not enough memory", "more system memory")
 MAX_LINE_BYTES = 1 << 16          # one NDJSON line from Ollama is far smaller than this
 BINARY_SNIFF = 8192
 INSERT_BATCH = 2000               # plan rows per executemany / commit
@@ -125,12 +135,20 @@ class CallError(Exception):
     pulled, also ``model_missing``), HTTP 5xx (runner crashed, out of memory), or a broken
     connection. An empty or useless answer is not systemic. An error inside the stream ("llama
     runner process has terminated") can come from one bad input, so it is not marked systemic:
-    the runner counts it only when Ollama stops answering /api/version afterwards."""
+    the runner counts it only when Ollama stops answering /api/version afterwards, unless its
+    text matches ``OOM_PATTERNS`` (``oom``): running out of memory is the host's fault."""
 
-    def __init__(self, message: str, systemic: bool = False, model_missing: bool = False):
+    def __init__(self, message: str, systemic: bool = False, model_missing: bool = False,
+                 oom: bool = False):
         super().__init__(message)
-        self.systemic = systemic or model_missing
+        self.systemic = systemic or model_missing or oom
         self.model_missing = model_missing
+        self.oom = oom
+
+
+def is_oom(text) -> bool:
+    low = str(text or "").lower()
+    return any(p in low for p in OOM_PATTERNS)
 
 
 class OllamaUnavailable(Exception):
@@ -215,7 +233,8 @@ class OllamaClient:
             if resp.status != 200:
                 detail = resp.read(300).decode("utf-8", "replace").strip()
                 raise CallError(f"HTTP {resp.status}: {detail[:200]}",
-                                systemic=resp.status >= 500, model_missing=resp.status == 404)
+                                systemic=resp.status >= 500, model_missing=resp.status == 404,
+                                oom=resp.status >= 500 and is_oom(detail))
             parts: list[str] = []
             size = 0
             while True:
@@ -231,7 +250,8 @@ class OllamaClient:
                 if not isinstance(chunk, dict):
                     continue
                 if chunk.get("error"):
-                    raise CallError(f"Ollama error: {str(chunk['error'])[:200]}")
+                    raise CallError(f"Ollama error: {str(chunk['error'])[:200]}",
+                                    oom=is_oom(chunk["error"]))
                 message = chunk.get("message")
                 piece = message.get("content") if isinstance(message, dict) else None
                 if isinstance(piece, str) and piece:
@@ -435,6 +455,9 @@ class JobConfig:
             raise ValueError("--max-attempts must be at least 1")
         if self.timeout_s <= 0:
             raise ValueError("--timeout must be positive")
+        if isinstance(self.port, bool) or not isinstance(self.port, int) \
+                or not 1 <= self.port <= 65535:
+            raise ValueError(f"--port must be a whole number from 1 to 65535 (got {self.port!r})")
         overhead = map_overhead(self.task, "x" * 60)
         if overhead + self.answer_tokens > self.num_ctx // 2:
             raise ValueError(f"the task is too long for num_ctx {self.num_ctx}: shorten it "
@@ -905,6 +928,19 @@ class Runner:
         CallError marked systemic. A content failure (empty answer, a timeout while Ollama is
         healthy) proves Ollama works, so it resets the streak; that chunk just uses its
         attempts and is marked failed like any other."""
+        if getattr(e, "model_missing", False):
+            # HTTP 404: the model is not in Ollama. Every call would fail the same way, so stop
+            # at once (even with --max-consecutive-failures 0), never mark a chunk failed, and
+            # give this call's attempt back.
+            self.conn.execute("UPDATE items SET status = 'pending', attempts = MAX(0, attempts - 1) "
+                              "WHERE id = ?", (item_id,))
+            self._commit(force=True)
+            other = FALLBACK_MODEL if self.model != FALLBACK_MODEL else DEFAULT_MODEL
+            raise CircuitOpen(
+                f"model {self.model} is not in Ollama on 127.0.0.1:{self.cfg.port} ({e}). "
+                f"Operator step: `ollama pull {self.model}` (only {DEFAULT_MODEL} or "
+                f"{FALLBACK_MODEL} on this host; lca-ai:* tags are created locally, not pulled), "
+                f"or run again with --model {other}") from e
         systemic = not healthy or getattr(e, "systemic", False)
         if not systemic:
             self._streak_calls = 0
@@ -916,7 +952,7 @@ class Runner:
         if (limit and self._streak_calls >= limit
                 and len(self._streak_items) >= BREAKER_MIN_ITEMS):
             prev = set(json.loads(get_meta(self.conn, "breaker_items") or "[]"))
-            if healthy and not getattr(e, "model_missing", False) and prev & self._streak_items:
+            if healthy and not getattr(e, "oom", False) and prev & self._streak_items:
                 # The same parts failed again right after the last stop, and Ollama answers:
                 # they are bad input, not a broken Ollama. Stop giving their attempts back, or
                 # every re-run would stop on them forever.
@@ -939,7 +975,10 @@ class Runner:
             raise CircuitOpen(
                 f"{self._streak_calls} model calls in a row over {len(ids)} parts failed in "
                 f"Ollama or the model, not in the input (last: {kind}: {e}). Check `ollama list` "
-                "and free memory; --max-consecutive-failures 0 turns this stop off") from e
+                "and free memory; --max-consecutive-failures 0 turns this stop off"
+                + (f". Ollama ran out of memory: run again with --model {FALLBACK_MODEL}, start a "
+                   "new --job-dir with a smaller --num-ctx, or (operator) free RAM or raise "
+                   "OLLAMA_MEM_LIMIT" if getattr(e, "oom", False) else "")) from e
 
     def _finish(self, item_id: int, status: str, *, output=None, error=None, seconds=None,
                 usage=None) -> None:
