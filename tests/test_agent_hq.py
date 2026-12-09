@@ -88,7 +88,7 @@ class WorkerTests(unittest.TestCase):
         self.hq.dispatch("infra", "env_template")
         status = self.run_worker("infra")
         self.assertEqual(status["counts"]["done"], 1)
-        text = (self.base / "templates" / "infra" / "infra.env.template").read_text()
+        text = (self.base / "templates" / "infra" / "infra.env.template").read_text(encoding="utf-8")
         assignments = [line for line in text.splitlines() if line and not line.startswith("#")]
         self.assertTrue(assignments)
         for line in assignments:
@@ -104,8 +104,8 @@ class WorkerTests(unittest.TestCase):
         cfg = json.loads((self.base / "templates" / "dcu" / "dcu.config.json").read_text())
         self.assertEqual(cfg["lan"]["hmac_key_env"], "LCA_LAN_HMAC_KEY")
         self.assertEqual(len(cfg["agents"]), 5)
-        self.assertEqual((self.base / "templates" / "dcu" / "receiver.ps1").read_text(),
-                         (ROOT / "deploy" / "lan" / "receiver.ps1").read_text())
+        self.assertEqual((self.base / "templates" / "dcu" / "receiver.ps1").read_text(encoding="utf-8"),
+                         (ROOT / "deploy" / "lan" / "receiver.ps1").read_text(encoding="utf-8"))
         self.assertTrue(list((self.base / "templates" / "dcu").glob("status-*.md")))
         # work is shared between the agents
         agents = {r["agent"] for r in status["recent"]}
@@ -254,7 +254,7 @@ class LanSendTests(unittest.TestCase):
     def test_settings_file_is_in_the_ignored_state_dir(self):
         (self.state / "lan.env").write_text("LCA_LAN_NODE_ID=desk-a\n")
         self.assertEqual(lan.load_settings(self.state, {})["node"], "desk-a")
-        self.assertIn("tools/agent-dashboard/state/", (ROOT / ".gitignore").read_text())
+        self.assertIn("tools/agent-dashboard/state/", (ROOT / ".gitignore").read_text(encoding="utf-8"))
 
 
 class ReceiverTemplateTests(unittest.TestCase):
@@ -318,7 +318,7 @@ class DashboardHqTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(hashlib.sha256(body).hexdigest(), THREE_SHA256)
         self.assertTrue((DASH / "vendor" / "three.LICENSE").is_file())
-        js = (DASH / "hq.js").read_text() + (DASH / "hq3d.js").read_text()
+        js = (DASH / "hq.js").read_text(encoding="utf-8") + (DASH / "hq3d.js").read_text(encoding="utf-8")
         self.assertNotIn(".innerHTML", js)
         self.assertNotRegex(js, r"https?://(?!127\.0\.0\.1)")  # no CDN or remote calls
 
@@ -364,7 +364,7 @@ class DashboardHqTests(unittest.TestCase):
 class NoWildcardBindTests(unittest.TestCase):
     def test_no_python_binds_all_interfaces(self):
         for name in ("server.py", "hq.py", "hq_worker.py", "lan_send.py"):
-            self.assertNotIn('"0.0.0.0"', (DASH / name).read_text(), name)
+            self.assertNotIn('"0.0.0.0"', (DASH / name).read_text(encoding="utf-8"), name)
 
 
 if __name__ == "__main__":
