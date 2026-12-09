@@ -1,0 +1,491 @@
+"""Long-run engine (app/longrun.py, scripts/lca_longrun.py) against a fake Ollama on 127.0.0.1:0."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from app import longrun  # noqa: E402
+
+SCRIPT = ROOT / "scripts" / "lca_longrun.py"
+PART = re.compile(r"Part (\d+) of (\d+)")
+
+
+class FakeOllama:
+    """Ollama-shaped server: GET /api/version, POST /api/chat (NDJSON stream).
+
+    ``behave(messages, n)`` returns ("ok", text), ("hang", seconds) or ("error", status)."""
+
+    def __init__(self, behave=None, port=0):
+        self.behave = behave or (lambda messages, n: ("ok", "- note"))
+        self.lock = threading.Lock()
+        self.requests: list = []      # every chat request body
+        self.completed: list = []     # bodies whose full answer was written
+        self.release = threading.Event()
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                body = b'{"version":"fake"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                with outer.lock:
+                    outer.requests.append(data)
+                    n = len(outer.requests)
+                kind, arg = outer.behave(data["messages"], n)
+                if kind == "hang":
+                    outer.release.wait(arg)
+                    self.close_connection = True
+                    return
+                if kind == "error":
+                    self.send_response(arg)
+                    self.send_header("Content-Length", "2")
+                    self.end_headers()
+                    self.wfile.write(b"no")
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                lines = [{"message": {"content": arg[:3]}, "done": False},
+                         {"message": {"content": arg[3:]}, "done": False},
+                         {"done": True, "prompt_eval_count": 100, "eval_count": 10}]
+                try:
+                    for obj in lines:
+                        raw = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(raw), raw))
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                except OSError:
+                    return
+                with outer.lock:
+                    outer.completed.append(data)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self.server.daemon_threads = True
+        self.server.handle_error = lambda request, address: None   # client hung up: expected
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.release.set()
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def parts_of(bodies) -> list:
+    out = []
+    for b in bodies:
+        m = PART.search(b["messages"][-1]["content"])
+        if m:
+            out.append(int(m.group(1)))
+    return out
+
+
+def echo_part(messages, n, pad=0):
+    m = PART.search(messages[-1]["content"])
+    if m:
+        return "ok", f"- note for part {m.group(1)}" + " finding" * pad
+    return "ok", f"- merged {n}" + " finding" * pad
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 0.0
+        self.sleeps: list = []
+
+    def now(self):
+        return self.t
+
+    def sleep(self, s):
+        self.sleeps.append(s)
+        self.t += s
+
+
+def make_tree(root: Path, files: int = 6, lines: int = 120) -> None:
+    (root / "pkg").mkdir(parents=True, exist_ok=True)
+    for i in range(files):
+        body = "".join(f"def f{i}_{j}(x):\n    return x + {j}  # line {j}\n" for j in range(lines))
+        (root / "pkg" / f"mod_{i}.py").write_text(body, encoding="utf-8")
+    (root / ".env").write_text("SECRET=nope\n", encoding="utf-8")
+    (root / "blob.bin").write_bytes(b"\0\1\2" * 100)
+
+
+class LongrunBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="lca longrun "))
+        self.src = self.tmp / "src"
+        self.job = self.tmp / "job dir"
+        self.fake = None
+
+    def tearDown(self):
+        if self.fake:
+            self.fake.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def cfg(self, **kw):
+        base = dict(inputs=[str(self.src)], task="find bugs", num_ctx=1024, backoff_s=1.0,
+                    port=self.fake.port if self.fake else 1)
+        base.update(kw)
+        return longrun.JobConfig(**base)
+
+    def runner(self, cfg=None, **kw):
+        clock = kw.pop("clock", None) or FakeClock()
+        kw.setdefault("ram_check", lambda: False)
+        r = longrun.Runner(self.job, cfg if cfg is not None else self.cfg(), sleep=clock.sleep,
+                           clock=clock.now, echo=False, **kw)
+        self.addCleanup(r.close)
+        return r
+
+
+class TestPlanAndReduce(LongrunBase):
+    def test_hierarchical_reduce_gives_one_final_answer(self):
+        make_tree(self.src, files=8, lines=200)
+        self.fake = FakeOllama(lambda m, n: echo_part(m, n, pad=80))   # ~200-token notes
+        report = self.runner().run()
+        self.assertTrue(report["complete"])
+        levels = report["levels"]
+        self.assertGreaterEqual(len(levels), 3, levels)       # map + at least two merge levels
+        self.assertEqual(levels[-1]["total"], 1)
+        self.assertTrue(report["final_answer"].startswith("- merged"))
+        # each map chunk asked exactly once, secrets and binaries never sent
+        parts = parts_of(self.fake.requests)
+        self.assertEqual(sorted(parts), list(range(1, levels[0]["total"] + 1)))
+        sent = "".join(b["messages"][-1]["content"] for b in self.fake.requests)
+        self.assertNotIn("SECRET=nope", sent)
+        for lv in range(len(levels)):
+            self.assertTrue((self.job / "levels" / f"level_{lv}.md").exists())
+        md = (self.job / "report.md").read_text(encoding="utf-8")
+        self.assertIn("## Answer", md)
+        data = json.loads((self.job / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["final_answer"], report["final_answer"])
+        # every prompt fits num_ctx by the repo's own estimator
+        for b in self.fake.requests:
+            est = longrun._messages_tokens(b["messages"])
+            self.assertLessEqual(est + b["options"]["num_predict"], 1024)
+            self.assertEqual(b["options"]["num_ctx"], 1024)
+
+    def test_chunks_cover_file_exactly_utf8_thai_and_windows_safe_names(self):
+        self.src.mkdir(parents=True)
+        thai_line = "ฟังก์ชันนี้คำนวณภาษีมูลค่าเพิ่ม " * 400          # one very long Thai line
+        text = "".join(f"# บรรทัด {i}: สวัสดีชาวโลก\n" for i in range(300)) + thai_line + "\nจบ"
+        f = self.src / "โมดูล ทดสอบ.py"
+        f.write_text(text, encoding="utf-8")
+        pieces = list(longrun.chunk_file(f, 300))
+        self.assertGreater(len(pieces), 5)
+        raw = f.read_bytes()
+        joined = b"".join(raw[s:e] for s, e, *_ in pieces)
+        self.assertEqual(joined, raw)
+        for s, e, lo, hi, est in pieces:
+            raw[s:e].decode("utf-8")                          # never splits a character
+            self.assertLessEqual(est, 300)
+            self.assertLessEqual(lo, hi)
+        self.assertEqual(pieces[0][2], 1)
+        self.assertEqual(pieces[-1][3], 302)
+
+        self.fake = FakeOllama(lambda m, n: ("ok", "- พบปัญหา: ตัวแปร ภาษี"))
+        report = self.runner().run()
+        self.assertTrue(report["complete"])
+        sent = [b["messages"][-1]["content"] for b in self.fake.requests if "Part " in
+                b["messages"][-1]["content"]]
+        self.assertTrue(all("�" not in s for s in sent))
+        self.assertIn("src/โมดูล ทดสอบ.py", sent[0])
+        md = (self.job / "report.md").read_text(encoding="utf-8")
+        self.assertIn("พบปัญหา", md)
+
+    def test_parts_with_nothing_relevant_are_left_out_of_merges(self):
+        make_tree(self.src, files=4, lines=150)
+
+        def behave(messages, n):
+            m = PART.search(messages[-1]["content"])
+            if m and int(m.group(1)) % 2:
+                return "ok", longrun.NOTHING
+            return echo_part(messages, n)
+
+        self.fake = FakeOllama(behave)
+        report = self.runner().run()
+        self.assertTrue(report["complete"])
+        merges = [b["messages"][-1]["content"] for b in self.fake.requests
+                  if "Notes on parts" in b["messages"][-1]["content"]]
+        self.assertTrue(merges)
+        self.assertTrue(all(longrun.NOTHING not in m for m in merges))
+
+    def test_dry_run_calls_no_model(self):
+        make_tree(self.src)
+        self.fake = FakeOllama(echo_part)
+        out = subprocess.run(
+            [sys.executable, str(SCRIPT), "run", "--input", str(self.src), "--task", "find bugs",
+             "--num-ctx", "1024", "--dry-run", "--port", str(self.fake.port)],
+            capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("chunks at num_ctx 1024", out.stdout)
+        self.assertIn("no model was called", out.stdout)
+        self.assertEqual(self.fake.requests, [])
+        self.assertFalse(self.job.exists())
+
+    def test_model_allowlist_and_localhost_only(self):
+        self.src.mkdir()
+        with self.assertRaises(ValueError):
+            self.cfg(model="qwen2.5-coder:7b").validate()
+        self.cfg(model="lca-ai:latest").validate()
+        with self.assertRaises(ValueError):
+            longrun.OllamaClient(host="0.0.0.0")
+
+    def test_different_job_in_same_dir_is_refused(self):
+        make_tree(self.src, files=1, lines=10)
+        self.fake = FakeOllama(echo_part)
+        r = self.runner()
+        r.run()
+        r.close()
+        with self.assertRaises(ValueError):
+            longrun.Runner(self.job, self.cfg(task="write docs"), echo=False)
+
+
+class TestFailures(LongrunBase):
+    def test_hang_times_out_retries_then_fails_and_job_finishes(self):
+        make_tree(self.src, files=3, lines=60)
+        (self.src / "pkg" / "mod_1.py").write_text("HANGME = 1\n", encoding="utf-8")
+
+        def behave(messages, n):
+            if "HANGME" in messages[-1]["content"]:
+                return "hang", 30
+            return echo_part(messages, n)
+
+        self.fake = FakeOllama(behave)
+        clock = FakeClock()
+        t0 = time.monotonic()
+        report = self.runner(self.cfg(timeout_s=0.5, max_attempts=2), clock=clock).run()
+        self.assertLess(time.monotonic() - t0, 20)
+        self.assertTrue(report["complete"])
+        self.assertEqual(len(report["failures"]), 1)
+        fail = report["failures"][0]
+        self.assertEqual(fail["attempts"], 2)
+        self.assertIn("within 0.5 s", fail["error"])
+        self.assertEqual(fail["rel"], "src/pkg/mod_1.py")
+        hang_calls = [b for b in self.fake.requests if "HANGME" in b["messages"][-1]["content"]]
+        self.assertEqual(len(hang_calls), 2)
+        self.assertIn(1.0, clock.sleeps)                      # backoff before the retry
+        self.assertIn("Failures (1)", (self.job / "report.md").read_text(encoding="utf-8"))
+
+    def test_ollama_down_waits_without_using_attempts(self):
+        make_tree(self.src, files=1, lines=10)
+        probe = FakeOllama()
+        port = probe.port
+        probe.stop()                                          # nothing listens on the port now
+        clock = FakeClock()
+        holder = {}
+
+        def sleep(s):
+            clock.sleep(s)
+            if len(clock.sleeps) == 2 and "fake" not in holder:
+                holder["fake"] = FakeOllama(echo_part, port=port)
+
+        clock_sleep = sleep
+        r = longrun.Runner(self.job, self.cfg(port=port, max_attempts=1), ram_check=lambda: False,
+                           sleep=clock_sleep, clock=clock.now, echo=False)
+        try:
+            report = r.run()
+        finally:
+            r.close()
+            if "fake" in holder:
+                holder["fake"].stop()
+        self.assertTrue(report["complete"])
+        self.assertEqual(report["failures"], [])
+        self.assertEqual(clock.sleeps[:2], [5.0, 10.0])
+
+    def test_ollama_down_too_long_stops_resumable(self):
+        make_tree(self.src, files=1, lines=10)
+        probe = FakeOllama()
+        port = probe.port
+        probe.stop()
+        r = self.runner(self.cfg(port=port, down_max_wait_s=30))
+        with self.assertRaises(longrun.OllamaUnavailable):
+            r.run()
+        row = r.conn.execute("SELECT status, attempts FROM items WHERE level = 0").fetchone()
+        self.assertEqual((row["status"], row["attempts"]), ("pending", 0))
+
+    def test_ram_pressure_pauses_and_fallback_only_when_allowed(self):
+        make_tree(self.src, files=1, lines=10)
+        self.fake = FakeOllama(echo_part)
+        checks = []
+
+        def pressure_then_free():
+            checks.append(len(self.fake.requests))
+            return len(checks) <= 3
+
+        clock = FakeClock()
+        report = self.runner(clock=clock, ram_check=pressure_then_free).run()
+        self.assertTrue(report["complete"])
+        self.assertEqual(checks[:4], [0, 0, 0, 0])            # no call while under pressure
+        self.assertEqual(clock.sleeps[:2], [15.0, 30.0])
+        self.assertEqual({b["model"] for b in self.fake.requests}, {longrun.DEFAULT_MODEL})
+        self.assertIn("[ram] memory pressure", (self.job / "longrun.log").read_text("utf-8"))
+
+    def test_ram_pressure_switches_to_fallback_with_allow_fallback(self):
+        make_tree(self.src, files=1, lines=10)
+        self.fake = FakeOllama(echo_part)
+        state = {"n": 0}
+
+        def pressure_for_a_while():
+            state["n"] += 1
+            return state["n"] <= 20
+
+        report = self.runner(self.cfg(allow_fallback=True, fallback_after_s=100),
+                             ram_check=pressure_for_a_while).run()
+        self.assertTrue(report["complete"])
+        self.assertEqual(self.fake.requests[0]["model"], longrun.FALLBACK_MODEL)
+
+
+class TestResume(LongrunBase):
+    def test_interrupt_in_process_then_resume_never_redoes_a_chunk(self):
+        make_tree(self.src, files=4, lines=150)
+        self.fake = FakeOllama(echo_part)
+
+        def interrupt_after_five():
+            if len(self.fake.completed) >= 5:
+                raise KeyboardInterrupt
+            return False
+
+        r = self.runner(ram_check=interrupt_after_five)
+        with self.assertRaises(KeyboardInterrupt):
+            r.run()
+        r.close()
+        first = parts_of(self.fake.completed)
+        self.assertEqual(len(first), 5)
+        self.assertFalse(json.loads((self.job / "report.json").read_text("utf-8"))["complete"])
+        report = self.runner(cfg=None).run()                 # resume from the stored config
+        self.assertTrue(report["complete"])
+        parts = parts_of(self.fake.completed)
+        self.assertEqual(len(parts), len(set(parts)), "a finished chunk was sent again")
+        self.assertEqual(len(parts), report["levels"][0]["total"])
+
+    def test_killed_process_resumes_where_it_stopped(self):
+        make_tree(self.src, files=4, lines=150)
+        hang_at = 4
+
+        def behave(messages, n):
+            if n == hang_at:
+                return "hang", 60
+            return echo_part(messages, n)
+
+        self.fake = FakeOllama(behave)
+        cmd = [sys.executable, str(SCRIPT), "run", "--input", str(self.src), "--task", "find bugs",
+               "--num-ctx", "1024", "--job-dir", str(self.job), "--port", str(self.fake.port)]
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 60
+            while len(self.fake.requests) < hang_at and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertEqual(len(self.fake.requests), hang_at)
+            proc.kill()                                       # crash: no cleanup runs
+            proc.wait(timeout=30)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        self.fake.release.set()
+        before = parts_of(self.fake.completed)
+        self.assertEqual(before, [1, 2, 3])
+        out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=120)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        parts = parts_of(self.fake.completed)
+        self.assertEqual(len(parts), len(set(parts)), "a finished chunk was sent again")
+        status = subprocess.run([sys.executable, str(SCRIPT), "status", "--job-dir", str(self.job),
+                                 "--json"], capture_output=True, text=True, encoding="utf-8",
+                                timeout=60)
+        s = json.loads(status.stdout)
+        self.assertTrue(s["final_done"])
+        self.assertEqual(s["levels"][0]["done"], s["levels"][0]["total"])
+        self.assertEqual(len(parts), s["levels"][0]["total"])
+        log = (self.job / "longrun.log").read_text("utf-8")
+        for part in range(1, s["levels"][0]["total"] + 1):
+            self.assertEqual(log.count(f"[done] map {part}/"), 1, log)
+
+
+class FastFake:
+    """In-process model for the memory test (no HTTP: 200 MB through a socket is just slow)."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def healthy(self):
+        return True
+
+    def chat(self, model, messages, num_ctx, num_predict, timeout_s):
+        self.calls += 1
+        return f"- note {self.calls}", {"prompt_tokens": 1, "completion_tokens": 1}
+
+
+MEMORY_CHILD = r"""
+import json, resource, sys, time
+sys.path.insert(0, sys.argv[1])
+from app import longrun
+sys.path.insert(0, sys.argv[2])
+from test_longrun import FastFake
+cfg = longrun.JobConfig(inputs=[sys.argv[3]], task="summarize", num_ctx=32768, port=1)
+r = longrun.Runner(sys.argv[4], cfg, client=FastFake(), ram_check=lambda: False, echo=False)
+t = time.monotonic()
+rep = r.run()
+r.close()
+# VmHWM is the peak RSS of this process image. ru_maxrss can carry the parent's peak across
+# fork+exec on Linux, so it grew with the size of the test runner.
+peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+try:
+    with open("/proc/self/status") as f:
+        peak = next(int(x.split()[1]) for x in f if x.startswith("VmHWM:"))
+except (OSError, StopIteration):
+    pass
+print(json.dumps({"rss_kb": peak,
+                  "chunks": rep["levels"][0]["total"], "complete": rep["complete"],
+                  "seconds": round(time.monotonic() - t, 1)}))
+"""
+
+
+class TestMemory(LongrunBase):
+    @unittest.skipIf(os.name == "nt", "ru_maxrss is POSIX only")
+    def test_large_input_keeps_peak_memory_bounded(self):
+        mb = int(os.environ.get("LCA_LONGRUN_TEST_MB", "200"))
+        self.src.mkdir(parents=True)
+        line = b"x = compute(alpha, beta, gamma)  # " + b"z" * 44 + b"\n"   # 80 bytes
+        block = line * 13107                                   # ~1 MiB
+        with open(self.src / "big_corpus.txt", "wb") as f:
+            for _ in range(mb):
+                f.write(block)
+        out = subprocess.run([sys.executable, "-c", MEMORY_CHILD, str(ROOT), str(ROOT / "tests"),
+                              str(self.src), str(self.job)],
+                             capture_output=True, text=True, timeout=900)
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        info = json.loads(out.stdout.strip().splitlines()[-1])
+        print(f"\n[longrun memory] {mb} MiB input: {info}", file=sys.stderr)
+        self.assertTrue(info["complete"])
+        self.assertGreater(info["chunks"], mb * 5)
+        rss_mb = info["rss_kb"] / 1024 if sys.platform != "darwin" else info["rss_kb"] / 1048576
+        self.assertLess(rss_mb, 120, f"peak RSS {rss_mb:.0f} MB for a {mb} MiB input")
+
+
+if __name__ == "__main__":
+    unittest.main()

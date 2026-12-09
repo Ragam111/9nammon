@@ -173,6 +173,40 @@ python3 scripts/core_governor.py watch             # leave it running; Ctrl+C un
   The command runs at nice 19 on cores 1–3 and is stopped (SIGSTOP) while the host is hot. This works only for processes on this machine. Work inside a container, such as `docker build` or `docker compose exec ollama ollama pull`, is guarded by `watch`. The governor refuses to pull any model other than `qwen2.5-coder:1.5b` or `0.5b`.
 - **Effect on chat.** With Ollama capped at 1.5 CPUs, replies are a little slower. A pause longer than the gateway's model timeout (95 s) ends that chat with a normal error.
 
+### Long jobs over large inputs: `scripts/lca_longrun.py`
+
+The 1.5B model sees only a few thousand tokens at once. `lca_longrun.py` runs one task over a folder or corpus of any size. It cuts the input into chunks that fit `--num-ctx`, asks the model about each chunk, and then merges the answers level by level until one answer is left. Engine: `app/longrun.py`.
+
+Run it in WSL. Ollama must answer on `127.0.0.1:11434`.
+
+```bash
+cd ~/9nammon-git
+# 1. See the plan first: chunks, calls and a rough time. No model is called.
+python3 scripts/lca_longrun.py run --input ~/proj --task "find bugs" --job-dir ~/lr/bugs --dry-run
+# 2. Run it at low priority. Ctrl+C any time. Run the SAME command again to continue.
+python3 scripts/lca_longrun.py run --input ~/proj --task "find bugs" --job-dir ~/lr/bugs --nice
+# 3. From another terminal: progress, measured speed, ETA and failures.
+python3 scripts/lca_longrun.py status --job-dir ~/lr/bugs
+```
+
+- **Results.** `<job-dir>/report.md` and `report.json` hold the answer and the failures. `levels/level_N.md` holds every level's outputs. `longrun.log` is the log, and `state.sqlite` holds the state.
+- **Resume.** Each finished chunk is committed straight away, so after Ctrl+C, a crash or a killed process, a re-run skips it. After a power cut, SQLite (WAL) can lose the last few commits, so those few chunks run again. The file itself is not damaged.
+- **Safety.** One model call runs at a time, and each call has a hard limit (`--timeout`, default 600 s). A failed call is retried with backoff, up to `--max-attempts` times (default 3). A chunk that still fails is marked failed and listed in the report, and the job goes on.
+  - If Ollama is down, the job waits and uses no attempts. It stops after `--max-down-wait` seconds (default 3600) and can be resumed.
+  - While RAM use is at or above `--ram-threshold` (default 85%), the job pauses.
+  - `--allow-fallback` lets the job use `qwen2.5-coder:0.5b` when RAM stays short for 2 minutes, or when 1.5b does not fit at the start.
+  - `--nice` lowers the priority of the runner only. To keep Windows responsive, also run `core_governor.py watch`. A governor pause of up to 120 s stays well inside the 600 s call limit.
+- **Inputs.** The job skips the same files as the chat context: `.git`, `node_modules`, `.env`, keys, `*.db`, `*.log` and your `.lcaignore`. It also skips binary and empty files. To include a log, name the file itself with `--input`.
+
+**What to expect.** The time below comes from `estimate_plan` in `app/longrun.py`. That function assumes 1.5b prefills 31 tok/s and generates 10 tok/s on the i3. The generation speed comes from the gateway's own figure. The prefill speed was never measured for 1.5b: it is the measured 0.5b speed (93.9 tok/s, `docs/BENCHMARK_RESULTS.md`) divided by 3. Treat the totals as rough. `status` switches to the measured speed after the first calls.
+
+| Input | `--num-ctx 2048` | `4096` (default) | `8192` |
+|---|---|---|---|
+| 1M tokens (a large repo) | ~22 h | ~17 h | ~12 h |
+| 100M tokens | ~93 days | ~70 days | ~50 days |
+
+That is about 12 to 23 input tokens per second. **100M tokens takes months on this PC.** Start with one folder (one package or service), check that the answers are useful, then widen. A larger `--num-ctx` means fewer calls, but each call takes longer and uses more RAM. With `--num-ctx 8192`, use `--timeout 900`.
+
 ## Trained model (LCA AI)
 
 Release your own fine-tuned model (a GGUF exported from `.venv_gpu`) to the pod's Ollama as `lca-ai:latest`. No compose change and no gateway restart: the script writes `deploy/core/data/models.json` and the gateway reloads it on the next request.
