@@ -65,6 +65,37 @@ class GatewayTests(unittest.TestCase):
         c.close()
         return r.status, dict(r.getheaders()), data
 
+    def test_over_limit_body_gets_413_not_a_reset(self):
+        """An over-limit body under DRAIN_MAX is read first, so the client sees the 413."""
+        body = b"x" * (app.MAX_CHAT_BODY + 10_000)
+        status, headers, _ = self.req("POST", "/api/chat", body, {"Content-Type": "application/json"})
+        self.assertEqual(status, 413)
+        self.assertEqual(headers.get("Connection"), "close")
+
+    def test_trickled_over_limit_body_is_cut_off_at_the_deadline(self):
+        import socket
+        import time
+        old = app.DRAIN_DEADLINE_S
+        app.DRAIN_DEADLINE_S = 1.0
+        self.addCleanup(setattr, app, "DRAIN_DEADLINE_S", old)
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        self.addCleanup(s.close)
+        s.sendall(f"POST /api/chat HTTP/1.1\r\nHost: localhost:{self.port}\r\n"
+                  f"Content-Type: application/json\r\nContent-Length: {app.MAX_CHAT_BODY + 10_000}\r\n\r\n".encode())
+        start, reply = time.monotonic(), b""
+        while time.monotonic() - start < 6 and b"\r\n" not in reply:
+            try:
+                s.sendall(b"x")
+            except OSError:
+                break
+            s.settimeout(0.3)
+            try:
+                reply += s.recv(64)
+            except socket.timeout:
+                pass
+        self.assertTrue(reply.startswith(b"HTTP/1.1 413"), reply[:40])
+        self.assertLess(time.monotonic() - start, 4)
+
     def login(self, key=None):
         status, headers, _ = self.req("POST", "/access", urllib.parse.urlencode({"key": key or self.key}))
         cookie = headers.get("Set-Cookie", "").split(";")[0]
