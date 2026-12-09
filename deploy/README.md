@@ -185,6 +185,10 @@ cd ~/9nammon-git
 python3 scripts/lca_longrun.py run --input ~/proj --task "find bugs" --job-dir ~/lr/bugs --dry-run
 # 2. Run it at low priority. Ctrl+C any time. Run the SAME command again to continue.
 python3 scripts/lca_longrun.py run --input ~/proj --task "find bugs" --job-dir ~/lr/bugs --nice
+# A resume can also change the settings that are not part of the job. On a resume, give
+# only --job-dir and the settings to change: --timeout, --max-attempts, --ram-threshold,
+# --max-down-wait, --max-consecutive-failures, --allow-fallback, --model or --port.
+python3 scripts/lca_longrun.py run --job-dir ~/lr/bugs --timeout 900
 # 3. From another terminal: progress, measured speed, ETA and failures.
 python3 scripts/lca_longrun.py status --job-dir ~/lr/bugs
 ```
@@ -195,6 +199,8 @@ python3 scripts/lca_longrun.py status --job-dir ~/lr/bugs
   - If Ollama is down, the job waits and uses no attempts. It stops after `--max-down-wait` seconds (default 3600) and can be resumed.
   - If 6 calls in a row fail because of Ollama or the model, across three or more chunks, the job stops with exit code 3. Examples: the model is not pulled (HTTP 404), Ollama crashes or runs out of memory (HTTP 5xx), or Ollama stops answering. Those chunks get their attempts back, and running the same command continues. `--max-consecutive-failures 0` turns this stop off.
   - A failure caused by the input itself, such as an empty answer or a timeout while Ollama is healthy, never stops the job. That chunk uses its attempts, is marked failed, and the job goes on.
+  - An error reported inside the answer stream, such as "llama runner process has terminated", counts toward the stop only if Ollama stops answering afterwards.
+  - Sometimes the same parts fail again right after a stop while Ollama answers. Those parts are treated as bad input: they are marked failed, and the job goes on. An HTTP 404 (model not pulled) always stops the job.
   - If a merge fails, the job stops without a final answer (exit code 4), so no chunk's notes are lost. Running the same command retries the merge.
   - `--retry-failed` puts failed chunks back in the queue. The merges above them are redone; the map answers are kept.
   - While RAM use is at or above `--ram-threshold` (default 85%), the job pauses.

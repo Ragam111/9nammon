@@ -712,6 +712,106 @@ class TestReviewFixes(LongrunBase):
         self.assertGreaterEqual(clock.sleeps.count(1.0), 2)
 
 
+class TestFollowup(LongrunBase):
+    """Follow-ups to PR #308: breaker stop/resume loop, settings on a bare resume."""
+
+    def tree(self, files=10):
+        self.src.mkdir(parents=True)
+        for i in range(files):
+            (self.src / f"f{i:02d}.py").write_text("x = 1\n" * 20, encoding="utf-8")
+
+    def run_once(self, client):
+        r = longrun.Runner(self.job, self.cfg(num_ctx=4096), client=client,
+                           ram_check=lambda: False, sleep=lambda s: None, echo=False)
+        try:
+            return r.run()
+        finally:
+            r.close()
+
+    def test_adjacent_crashing_chunks_stop_once_then_are_marked_failed(self):
+        self.tree()
+
+        def answer(messages):
+            if any(f"f0{i}.py" in messages[-1]["content"] for i in range(3)):
+                raise longrun.CallError("Ollama error: llama runner process has terminated",
+                                        systemic=True)
+            return "- note"
+
+        with self.assertRaises(longrun.CircuitOpen):
+            self.run_once(ScriptedClient(answer))      # looks systemic the first time
+        report = self.run_once(ScriptedClient(answer))  # same parts again: bad input
+        self.assertTrue(report["complete"])
+        self.assertEqual(sorted(f["rel"] for f in report["failures"]),
+                         ["src/f00.py", "src/f01.py", "src/f02.py"])
+        self.assertEqual(report["levels"][0]["done"], 7)
+
+    def test_missing_model_keeps_stopping_and_loses_no_chunk(self):
+        self.tree()
+
+        def answer(messages):
+            raise longrun.CallError("HTTP 404: model not found", model_missing=True)
+
+        for _ in range(2):
+            with self.assertRaises(longrun.CircuitOpen):
+                self.run_once(ScriptedClient(answer))
+        conn = longrun.open_db(self.job / longrun.STATE_DB)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM items WHERE status = 'failed'")
+                         .fetchone()[0], 0)
+
+    def test_in_stream_error_is_not_systemic_by_itself(self):
+        import socket as _socket
+        srv = _socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+
+        def serve():
+            conn, _ = srv.accept()
+            conn.recv(65536)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n"
+                         b"Connection: close\r\n\r\n"
+                         b'{"error":"llama runner process has terminated"}\n')
+            conn.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        client = longrun.OllamaClient(srv.getsockname()[1])
+        with self.assertRaises(longrun.CallError) as caught:
+            client.chat(longrun.DEFAULT_MODEL, [{"role": "user", "content": "hi"}], 2048, 64, 5)
+        self.assertFalse(caught.exception.systemic)
+
+        self.fake = FakeOllama(lambda m, n: ("error", 404))
+        with self.assertRaises(longrun.CallError) as caught:
+            longrun.OllamaClient(self.fake.port).chat(
+                longrun.DEFAULT_MODEL, [{"role": "user", "content": "hi"}], 2048, 64, 5)
+        self.assertTrue(caught.exception.model_missing)
+        self.assertTrue(caught.exception.systemic)
+
+    def test_bare_resume_applies_settings_given_on_the_command_line(self):
+        make_tree(self.src, files=2, lines=10)
+        self.fake = FakeOllama(echo_part)
+
+        def cli(*args):
+            return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True,
+                                  text=True, encoding="utf-8", timeout=120)
+
+        base = ["run", "--job-dir", str(self.job), "--port", str(self.fake.port)]
+        out = cli(*base, "--input", str(self.src), "--task", "find bugs", "--num-ctx", "1024")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        out = cli(*base, "--timeout", "5", "--max-attempts", "7", "--ram-threshold", "90",
+                  "--max-down-wait", "60", "--max-consecutive-failures", "0")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        out = cli(*base)                                   # nothing given: keep what is stored
+        self.assertEqual(out.returncode, 0, out.stderr)
+        status = cli("status", "--job-dir", str(self.job), "--json")
+        cfg = json.loads(status.stdout)["config"]
+        self.assertEqual((cfg["timeout_s"], cfg["max_attempts"], cfg["ram_threshold"],
+                          cfg["down_max_wait_s"], cfg["max_consecutive_failures"]),
+                         (5.0, 7, 90.0, 60.0, 0))
+        with self.assertRaises(ValueError):
+            longrun.Runner(self.job, None, overrides={"num_ctx": 2048}, echo=False)
+
+
 class TestExitCodes(LongrunBase):
     def cli(self, *extra):
         cmd = [sys.executable, str(SCRIPT), "run", "--input", str(self.src), "--task", "find bugs",
