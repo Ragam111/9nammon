@@ -10,10 +10,11 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from localserver import LocalHTTPServer  # noqa: E402
 
 import server  # noqa: E402
 
@@ -26,7 +27,7 @@ class LocalSessionGuardTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.handler = server.make_handler(Path(self._tmp.name), None)
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), self.handler)
+        self.httpd = LocalHTTPServer(("127.0.0.1", 0), self.handler)
         self.port = self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
@@ -184,7 +185,7 @@ class ConfiguredTokenUnchangedTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.handler = server.make_handler(Path(self._tmp.name), MASTER_TOKEN)
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), self.handler)
+        self.httpd = LocalHTTPServer(("127.0.0.1", 0), self.handler)
         self.port = self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()

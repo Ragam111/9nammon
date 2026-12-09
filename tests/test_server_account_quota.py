@@ -14,10 +14,11 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from localserver import LocalHTTPServer  # noqa: E402
 
 import server  # noqa: E402
 from app import db, model_backend, org_store  # noqa: E402
@@ -137,7 +138,7 @@ class ServerChatAccountKeyTests(_Store):
 
     def setUp(self):
         super().setUp()
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(self.root, MASTER))
+        self.httpd = LocalHTTPServer(("127.0.0.1", 0), server.make_handler(self.root, MASTER))
         self.port = self.httpd.server_address[1]
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 

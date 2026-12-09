@@ -8,10 +8,11 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from localserver import LocalHTTPServer  # noqa: E402
 
 import server  # noqa: E402
 from app import session_store  # noqa: E402
@@ -25,7 +26,7 @@ class AuthLoginApiTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
         handler = server.make_handler(self.root, MASTER)
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.httpd = LocalHTTPServer(("127.0.0.1", 0), handler)
         self.port = self.httpd.server_address[1]
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         master = {"X-Auth-Token": MASTER}
@@ -163,7 +164,7 @@ class LocalModePageTest(unittest.TestCase):
     def test_dev_served_in_local_mode(self):
         with tempfile.TemporaryDirectory() as tmp:
             handler = server.make_handler(Path(tmp), None)
-            httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            httpd = LocalHTTPServer(("127.0.0.1", 0), handler)
             port = httpd.server_address[1]
             threading.Thread(target=httpd.serve_forever, daemon=True).start()
             try:

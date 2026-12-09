@@ -9,11 +9,12 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from localserver import LocalHTTPServer  # noqa: E402
 
 import server  # noqa: E402
 from app import cluster_forward, cluster_store, config_manager  # noqa: E402
@@ -69,7 +70,7 @@ class ForwardIntegrationTest(unittest.TestCase):
         # node ใช้ token เดียวกับที่ hub ส่งตอน forward; hub ใช้ token คนละตัวให้ผู้เรียก
         self._n = tempfile.TemporaryDirectory(); self._h = tempfile.TemporaryDirectory()
         self.node_root = Path(self._n.name); self.hub_root = Path(self._h.name)
-        self.node = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(self.node_root, "huptok"))
+        self.node = LocalHTTPServer(("127.0.0.1", 0), server.make_handler(self.node_root, "huptok"))
         self.node_port = self.node.server_address[1]
         threading.Thread(target=self.node.serve_forever, daemon=True).start()
         self.node_url = f"http://127.0.0.1:{self.node_port}"
@@ -78,7 +79,7 @@ class ForwardIntegrationTest(unittest.TestCase):
         config_manager.set_key(self.hub_root, "CLUSTER_FORWARD_TOKEN", "huptok")
         cluster_store.add_node(self.hub_root, "node1", self.node_url)
         self.hub_token = "hub-session"
-        self.hub = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(self.hub_root, self.hub_token))
+        self.hub = LocalHTTPServer(("127.0.0.1", 0), server.make_handler(self.hub_root, self.hub_token))
         self.hub_port = self.hub.server_address[1]
         threading.Thread(target=self.hub.serve_forever, daemon=True).start()
 

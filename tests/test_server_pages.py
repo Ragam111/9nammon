@@ -11,11 +11,12 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from localserver import LocalHTTPServer  # noqa: E402
 
 import server  # noqa: E402
 
@@ -32,7 +33,7 @@ class ServerPagesTest(unittest.TestCase):
         # หน้า shell เสิร์ฟได้ไม่ต้อง auth; API ที่เปลี่ยนข้อมูลต้องแนบ token นี้
         handler = server.make_handler(root, None)
         self.session_token = handler.session_token
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.httpd = LocalHTTPServer(("127.0.0.1", 0), handler)
         self.port = self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
