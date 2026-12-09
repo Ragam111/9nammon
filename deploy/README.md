@@ -193,7 +193,8 @@ python3 scripts/lca_longrun.py status --job-dir ~/lr/bugs
 - **Resume.** Each finished chunk is committed straight away, so after Ctrl+C, a crash or a killed process, a re-run skips it. After a power cut, SQLite (WAL) can lose the last few commits, so those few chunks run again. The file itself is not damaged.
 - **Safety.** One model call runs at a time, and each call has a hard limit (`--timeout`, default 600 s). A failed call is retried with backoff, up to `--max-attempts` times (default 3). A chunk that still fails is marked failed and listed in the report, and the job goes on.
   - If Ollama is down, the job waits and uses no attempts. It stops after `--max-down-wait` seconds (default 3600) and can be resumed.
-  - If 6 calls in a row fail across two or more chunks (for example, the model is not pulled or Ollama runs out of memory), the job stops with exit code 3 (`--max-consecutive-failures`). Those chunks get their attempts back, and running the same command continues.
+  - If 6 calls in a row fail because of Ollama or the model, across three or more chunks, the job stops with exit code 3. Examples: the model is not pulled (HTTP 404), Ollama crashes or runs out of memory (HTTP 5xx), or Ollama stops answering. Those chunks get their attempts back, and running the same command continues. `--max-consecutive-failures 0` turns this stop off.
+  - A failure caused by the input itself, such as an empty answer or a timeout while Ollama is healthy, never stops the job. That chunk uses its attempts, is marked failed, and the job goes on.
   - If a merge fails, the job stops without a final answer (exit code 4), so no chunk's notes are lost. Running the same command retries the merge.
   - `--retry-failed` puts failed chunks back in the queue. The merges above them are redone; the map answers are kept.
   - While RAM use is at or above `--ram-threshold` (default 85%), the job pauses.

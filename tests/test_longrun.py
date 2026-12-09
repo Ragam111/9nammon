@@ -612,15 +612,58 @@ class TestReviewFixes(LongrunBase):
         self.small_tree(4)
 
         def answer(messages):
-            raise longrun.CallError("HTTP 404: model not found")
+            raise longrun.CallError("HTTP 404: model not found", systemic=True)
 
         client = ScriptedClient(answer)
         r = self.runner(client=client)
-        with self.assertRaises(longrun.CircuitOpen):
+        with self.assertRaises(longrun.CircuitOpen) as caught:
             r.run()
-        self.assertEqual(len(client.calls), 6)
+        # 3 attempts on part 1, 3 on part 2, then the first call on part 3 (3 distinct parts)
+        self.assertEqual(len(client.calls), 7)
+        self.assertIn("HTTP 404", str(caught.exception))
+        self.assertIn("--max-consecutive-failures 0", str(caught.exception))
         rows = r.conn.execute("SELECT status, attempts FROM items").fetchall()
         self.assertTrue(all(row["status"] == "pending" and row["attempts"] == 0 for row in rows))
+
+    def test_r1_content_failures_never_trip_the_breaker(self):
+        """poison.py: one input always gets an empty answer while Ollama is healthy."""
+        self.src.mkdir(parents=True)
+        (self.src / "a_weird.txt").write_text(("z" * 200 + "\n") * 120, encoding="utf-8")
+        for n in "bcde":
+            (self.src / f"{n}.py").write_text("x = 1\n" * 20, encoding="utf-8")
+
+        def answer(messages):
+            if "a_weird.txt" in messages[-1]["content"]:
+                raise longrun.CallError("empty answer")
+            return "- finding"
+
+        report = self.runner(self.cfg(num_ctx=4096), client=ScriptedClient(answer)).run()
+        self.assertTrue(report["complete"])
+        self.assertEqual(report["final_answer"], "- finding")
+        weird = [f for f in report["failures"] if f["rel"] == "src/a_weird.txt"]
+        self.assertEqual(len(weird), len(report["failures"]))
+        self.assertGreaterEqual(len(weird), 2)
+        self.assertTrue(all(f["attempts"] == 3 for f in weird))
+        self.assertEqual(report["levels"][0]["done"], 4)
+
+    def test_r1_timeouts_count_only_when_ollama_is_unhealthy(self):
+        self.small_tree(4)
+
+        def answer(messages):
+            raise longrun.CallTimeout("no complete answer within 1 s")
+
+        healthy = ScriptedClient(answer)
+        report = self.runner(self.cfg(max_attempts=1), client=healthy).run()
+        self.assertEqual(len(report["failures"]), 4)          # all used their attempts, no stop
+
+    def test_retry_failed_removes_stale_level_files(self):
+        self.small_tree(3)
+        (self.job / "levels").mkdir(parents=True)
+        (self.job / "levels" / "level_5.md").write_text("old", encoding="utf-8")
+        report = self.runner(client=ScriptedClient(lambda m: "- finding")).run()
+        self.assertTrue(report["complete"])
+        self.assertFalse((self.job / "levels" / "level_5.md").exists())
+        self.assertTrue((self.job / "levels" / "level_0.md").exists())
 
     def test_n1_retry_failed_resets_failed_items(self):
         self.small_tree(3)
@@ -667,6 +710,38 @@ class TestReviewFixes(LongrunBase):
         clock = FakeClock()
         self.runner(clock=clock, client=ScriptedClient(answer)).run()
         self.assertGreaterEqual(clock.sleeps.count(1.0), 2)
+
+
+class TestExitCodes(LongrunBase):
+    def cli(self, *extra):
+        cmd = [sys.executable, str(SCRIPT), "run", "--input", str(self.src), "--task", "find bugs",
+               "--num-ctx", "1024", "--job-dir", str(self.job), "--port", str(self.fake.port),
+               *extra]
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=120)
+
+    def test_exit_3_when_the_model_is_missing(self):
+        make_tree(self.src, files=4, lines=10)
+        self.fake = FakeOllama(lambda m, n: ("error", 404))
+        out = self.cli("--max-attempts", "1", "--max-consecutive-failures", "3")
+        self.assertEqual(out.returncode, 3, out.stderr)
+        self.assertIn("HTTP 404", out.stderr)
+        self.assertEqual(len(self.fake.requests), 3)
+
+    def test_exit_4_when_the_final_merge_times_out_and_note_suggests_timeout(self):
+        make_tree(self.src, files=4, lines=150)
+
+        def behave(messages, n):
+            if "Write the final answer" in messages[-1]["content"]:
+                return "hang", 10
+            return echo_part(messages, n)
+
+        self.fake = FakeOllama(behave)
+        out = self.cli("--max-attempts", "1", "--timeout", "1")
+        self.assertEqual(out.returncode, 4, out.stderr)
+        self.assertIn("--timeout 2", out.stderr)
+        data = json.loads((self.job / "report.json").read_text("utf-8"))
+        self.assertFalse(data["complete"])
+        self.assertIsNone(data["final_answer"])
 
 
 if __name__ == "__main__":

@@ -71,7 +71,8 @@ LEVELS_DIR = "levels"
 
 NOTHING = "(nothing relevant)"
 NOTE_OVERHEAD = 12                # "--- notes N ---" header and blank lines around one note
-MAX_CONSECUTIVE_FAILURES = 6      # failed calls in a row (over 2+ items) that stop the job
+MAX_CONSECUTIVE_FAILURES = 6      # systemic failed calls in a row (over 3+ items) that stop the job
+BREAKER_MIN_ITEMS = 3
 MAX_LINE_BYTES = 1 << 16          # one NDJSON line from Ollama is far smaller than this
 BINARY_SNIFF = 8192
 INSERT_BATCH = 2000               # plan rows per executemany / commit
@@ -115,7 +116,15 @@ class CallTimeout(Exception):
 
 
 class CallError(Exception):
-    """Ollama answered, but not with a usable reply."""
+    """Ollama answered, but not with a usable reply.
+
+    ``systemic`` = the fault is in Ollama or the model, not in this input: HTTP 404 (model not
+    pulled), HTTP 5xx (runner crashed, out of memory), an error inside the stream, or a broken
+    connection. An empty or useless answer is not systemic."""
+
+    def __init__(self, message: str, systemic: bool = False):
+        super().__init__(message)
+        self.systemic = systemic
 
 
 class OllamaUnavailable(Exception):
@@ -199,14 +208,16 @@ class OllamaClient:
             resp = conn.getresponse()
             if resp.status != 200:
                 detail = resp.read(300).decode("utf-8", "replace").strip()
-                raise CallError(f"HTTP {resp.status}: {detail[:200]}")
+                raise CallError(f"HTTP {resp.status}: {detail[:200]}",
+                                systemic=resp.status == 404 or resp.status >= 500)
             parts: list[str] = []
             size = 0
             while True:
                 self._arm(held["sock"], deadline)
                 line = resp.readline(MAX_LINE_BYTES)
                 if not line:
-                    raise CallError("Ollama closed the stream before the answer ended")
+                    raise CallError("Ollama closed the stream before the answer ended",
+                                    systemic=True)
                 try:
                     chunk = json.loads(line)
                 except json.JSONDecodeError:
@@ -214,7 +225,7 @@ class OllamaClient:
                 if not isinstance(chunk, dict):
                     continue
                 if chunk.get("error"):
-                    raise CallError(f"Ollama error: {str(chunk['error'])[:200]}")
+                    raise CallError(f"Ollama error: {str(chunk['error'])[:200]}", systemic=True)
                 message = chunk.get("message")
                 piece = message.get("content") if isinstance(message, dict) else None
                 if isinstance(piece, str) and piece:
@@ -231,7 +242,7 @@ class OllamaClient:
                 raise CallTimeout(f"no complete answer within {timeout_s:g} s") from e
             if isinstance(e, CallError):
                 raise
-            raise CallError(f"{type(e).__name__}: {e}") from e
+            raise CallError(f"{type(e).__name__}: {e}", systemic=True) from e
         finally:
             watchdog.cancel()
             conn.close()
@@ -768,6 +779,23 @@ class Runner:
         n = self.conn.execute("UPDATE items SET status = 'pending', attempts = 0, error = NULL "
                               "WHERE status = 'failed'").rowcount
         self.log.info(f"[retry-failed] {n} failed item(s) at level {low} back to pending")
+        self._remove_level_files(above=low)
+
+    def _remove_level_files(self, above: int) -> None:
+        """Delete levels/level_N.md for N > ``above`` (left from an earlier, longer run)."""
+        folder = self.job_dir / LEVELS_DIR
+        if not folder.is_dir():
+            return
+        for path in folder.glob("level_*.md"):
+            try:
+                n = int(path.stem.split("_", 1)[1])
+            except ValueError:
+                continue
+            if n > above:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
 
     def _choose_start_model(self) -> None:
         if not self.cfg.allow_fallback or self.model != DEFAULT_MODEL:
@@ -839,18 +867,8 @@ class Runner:
             return
         except (CallTimeout, CallError) as e:
             seconds = time.monotonic() - t0
-            self._streak_calls += 1
-            self._streak_items.add(item_id)
-            limit = self.cfg.max_consecutive_failures
-            if limit and self._streak_calls >= limit and len(self._streak_items) >= 2:
-                # Not the input's fault: give every item of this streak its attempts back.
-                ids = sorted(self._streak_items)
-                self.conn.execute(
-                    f"UPDATE items SET status = 'pending', attempts = 0 WHERE id IN "
-                    f"({','.join('?' * len(ids))})", ids)
-                self._commit(force=True)
-                raise CircuitOpen(f"{self._streak_calls} model calls in a row failed "
-                                  f"(last: {e})") from e
+            healthy = self.client.healthy()
+            self._count_failure(item_id, e, healthy)
             if attempts >= self.cfg.max_attempts:
                 self._finish(item_id, "failed", error=str(e), seconds=seconds)
                 self.log.info(f"[fail] {self._label(row)} after {attempts} attempt(s): {e}")
@@ -862,7 +880,7 @@ class Runner:
                 self.log.info(f"[retry] {self._label(row)} attempt {attempts} failed ({e}); "
                               f"retry in {wait:.0f} s")
                 self.sleep(wait)
-            if isinstance(e, CallTimeout) and not self.client.healthy():
+            if not healthy:
                 self._wait_until_up()
             return
         self._streak_calls = 0
@@ -870,6 +888,33 @@ class Runner:
         seconds = time.monotonic() - t0
         self._finish(item_id, "done", output=text.strip(), seconds=seconds, usage=usage)
         self.log.info(f"[done] {self._label(row)} in {seconds:.1f} s; {self.progress_line()}")
+
+    def _count_failure(self, item_id: int, e: Exception, healthy: bool) -> None:
+        """Circuit breaker. Only systemic failures count: Ollama unhealthy after the call, or a
+        CallError marked systemic. A content failure (empty answer, a timeout while Ollama is
+        healthy) proves Ollama works, so it resets the streak; that chunk just uses its
+        attempts and is marked failed like any other."""
+        systemic = not healthy or getattr(e, "systemic", False)
+        if not systemic:
+            self._streak_calls = 0
+            self._streak_items.clear()
+            return
+        self._streak_calls += 1
+        self._streak_items.add(item_id)
+        limit = self.cfg.max_consecutive_failures
+        if (limit and self._streak_calls >= limit
+                and len(self._streak_items) >= BREAKER_MIN_ITEMS):
+            # Not the input's fault: give every item of this streak its attempts back.
+            ids = sorted(self._streak_items)
+            self.conn.execute(
+                f"UPDATE items SET status = 'pending', attempts = 0 WHERE id IN "
+                f"({','.join('?' * len(ids))})", ids)
+            self._commit(force=True)
+            kind = "Ollama stopped answering /api/version" if not healthy else type(e).__name__
+            raise CircuitOpen(
+                f"{self._streak_calls} model calls in a row over {len(ids)} parts failed in "
+                f"Ollama or the model, not in the input (last: {kind}: {e}). Check `ollama list` "
+                "and free memory; --max-consecutive-failures 0 turns this stop off") from e
 
     def _finish(self, item_id: int, status: str, *, output=None, error=None, seconds=None,
                 usage=None) -> None:
@@ -947,8 +992,13 @@ class Runner:
         if top > 0 and failed:
             # A failed merge would drop the notes of every chunk under it: never go on (or call
             # anything final) without it. The next run retries it.
+            errors = [r[0] or "" for r in self.conn.execute(
+                "SELECT error FROM items WHERE level = ? AND status = 'failed'", (top,))]
             self.stop_note = (f"{failed} merge(s) at level {top} failed; run the same command "
                               "again to retry them")
+            if any("within" in err or "deadline" in err for err in errors):
+                self.stop_note += (f" (they timed out: add --timeout {int(self.cfg.timeout_s * 2)} "
+                                   "to the command)")
             self.log.info(f"[stop] {self.stop_note}")
             return False
         # Streamed from SQLite: only seq numbers stay in memory, never all the notes at once.
@@ -1031,6 +1081,7 @@ class Runner:
             "level_files": [],
         })
         if report["complete"]:
+            self._remove_level_files(above=len(report["levels"]) - 1)
             for lvl in range(len(report["levels"])):
                 name = f"{LEVELS_DIR}/level_{lvl}.md"
                 atomic_write(self.job_dir / name, lambda f, lvl=lvl: self._write_level(f, lvl))
