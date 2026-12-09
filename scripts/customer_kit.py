@@ -95,7 +95,7 @@ class KitError(Exception):
 def _load_json(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise KitError(f"{path.name}: cannot read as JSON ({type(exc).__name__})") from None
     if not isinstance(data, dict):
         raise KitError(f"{path.name}: not a JSON object")
@@ -129,7 +129,7 @@ def lora_shapes(path: Path) -> dict:
             raise KitError(f"{path.name}: not a safetensors file (bad header length)")
         try:
             hdr = json.loads(f.read(n).decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
             raise KitError(f"{path.name}: safetensors header is not JSON") from None
     if not isinstance(hdr, dict):
         raise KitError(f"{path.name}: safetensors header is not a JSON object")

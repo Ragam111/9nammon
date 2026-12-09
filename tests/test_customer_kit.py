@@ -341,6 +341,17 @@ class PackTests(unittest.TestCase):
         self.assertEqual(ck.main(["verify", str(self.out)], log=log), 1)
         self.assertIn("unsafe or missing file name", log.text)
 
+    def test_deeply_nested_json_fails_cleanly(self):
+        deep = "[" * 200000 + "]" * 200000
+        ck.pack(self.src, self.out, apply=True, with_gguf=False, log=Quiet())
+        (self.out / "MANIFEST.json").write_text('{"files":' + deep + "}", encoding="utf-8")
+        self.assertEqual(ck.main(["verify", str(self.out)], log=Quiet()), 1)
+        raw = deep.encode()
+        (self.src / "adapter_model.safetensors").write_bytes(len(raw).to_bytes(8, "little") + raw)
+        log = Quiet()
+        self.assertEqual(ck.main(["check", str(self.src)], log=log), 1)
+        self.assertIn("not JSON", log.text)
+
 
 if __name__ == "__main__":
     unittest.main()
