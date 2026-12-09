@@ -302,7 +302,8 @@ class GovernorTests(unittest.TestCase):
             base = {k: v for k, v in os.environ.items() if k != "XDG_STATE_HOME"}
             with mock.patch.dict(os.environ, {**base, **env}, clear=True):
                 self.assertEqual(doc.governor_lock_path(), gov.default_lock_path())
-        self.assertEqual(doc.governor_lock_path({"XDG_STATE_HOME": "/s"}), "/s/lca/core-governor.lock")
+        self.assertEqual(doc.governor_lock_path({"XDG_STATE_HOME": "/s"}),
+                         os.path.join("/s", "lca", "core-governor.lock"))  # \ separators on Windows
 
     def test_doctor_reads_only(self):
         # the check is given only run (crontab -l) and read: it never takes the lock or writes
