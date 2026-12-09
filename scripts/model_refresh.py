@@ -223,25 +223,34 @@ def rollback(data_dir: Path, ollama: Ollama) -> dict:
 
 
 def main(argv=None, *, run=subprocess.run, log=print) -> int:
+    def common(parser, default):
+        # Accepted before or after the subcommand (the docs and cron line put --apply last).
+        parser.add_argument("--data-dir", type=Path, default=default(ROOT / "deploy" / "core" / "data"))
+        parser.add_argument("--compose-file", type=Path,
+                            default=default(ROOT / "deploy" / "core" / "compose.yml"))
+        parser.add_argument("--ollama-host", action="store_true", default=default(False),
+                            help="use `ollama` on this machine, not the pod")
+        parser.add_argument("--apply", action="store_true", default=default(False),
+                            help="really run it (default: print only)")
+
     p = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
-    p.add_argument("--data-dir", type=Path, default=ROOT / "deploy" / "core" / "data")
-    p.add_argument("--compose-file", type=Path, default=ROOT / "deploy" / "core" / "compose.yml")
-    p.add_argument("--ollama-host", action="store_true", help="use `ollama` on this machine, not the pod")
-    p.add_argument("--apply", action="store_true", help="really run it (default: print only)")
+    common(p, lambda v: v)
+    shared = argparse.ArgumentParser(add_help=False)
+    common(shared, lambda v: argparse.SUPPRESS)  # only overrides when given after the subcommand
     sub = p.add_subparsers(dest="cmd", required=True)
-    c = sub.add_parser("check")
+    c = sub.add_parser("check", parents=[shared])
     c.add_argument("gguf", type=Path)
     c.add_argument("--base", required=True)
-    r = sub.add_parser("release")
+    r = sub.add_parser("release", parents=[shared])
     r.add_argument("gguf", type=Path)
     r.add_argument("--base", required=True)
     r.add_argument("--default", action="store_true")
-    w = sub.add_parser("weekly")
+    w = sub.add_parser("weekly", parents=[shared])
     w.add_argument("--inbox", type=Path, required=True)
     w.add_argument("--base", required=True)
     w.add_argument("--default", action="store_true")
-    sub.add_parser("rollback")
-    sub.add_parser("off")
+    sub.add_parser("rollback", parents=[shared])
+    sub.add_parser("off", parents=[shared])
     a = p.parse_args(argv)
     ollama = Ollama(a.apply, a.ollama_host, a.compose_file, run=run, log=log)
     try:

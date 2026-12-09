@@ -133,6 +133,26 @@ class RefreshTests(unittest.TestCase):
         self.assertFalse(tm.models_file(self.data).exists())
         self.assertTrue(any("docker compose" in ln and " create lca-ai:" in ln for ln in lines))
 
+    def test_apply_works_after_the_subcommand_as_the_docs_show(self):
+        # The docstring, deploy/README.md and the cron line put --apply last.
+        for args in (["--apply", "release", str(self.gguf("a.gguf", b"one")), "--base", "qwen2.5-coder:1.5b"],
+                     ["release", str(self.gguf("b.gguf", b"two")), "--base", "qwen2.5-coder:1.5b", "--apply"]):
+            fake = FakeOllama()
+            code, out, _, _ = self.cli(*args, fake=fake)
+            self.assertEqual((code, out.get("dry_run")), (0, None), args)
+            self.assertTrue(fake.cmds, args)
+            self.assertEqual(tm.load(self.data)["sha256"], out["sha256"], args)
+        # Without --apply anywhere it stays a dry run, and --data-dir after the subcommand is honoured.
+        other = self.dir / "other"
+        code, out, _, fake = self.cli("release", str(self.gguf()), "--base", "qwen2.5-coder:1.5b")
+        self.assertEqual((code, out["dry_run"], fake.cmds), (0, True, []))
+        code, _, _, _ = self.cli("off", "--data-dir", str(other), "--apply")
+        self.assertEqual(code, 0)
+        # off removes the record of the dir it is given; the first --data-dir must be left alone
+        self.assertTrue(tm.models_file(self.data).exists())
+        code, _, _, _ = self.cli("off", "--apply")
+        self.assertFalse(tm.models_file(self.data).exists())
+
     def test_release_then_weekly_then_rollback(self):
         first = self.gguf("week1.gguf", b"one")
         code, out, _, fake = self.cli("--apply", "release", str(first), "--base", "qwen2.5-coder:1.5b")
