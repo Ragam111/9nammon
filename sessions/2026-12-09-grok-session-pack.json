@@ -1,0 +1,212 @@
+{
+  "title": "ห้องอัดสด 9 ธ.ค. 2026",
+  "source": "grok-app-builder",
+  "space": "public-hall",
+  "skill": "rapid-iteration-ecosystem",
+  "version": "0.1.0",
+  "company": "Token LCA",
+  "token": "T-LCA",
+  "repo": "Ragam111/9nammon",
+  "sourceSession": "https://claude.ai/code/session_01X1LMwytuyeYQi9PcUiWNek",
+  "recorded": "2026-12-09",
+  "brief": "อัดเซสชันเป็นไฟล์ เดินทีละไฟล์ก่อนแชทจะเป็นแอป แขกใช้ฟรีบนหน้า บัญชีแยกคลัง หัก T-LCA เฉพาะตอนเก็บ",
+  "charged": false,
+  "reached": 8,
+  "hands": 0,
+  "rooms": [
+    "โถง",
+    "เทป",
+    "แชท",
+    "สภา",
+    "คลัง",
+    "ติดตั้ง"
+  ],
+  "people": [
+    "สถาปัตย์",
+    "ช่างแชท",
+    "เอเจนต์",
+    "ผู้ดูแลข้อมูล",
+    "ช่างติดตั้ง"
+  ],
+  "loop": [
+    "Read",
+    "Re-check",
+    "Fix",
+    "Report"
+  ],
+  "video": "จังหวะ 9arm บนหน้า ไม่ใช่คลิป หลักจริงอยู่ที่ docs/9ARM_PRINCIPLES.md",
+  "ledger": {
+    "opening": 8000,
+    "deduction": "เก็บม้วนหักเท่าสเต็ปที่เดินถึง เก็บแชทหรือมติหัก 1",
+    "free": "เดินโถง ดาวน์โหลดม้วน และคำตอบบนหน้าไม่หัก ไม่จำชื่อ"
+  },
+  "steps": [
+    {
+      "n": 1,
+      "title": "รับโจทย์จากคน",
+      "system": "คน",
+      "layer": "context",
+      "duty": "คนส่งโจทย์เข้าบริบท อ่านเอกสารก่อนลงมือ ขั้นนี้ยังไม่มีแอป",
+      "files": [
+        "docs/APP_WALKTHROUGH.md",
+        "docs/9ARM_PRINCIPLES.md"
+      ],
+      "fileRoles": {
+        "docs/APP_WALKTHROUGH.md": "แผนที่หน้าจอ และทางที่ข้อความเดินจากช่องพิมพ์ถึงคำตอบ",
+        "docs/9ARM_PRINCIPLES.md": "จังหวะตัดสินใจบนหน้า วัดก่อนเดา ไม่ใช่คลิปวิดีโอ"
+      },
+      "done": true
+    },
+    {
+      "n": 2,
+      "title": "เปิดม้วนเทป",
+      "system": "ม้วน",
+      "layer": "core",
+      "duty": "คอร์เปิดม้วนที่อัดไว้ ให้เดินซ้ำทีละไฟล์ โดยไม่สร้างเซสชันลับ",
+      "files": [
+        "sessions/tape.json",
+        "sessions/public-hall-tape.json",
+        "docs/TOKEN_LCA_STUDIO.md",
+        "SKILL.md"
+      ],
+      "fileRoles": {
+        "sessions/tape.json": "ม้วนสเต็ปที่เล่นซ้ำได้ ทั้งห้องและลำดับงาน",
+        "sessions/public-hall-tape.json": "ม้วนโถงสาธารณะ ดาวน์โหลดได้โดยไม่หักเหรียญและไม่จำชื่อ",
+        "docs/TOKEN_LCA_STUDIO.md": "กติกาสตูดิโอหกห้อง กับเหรียญของบริษัท Token LCA",
+        "SKILL.md": "ดัชนีสกิลที่เซสชันนี้ยึด ก่อนจะแช่แข็งในขั้นห้า"
+      },
+      "done": true
+    },
+    {
+      "n": 3,
+      "title": "เขียนหน้าที่คนเห็น",
+      "system": "ฟรอนต์เอนด์",
+      "layer": "frontend",
+      "duty": "ฟรอนต์เอนด์วาดแชท ล็อกอิน และตัวเปิดเดสก์ท็อป ยังไม่เรียกโมเดล",
+      "files": [
+        "app/index.html",
+        "app/login.html",
+        "app/chat.js",
+        "app/app.css",
+        "lca_app.py"
+      ],
+      "fileRoles": {
+        "app/index.html": "หน้าแชทที่คนพิมพ์ และเห็นคำตอบถูกวาดกลับมา",
+        "app/login.html": "หน้าเข้าบัญชี รับตัวตนจริง ไม่รับชื่อที่พิมพ์ส่งมาเอง",
+        "app/chat.js": "ส่งข้อความไป /api แล้ววาดคำตอบทีละคำบนหน้า",
+        "app/app.css": "ผิวของหน้าที่คนเห็น ให้เบาและอ่านไทยได้",
+        "lca_app.py": "เปิดโหมดเดสก์ท็อป ตั้งเซิร์ฟเวอร์ในเครื่อง แล้วเปิดเบราว์เซอร์"
+      },
+      "done": true
+    },
+    {
+      "n": 4,
+      "title": "ต่อสายตอบทีละคำ",
+      "system": "แบ็กเอนด์ + คอร์",
+      "layer": "backend",
+      "duty": "บนเครื่องจริง แบ็กเอนด์ตรวจตัวตน โควตา และคิว แล้วคอร์เลือกโมเดล สตรีมทีละคำ หน้านี้ไม่ได้ต่อสายนั้น",
+      "files": [
+        "server.py",
+        "app/auth_backend.py",
+        "app/admission.py",
+        "app/context_manager.py",
+        "app/model_backend.py",
+        "local_coder.py",
+        "app/connections.py",
+        "sysmanager/"
+      ],
+      "fileRoles": {
+        "server.py": "ประตู HTTP จัดเส้นทาง เรียก _require ก่อนส่งต่อโมดูล",
+        "app/auth_backend.py": "ปลั๊กตรวจตัวตนที่ประตูใช้ แยกแขกออกจากบัญชี",
+        "app/admission.py": "จำกัดงานพร้อมกัน ไม่ให้แรมเครื่องล้น",
+        "app/context_manager.py": "กวาดไฟล์โปรเจกต์ เคารพ .lcaignore และงบโทเคนบริบท",
+        "app/model_backend.py": "พูดกับโมเดล ซ่อนว่าเป็น Ollama หรือปลายทางที่เข้ากันได้",
+        "local_coder.py": "ทางเทอร์มินัล ใช้กติกาเดียวกับเว็บ",
+        "app/connections.py": "ทะเบียนการเชื่อมโมเดล เก็บกุญแจแยกจากเหรียญ T-LCA",
+        "sysmanager/": "ดูแรมและเครื่อง เพื่อเลือกขนาดโมเดลที่ไม่ขายฝัน"
+      },
+      "done": true
+    },
+    {
+      "n": 5,
+      "title": "แช่แข็งสกิล",
+      "system": "คอร์",
+      "layer": "core",
+      "duty": "คอร์แช่แข็งสกิล rapid-iteration-ecosystem ให้วงจรอ่าน ตรวจ แก้ รายงาน ทำซ้ำได้",
+      "files": [
+        "skills/rapid-iteration-ecosystem/SKILL.md",
+        "skills/rapid-iteration-ecosystem/TAPE.md",
+        "lca_core/"
+      ],
+      "fileRoles": {
+        "skills/rapid-iteration-ecosystem/SKILL.md": "กติกาวงจร Read, Re-check, Fix, Report ของงานนี้",
+        "skills/rapid-iteration-ecosystem/TAPE.md": "วิธีอัดสเต็ปลงม้วน ให้เดินซ้ำโดยไม่ลืมหน้าที่ไฟล์",
+        "lca_core/": "ไลบรารีคอร์เรื่องโควตาและมิดเดิลแวร์ ไม่เปิดพอร์ตเอง"
+      },
+      "done": true
+    },
+    {
+      "n": 6,
+      "title": "แยกพื้นที่",
+      "system": "บัญชี",
+      "layer": "backend",
+      "duty": "พื้นที่ส่วนตัวอยู่กับคนที่ล็อกอิน แขกเดินหน้าได้แต่ไม่มีชื่อในคลัง",
+      "files": [
+        "org_store.py",
+        "app/space_store.py",
+        "app/auth_backend.py"
+      ],
+      "fileRoles": {
+        "org_store.py": "ทะเบียนคน โควตา และบทบาท แยกแถวตามบัญชี",
+        "app/space_store.py": "พื้นที่ส่วนตัวหรือทีม ผูกกับตัวตนที่ยืนยันแล้วเท่านั้น",
+        "app/auth_backend.py": "ตัวเดียวกันกับประตูห้องสี่ ใช้ยืนยันก่อนเขียนคลัง"
+      },
+      "done": true
+    },
+    {
+      "n": 7,
+      "title": "หักเหรียญ",
+      "system": "เหรียญ",
+      "layer": "backend",
+      "duty": "เปิดบัญชีได้ 8,000 T-LCA หักเมื่อเก็บม้วน แชท หรือมติ ไม่หักเมื่อเดินหรือถามบนหน้า",
+      "files": [
+        "app/usage_store.py",
+        "app/history_store.py"
+      ],
+      "fileRoles": {
+        "app/usage_store.py": "มิเตอร์การใช้ต่อคน ใช้ตอนหักเหรียญหลังเก็บสำเร็จ",
+        "app/history_store.py": "ประวัติที่เก็บหลังล็อกอิน ไม่บันทึกชื่อแขก"
+      },
+      "done": true
+    },
+    {
+      "n": 8,
+      "title": "แพ็กเปิดตัว",
+      "system": "ติดตั้ง",
+      "layer": "install",
+      "duty": "อัดไฟล์ที่เดินถึงเป็นแพ็กเปิดตัว รันบนเครื่องเจ้าของ ไม่ใช่การย้ายวินโดวส์ออกจากรีโป",
+      "files": [
+        "install/pack.json",
+        "installer_gui.py",
+        "install.ps1",
+        "start-lca.bat",
+        "Dockerfile"
+      ],
+      "fileRoles": {
+        "install/pack.json": "รายการไฟล์ในแพ็กเปิดตัว พร้อมสเต็ปที่เดินถึง",
+        "installer_gui.py": "หน้าต่างติดตั้ง ที่บิลด์เป็น TokenLCAlimit.exe",
+        "install.ps1": "สคริปต์ติดตั้งบนวินโดวส์ สร้างทางลัด และไม่ลบข้อมูลผู้ใช้ตอนอัปเดต",
+        "start-lca.bat": "เปิดเซิร์ฟเวอร์เว็บแล้วชี้เบราว์เซอร์ไปที่เครื่องตัวเอง",
+        "Dockerfile": "ภาพคอนเทนเนอร์ของคอร์ คนละตัวกับเหรียญ T-LCA"
+      },
+      "done": true
+    }
+  ],
+  "notConnected": [
+    "สมองบนเว็บเป็นแผนที่ไฟล์ ไม่ได้แทน server.py และไม่ได้เรียก Ollama",
+    "ไม่ได้ย้ายตัวติดตั้งวินโดวส์ออกจากรีโป",
+    "ถังบริษัทเป็นของบัญชีที่ล็อกอิน ไม่ใช่คลังร่วมทั้งบริษัท",
+    "กุญแจของ Ollama รหัสของแอดมิน และโทเคนใน Dockerfile คนละตัวกับเหรียญ T-LCA"
+  ],
+  "note": "สตูดิโอเว็บหกห้องเดินทีละไฟล์ก่อนแชทจะเป็นแอป ม้วนสาธารณะไม่หัก T-LCA ของแขกอยู่แค่หน้า สมองบนเว็บไม่ได้แทน server.py"
+}
