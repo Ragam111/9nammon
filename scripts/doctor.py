@@ -10,7 +10,8 @@ is not there (docker, crontab, ...) say "skip". Standard library only, installs 
 no admin rights and changes nothing: no docker restart or pull, no file writes.
 
 Checks: git checkout, memory, docker daemon, pod containers, gateway /healthz on 127.0.0.1,
-Ollama models in the pod, data/models.json (LCA AI), deploy/core/.env names, cron jobs.
+Ollama models in the pod, data/models.json (LCA AI), deploy/core/.env names, cron jobs,
+core governor (scheduled at boot and/or running).
 It never prints a secret: deploy/core/.env is read only to see which NAMES are set.
 
 Each line is ok / warn / fail / skip with one fix command. Exit 0 if nothing failed, 1 if any
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -50,6 +52,7 @@ CRON_FALLBACK = {
         "0 15 * * 3 cd ~/9nammon-git && python3 scripts/model_refresh.py weekly --inbox ~/lca-models"
         " --base qwen2.5-coder:1.5b --apply >> ~/lca-model.log 2>&1",
 }
+GOVERNOR_CRON = "@reboot cd ~/9nammon-git && python3 scripts/core_governor.py watch --log ~/lca-governor.log"
 OK, WARN, FAIL, SKIP = "ok", "warn", "fail", "skip"
 
 
@@ -343,6 +346,53 @@ def check_cron(run, read):
     return res(name, OK, "quota_rollover.py and model_refresh.py are scheduled")
 
 
+def governor_lock_path(environ=None):
+    """Same path as scripts/core_governor.py default_lock_path() (tested)."""
+    environ = os.environ if environ is None else environ
+    base = environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(base, "lca", "core-governor.lock")
+
+
+def governor_pid(read, environ=None):
+    """pid of a live `core_governor.py watch`, from its lock file and /proc; None if none is alive.
+
+    Read-only: the lock file is read, never locked or written. A pid left behind by a killed
+    governor does not count unless that pid is still a core_governor.py watch process.
+    """
+    pid = (read(governor_lock_path(environ)) or "").strip()
+    if not pid.isdigit():
+        return None
+    cmdline = read(f"/proc/{pid}/cmdline") or ""
+    words = cmdline.replace("\0", " ").split()
+    if any(w.endswith("core_governor.py") for w in words) and "watch" in words:
+        return int(pid)
+    return None
+
+
+def check_governor(run, read, environ=None):
+    name = "core governor"
+    pid = governor_pid(read, environ)
+    code, out = run(["crontab", "-l"])
+    if code == 127:
+        if pid:
+            return res(name, OK, f"watch running (pid {pid})")
+        return res(name, SKIP, "crontab is not installed here (the governor runs inside WSL)")
+    if code != 0:
+        out = ""  # "no crontab for <user>"
+    scheduled = any("core_governor.py watch" in ln and not ln.lstrip().startswith("#")
+                    for ln in out.splitlines())
+    if scheduled and pid:
+        return res(name, OK, f"scheduled in cron and running (pid {pid})")
+    if pid:
+        return res(name, OK, f"watch running (pid {pid}); not in cron (fine if the Windows task starts it)")
+    if scheduled:
+        return res(name, WARN, "in cron but not running (is the cron service started at WSL boot?)",
+                   "sudo service cron start   then: cd ~/9nammon-git && nohup python3 scripts/core_governor.py "
+                   "watch --log ~/lca-governor.log >/dev/null 2>&1 &   (boot setup: deploy/README.md)")
+    return res(name, WARN, "core_governor.py watch is not scheduled at boot and not running",
+               "crontab -e   and add: " + GOVERNOR_CRON + "   (and start cron at WSL boot: deploy/README.md)")
+
+
 # ---------------------------------------------------------------- report
 
 def run_all(run=real_run, http_get=real_http_get, read=real_read, fetch=False,
@@ -357,6 +407,7 @@ def run_all(run=real_run, http_get=real_http_get, read=real_read, fetch=False,
     results.append(check_trained_model(read, data_dir))
     results.append(check_env(read))
     results.append(check_cron(run, read))
+    results.append(check_governor(run, read))
     return results
 
 

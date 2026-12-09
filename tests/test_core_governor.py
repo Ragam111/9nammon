@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import io
+import os
 import subprocess
 import sys
 import time
@@ -148,6 +150,162 @@ class HelperTests(unittest.TestCase):
         for cpus, cpuset in gov.DEFAULT_LIMITS.values():
             self.assertNotIn("0", cpuset.replace("-", ",").split(","))
         self.assertLessEqual(sum(c for c, _ in gov.DEFAULT_LIMITS.values()), 3)
+
+
+class FlakyDocker(FakeDocker):
+    """`docker ps` fails (daemon not up yet, as at boot) for the first `down` calls."""
+
+    def __init__(self, running, down):
+        super().__init__(running)
+        self.down = down
+
+    def _run(self, *args, change=True):
+        if args[0] == "ps" and self.down > 0:
+            self.down -= 1
+            self.calls.append(args)
+            return 1, "Cannot connect to the Docker daemon"
+        return super()._run(*args, change=change)
+
+
+class DockerAbsentTests(unittest.TestCase):
+    def test_backoff_doubles_and_is_capped(self):
+        self.assertEqual([gov.backoff(5, n) for n in (1, 2, 3, 4, 5, 50)], [5, 10, 20, 40, 60, 60])
+        self.assertEqual(gov.backoff(0, 1), 1.0)  # never a busy loop, even with --interval 0
+
+    def test_missing_docker_binary_is_not_a_crash(self):
+        def runner(*a, **k):
+            raise FileNotFoundError("docker")
+        d = gov.Docker(runner=runner)
+        self.assertEqual(d.running(), {})
+        self.assertFalse(d.ok)
+
+    def test_waits_with_backoff_then_caps_when_containers_appear(self):
+        running = {"lca-core-ollama-1": "a1", "lca-core-core-1": "b1", "lca-core-tunnel-1": "c1"}
+        d = FlakyDocker(running, down=4)
+        slept = []
+
+        def sleep(s):
+            slept.append(s)
+            if len([c for c in d.calls if c[0] == "ps"]) > 4:  # docker came up and one round ran
+                raise KeyboardInterrupt
+
+        with mock.patch.object(gov, "load1", return_value=9.0), self.assertRaises(KeyboardInterrupt):
+            gov.watch(policy(sustain=1), d, gov.DEFAULT_LIMITS, gov.PAUSABLE, 5,
+                      sampler=gov.BusySampler(reader=lambda: (0, 0)), clock=lambda: 0, sleep=sleep)
+        # 5 + 10 + 20 + 40 s in 1 s slices while docker was down, then the normal interval
+        self.assertEqual(sum(slept[:-1]), 75)
+        self.assertTrue(all(s <= 1.0 for s in slept[:-1]))
+        self.assertEqual(slept[-1], 5)
+        caps = [c[-1] for c in d.calls if c[0] == "update"]
+        self.assertEqual(sorted(caps), sorted(running))
+        # no pause decided from samples taken while docker was down; one pause once it was up
+        self.assertEqual([c for c in d.calls if c[0] == "pause"], [("pause", "lca-core-ollama-1")])
+
+    def test_recaps_after_docker_comes_back(self):
+        running = {"lca-core-ollama-1": "a1"}
+        d = FlakyDocker(running, down=0)
+        rounds = {"n": 0}
+
+        def sleep(_):
+            rounds["n"] += 1
+            if rounds["n"] == 1:
+                d.down = 1          # the daemon restarts once, same container id
+            if rounds["n"] >= 4:
+                raise KeyboardInterrupt
+
+        with mock.patch.object(gov, "load1", return_value=0.1), self.assertRaises(KeyboardInterrupt):
+            gov.watch(policy(), d, {"lca-core-ollama-1": (1.5, "2-3")}, gov.PAUSABLE, 1,
+                      sampler=gov.BusySampler(reader=lambda: (0, 0)), sleep=sleep)
+        self.assertEqual(len([c for c in d.calls if c[0] == "update"]), 2)
+
+    def test_stop_signal_is_not_held_by_a_long_backoff(self):
+        d = FlakyDocker({}, down=100)
+        handlers = {}
+        slept = []
+
+        def sleep(s):
+            slept.append(s)
+            if len(slept) == 2:
+                handlers[gov.signal.SIGTERM](gov.signal.SIGTERM, None)
+
+        with mock.patch.object(gov.signal, "signal", side_effect=lambda sig, h: handlers.__setitem__(sig, h)):
+            self.assertEqual(gov.watch(policy(), d, gov.DEFAULT_LIMITS, gov.PAUSABLE, 60,
+                                       sampler=gov.BusySampler(reader=lambda: (0, 0)), sleep=sleep), 0)
+        self.assertEqual(len(slept), 2)
+
+
+class LogTests(unittest.TestCase):
+    def test_rotation_keeps_one_old_file_and_bounds_size(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sub" / "gov.log"
+            sink = gov.RotatingLog(str(path), max_bytes=300)
+            for i in range(200):
+                sink.write(f"line {i:04d} " + "x" * 20)
+            self.assertLessEqual(path.stat().st_size, 300)
+            self.assertLessEqual(Path(str(path) + ".1").stat().st_size, 300)
+            self.assertEqual(sorted(p.name for p in path.parent.iterdir()), ["gov.log", "gov.log.1"])
+            self.assertIn("line 0199", path.read_text())
+
+    def test_main_log_option_writes_to_file(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(gov, "watch", side_effect=lambda *a, **k: gov.log("hello") or 0):
+            log = Path(tmp) / "g.log"
+            self.assertEqual(gov.main(["watch", "--once", "--log", str(log),
+                                       "--lock-file", str(Path(tmp) / "g.lock")]), 0)
+            self.assertIn("governor: hello", log.read_text())
+            self.assertIsNone(gov._SINK)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "flock is Linux-only here")
+class LockTests(unittest.TestCase):
+    HOLD = ("import importlib.util,sys,time;"
+            "s=importlib.util.spec_from_file_location('g',sys.argv[1]);g=importlib.util.module_from_spec(s);"
+            "sys.modules['g']=g;s.loader.exec_module(g);fd=g.acquire_lock(sys.argv[2]);print(fd is not None,flush=True);time.sleep(60)")
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.lock = str(Path(self.tmp.name) / "state" / "lca" / "core-governor.lock")
+        self.holder = subprocess.Popen([sys.executable, "-c", self.HOLD, str(ROOT / "scripts" / "core_governor.py"),
+                                        self.lock], stdout=subprocess.PIPE, text=True)
+        self.assertEqual(self.holder.stdout.readline().strip(), "True")
+
+    def tearDown(self):
+        if self.holder.poll() is None:
+            self.holder.kill()
+        self.holder.wait()
+        self.holder.stdout.close()
+        self.tmp.cleanup()
+
+    def test_second_watch_exits_zero_without_touching_docker(self):
+        self.assertIsNone(gov.acquire_lock(self.lock))
+        self.assertEqual(gov.lock_holder(self.lock), str(self.holder.pid))
+        out = io.StringIO()
+        with mock.patch.object(gov, "watch") as w, mock.patch("sys.stdout", out):
+            self.assertEqual(gov.main(["watch", "--lock-file", self.lock]), 0)
+        w.assert_not_called()
+        self.assertIn(f"another watch is already running (pid {self.holder.pid}", out.getvalue())
+
+    def test_stale_lock_after_kill_is_reclaimed(self):
+        self.holder.kill()
+        self.holder.wait()
+        self.assertTrue(Path(self.lock).exists())     # the file stays behind ...
+        fd = gov.acquire_lock(self.lock)               # ... but its lock died with the process
+        self.assertIsNotNone(fd)
+        try:
+            self.assertEqual(gov.lock_holder(self.lock), str(os.getpid()))
+        finally:
+            os.close(fd)
+
+    def test_default_lock_path_uses_xdg_state_home(self):
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": "/x/state"}):
+            self.assertEqual(gov.default_lock_path(), "/x/state/lca/core-governor.lock")
+        env = {k: v for k, v in os.environ.items() if k != "XDG_STATE_HOME"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(gov.default_lock_path(),
+                             os.path.join(os.path.expanduser("~"), ".local", "state", "lca", "core-governor.lock"))
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "process groups and affinity are Linux-only here")

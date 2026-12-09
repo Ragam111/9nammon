@@ -3,8 +3,11 @@
 import importlib.util
 import io
 import json
+import os
+import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("doctor", ROOT / "scripts" / "doctor.py")
@@ -59,6 +62,9 @@ ENV_FULL = "".join(f"{n}=v\n" for n in doc.env_names(ENV_EXAMPLE)).replace(
     "TUNNEL_TOKEN=v", f"TUNNEL_TOKEN={SECRET}")
 CRON = ("5 15 * * 3 cd ~/9nammon-git && python3 scripts/quota_rollover.py\n"
         "0 15 * * 3 cd ~/9nammon-git && python3 scripts/model_refresh.py weekly --apply\n")
+GOV_CRON = "@reboot cd ~/9nammon-git && python3 scripts/core_governor.py watch --log ~/lca-governor.log\n"
+GOV_ALIVE = {"lca/core-governor.lock": "4242\n",
+             "/proc/4242/cmdline": "python3\0scripts/core_governor.py\0watch\0--log\0/home/u/lca-governor.log\0"}
 
 
 class GitTests(unittest.TestCase):
@@ -255,12 +261,64 @@ class CronTests(unittest.TestCase):
         self.assertEqual(doc.check_cron(fake_run({}), fake_read({}))["status"], "skip")
 
 
+class GovernorTests(unittest.TestCase):
+    def test_scheduled_and_running_ok(self):
+        r = doc.check_governor(fake_run({"crontab": (0, CRON + GOV_CRON)}), fake_read(GOV_ALIVE))
+        self.assertEqual(r["status"], "ok")
+        self.assertIn("4242", r["detail"])
+
+    def test_neither_scheduled_nor_running_warns_with_crontab_line(self):
+        for code, out in ((0, CRON), (1, "")):
+            r = doc.check_governor(fake_run({"crontab": (code, out)}), fake_read({}))
+            self.assertEqual(r["status"], "warn")
+            self.assertIn("crontab -e   and add: " + GOV_CRON.strip(), r["fix"])
+
+    def test_running_without_cron_is_ok(self):  # e.g. started by the Windows scheduled task
+        r = doc.check_governor(fake_run({"crontab": (0, CRON)}), fake_read(GOV_ALIVE))
+        self.assertEqual(r["status"], "ok")
+
+    def test_scheduled_but_not_running_warns(self):
+        r = doc.check_governor(fake_run({"crontab": (0, CRON + GOV_CRON)}), fake_read({}))
+        self.assertEqual(r["status"], "warn")
+        self.assertIn("service cron start", r["fix"])
+
+    def test_commented_line_and_stale_pid_count_as_missing(self):
+        stale = {"lca/core-governor.lock": "4242\n", "/proc/4242/cmdline": "bash\0-l\0"}
+        r = doc.check_governor(fake_run({"crontab": (0, "#" + GOV_CRON)}), fake_read(stale))
+        self.assertEqual(r["status"], "warn")
+        self.assertIn("not scheduled", r["detail"])
+        self.assertIsNone(doc.governor_pid(fake_read({"lca/core-governor.lock": "junk"})))
+
+    def test_skip_without_crontab(self):
+        self.assertEqual(doc.check_governor(fake_run({}), fake_read({}))["status"], "skip")
+        self.assertEqual(doc.check_governor(fake_run({}), fake_read(GOV_ALIVE))["status"], "ok")
+
+    def test_lock_path_matches_the_governor(self):
+        spec = importlib.util.spec_from_file_location("core_governor_for_doctor", ROOT / "scripts" / "core_governor.py")
+        gov = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = gov
+        spec.loader.exec_module(gov)
+        for env in ({"XDG_STATE_HOME": "/x/state"}, {}):
+            base = {k: v for k, v in os.environ.items() if k != "XDG_STATE_HOME"}
+            with mock.patch.dict(os.environ, {**base, **env}, clear=True):
+                self.assertEqual(doc.governor_lock_path(), gov.default_lock_path())
+        self.assertEqual(doc.governor_lock_path({"XDG_STATE_HOME": "/s"}), "/s/lca/core-governor.lock")
+
+    def test_doctor_reads_only(self):
+        # the check is given only run (crontab -l) and read: it never takes the lock or writes
+        calls = []
+        base = fake_run({"crontab": (0, CRON)})
+        doc.check_governor(lambda argv: calls.append(argv) or base(argv), fake_read({}))
+        self.assertEqual(calls, [["crontab", "-l"]])
+
+
 class MainTests(unittest.TestCase):
     TABLE = {"rev-parse": (0, "main\n"), "rev-list": (0, "0\n"), "docker info": (0, "27"),
-             " ps ": (0, PS_LINES), "ollama list": (0, OLLAMA), "crontab": (0, CRON)}
+             " ps ": (0, PS_LINES), "ollama list": (0, OLLAMA), "crontab": (0, CRON + GOV_CRON)}
 
     def files(self, **extra):
-        return fake_read({"/proc/meminfo": MEM, ".env.example": ENV_EXAMPLE, "core/.env": ENV_FULL, **extra})
+        return fake_read({"/proc/meminfo": MEM, ".env.example": ENV_EXAMPLE, "core/.env": ENV_FULL,
+                          **GOV_ALIVE, **extra})
 
     def test_all_ok_json(self):
         out = io.StringIO()
@@ -269,7 +327,7 @@ class MainTests(unittest.TestCase):
         self.assertEqual(code, 0)
         data = json.loads(out.getvalue())
         self.assertTrue(data["ok"])
-        self.assertEqual(len(data["checks"]), 9)
+        self.assertEqual(len(data["checks"]), 10)
         self.assertEqual({c["status"] for c in data["checks"]}, {"ok"})
         self.assertNotIn(SECRET, out.getvalue())
 

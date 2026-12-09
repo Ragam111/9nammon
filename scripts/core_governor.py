@@ -14,6 +14,9 @@ Two modes, standard library only, no shell:
     # Remove the runtime CPU caps again
     python3 scripts/core_governor.py reset
 
+    # At boot (WSL cron @reboot or a Windows Scheduled Task; see deploy/README.md)
+    python3 scripts/core_governor.py watch --log ~/lca-governor.log
+
 What `watch` does:
 1. Caps each pod container at runtime with `docker update --cpus/--cpuset-cpus` (Ollama
    1.5 CPUs on cores 2-3, core 0.5 on core 1, tunnel 0.25 on core 1). Core 0 stays free for
@@ -25,6 +28,14 @@ What `watch` does:
    mark, or after --max-pause seconds at most so a chat never waits forever.
 3. Never pauses core or the tunnel: core must keep answering /healthz.
 4. On Ctrl+C or SIGTERM it unpauses everything it paused.
+5. Only one `watch` runs at a time: it holds an flock on
+   ${XDG_STATE_HOME:-~/.local/state}/lca/core-governor.lock (the file holds its pid). A second
+   `watch` (cron @reboot plus the scheduled task, or a manual one) says so and exits 0. The
+   kernel drops the lock when the process dies, so a killed governor never blocks the next one.
+6. When Docker is not up yet (at boot) or stops answering, it retries with backoff (up to
+   60 s between tries) and caps the containers once they appear. It never exits for that.
+7. `--log FILE` writes the log there instead of stdout, rotated at 1 MB with one old copy
+   (FILE.1), so at most about 2 MB stays on disk.
 
 What `run` does: starts the command with nice 19 and the given CPU affinity, then SIGSTOPs its
 whole process group while the host is over the high mark and SIGCONTs it under the low mark.
@@ -37,6 +48,7 @@ with `watch`, which caps and pauses the containers themselves.
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import shutil
 import signal
@@ -58,8 +70,86 @@ PAUSABLE = ("lca-core-ollama-1",)
 NEVER_PAUSE = ("lca-core-core-1", "lca-core-tunnel-1")
 
 
+LOG_MAX_BYTES = 1024 * 1024   # --log rotates at this size and keeps one old copy (FILE.1)
+MAX_BACKOFF_S = 60.0          # longest wait between tries while Docker does not answer
+
+
+class RotatingLog:
+    """Append lines to a file; at max_bytes move it to FILE.1 (replacing the old one) and start over."""
+
+    def __init__(self, path: str, max_bytes: int = LOG_MAX_BYTES):
+        self.path = os.path.expanduser(path)
+        self.max_bytes = max_bytes
+        parent = os.path.dirname(self.path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+
+    def write(self, line: str) -> None:
+        data = (line + "\n").encode("utf-8", "replace")
+        try:
+            size = os.path.getsize(self.path)
+        except OSError:
+            size = 0
+        if size and size + len(data) > self.max_bytes:
+            os.replace(self.path, self.path + ".1")
+        with open(self.path, "ab") as f:
+            f.write(data)
+
+
+_SINK: RotatingLog | None = None
+
+
 def log(msg: str) -> None:
-    print(f"{time.strftime('%H:%M:%S')} governor: {msg}", flush=True)
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S' if _SINK else '%H:%M:%S')} governor: {msg}"
+    if _SINK is not None:
+        try:
+            _SINK.write(line)
+            return
+        except OSError:
+            pass  # disk full or file gone: fall back to stdout rather than die
+    print(line, flush=True)
+
+
+# ---------------------------------------------------------------- single instance
+def default_lock_path() -> str:
+    """Same path as scripts/doctor.py governor_lock_path() (tested)."""
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(base, "lca", "core-governor.lock")
+
+
+def acquire_lock(path: str) -> int | None:
+    """Hold an exclusive flock on path and write our pid there. None when another process holds it.
+
+    The fd stays open for the life of the process; the kernel drops the lock when the process
+    exits or is killed, so a stale file from a crash never blocks the next run.
+    Where fcntl does not exist (Windows Python) there is no lock and this returns -1.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        return -1
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)  # no O_TRUNC: the holder's pid stays readable
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        os.close(fd)
+        if exc.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
+            return None
+        raise
+    os.ftruncate(fd, 0)
+    os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+    return fd
+
+
+def lock_holder(path: str) -> str:
+    try:
+        with open(path, encoding="ascii", errors="replace") as f:
+            return f.read().strip() or "?"
+    except OSError:
+        return "?"
 
 
 # ---------------------------------------------------------------- measurements
@@ -150,6 +240,8 @@ class Docker:
     def __init__(self, dry_run: bool = False, runner=subprocess.run):
         self.dry_run = dry_run
         self.runner = runner
+        self.ok = True
+        self.error = ""
 
     def _run(self, *args: str, change: bool = True) -> tuple[int, str]:
         cmd = ["docker", *args]
@@ -163,9 +255,11 @@ class Docker:
         return p.returncode, (p.stdout or "").strip() or (p.stderr or "").strip()
 
     def running(self) -> dict[str, str]:
-        """name -> container id, for running containers."""
+        """name -> container id, for running containers. Sets self.ok to whether Docker answered."""
         code, out = self._run("ps", "--format", "{{.Names}} {{.ID}}", change=False)
+        self.ok = code == 0
         if code != 0:
+            self.error = out[:120]
             return {}
         return dict(line.split(" ", 1) for line in out.splitlines() if " " in line)
 
@@ -221,6 +315,11 @@ def parse_limits(items: list[str]) -> dict[str, tuple[float, str]]:
 
 
 # ---------------------------------------------------------------- watch mode
+def backoff(interval: float, failures: int, cap: float = MAX_BACKOFF_S) -> float:
+    """Seconds to wait after `failures` Docker failures in a row: interval doubled each time, at most cap."""
+    return min(cap, max(interval, 1.0) * (2 ** min(failures - 1, 10)))
+
+
 def watch(policy: Policy, docker: Docker, limits: dict, pausable: tuple[str, ...], interval: float,
           once: bool = False, sampler: BusySampler | None = None, clock=time.monotonic, sleep=time.sleep) -> int:
     sampler = sampler or BusySampler()
@@ -238,9 +337,27 @@ def watch(policy: Policy, docker: Docker, limits: dict, pausable: tuple[str, ...
     log(f"watching: pause {', '.join(pausable)} above load {policy.high_load} or {policy.high_busy}% busy "
         f"({policy.sustain} samples), resume below {policy.low_load} / {policy.low_busy}%, max pause "
         f"{policy.max_pause_s:.0f}s, {NCPU} CPUs")
+    failures = 0
     try:
         while not stop["now"]:
             running = docker.running()
+            if not getattr(docker, "ok", True):
+                # Docker is not up yet (boot) or went away: wait longer each time, keep going.
+                failures += 1
+                wait = backoff(interval, failures)
+                if failures == 1 or wait < MAX_BACKOFF_S or failures % 10 == 0:
+                    log(f"docker does not answer ({docker.error or 'no output'}); retry in {wait:.0f}s")
+                if once:
+                    break
+                left = wait
+                while left > 0 and not stop["now"]:  # 1 s slices so SIGTERM is not held up to 60 s
+                    sleep(min(1.0, left))
+                    left -= 1.0
+                continue
+            if failures:
+                log(f"docker answers again after {failures} failed tries; re-applying caps")
+                failures = 0
+                capped.clear()  # the daemon may have restarted: cheap and idempotent to cap again
             for name, (cpus, cpuset) in limits.items():
                 cid = running.get(name)
                 if cid and capped.get(name) != cid and docker.limit(name, cpus, cpuset):
@@ -336,6 +453,7 @@ def build_policy(a: argparse.Namespace) -> Policy:
 
 
 def main(argv: list[str] | None = None) -> int:
+    global _SINK
     defaults = Policy()
     ap = argparse.ArgumentParser(description="CPU caps, core pinning and load-based pausing for the i3 host")
     sub = ap.add_subparsers(dest="mode", required=True)
@@ -356,6 +474,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="also pause this container under load (core and tunnel are refused)")
     w.add_argument("--dry-run", action="store_true", help="print docker changes instead of making them")
     w.add_argument("--once", action="store_true", help="one sample, then exit")
+    w.add_argument("--log", metavar="FILE", help=f"log to FILE instead of stdout, rotated at "
+                   f"{LOG_MAX_BYTES // 1024} KB with one old copy (FILE.1)")
+    w.add_argument("--lock-file", metavar="FILE", default=None,
+                   help="single-instance lock (default ${XDG_STATE_HOME:-~/.local/state}/lca/core-governor.lock)")
     r = sub.choices["run"]
     r.add_argument("--cpus", default="1-3", help="CPU affinity for the command (default 1-3: keep core 0 free)")
     r.add_argument("cmd", nargs=argparse.REMAINDER, help="-- then the command")
@@ -373,12 +495,38 @@ def main(argv: list[str] | None = None) -> int:
             bad = [n for n in pausable if n in NEVER_PAUSE]
             if bad:
                 raise ValueError(f"never pause {', '.join(bad)}: core must keep answering /healthz")
-            return watch(policy, Docker(a.dry_run), parse_limits(a.limit), pausable, a.interval, a.once)
+            limits = parse_limits(a.limit)
+            if a.log:
+                try:
+                    _SINK = RotatingLog(a.log)
+                except OSError as exc:
+                    print(f"governor: cannot write the log {a.log}: {exc}", file=sys.stderr)
+                    return 1
+            fd = -1
+            if not a.dry_run:  # a dry run changes nothing, so it may run beside the real one
+                lock = os.path.expanduser(a.lock_file or default_lock_path())
+                try:
+                    fd = acquire_lock(lock)
+                except OSError as exc:
+                    log(f"cannot use the lock file {lock}: {exc}")
+                    return 1
+                if fd is None:
+                    log(f"another watch is already running (pid {lock_holder(lock)}, lock {lock}); exiting")
+                    return 0
+                if fd == -1:
+                    log("no fcntl here: running without the single-instance lock")
+            try:
+                return watch(policy, Docker(a.dry_run), limits, pausable, a.interval, a.once)
+            finally:
+                if fd >= 0:
+                    os.close(fd)  # releases the lock (the kernel also does this when the process dies)
         cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
         return run(policy, cmd, a.cpus, a.interval)
     except ValueError as exc:
         print(f"governor: {exc}", file=sys.stderr)
         return 2
+    finally:
+        _SINK = None
 
 
 if __name__ == "__main__":

@@ -66,6 +66,8 @@ python3 scripts/doctor.py --json     # one JSON object
 | `[WARN] data/models.json: ... invalid` | `python3 scripts/model_refresh.py rollback --apply` |
 | `[FAIL] deploy/core/.env: TUNNEL_TOKEN missing or empty` | Edit `deploy/core/.env`, then `python3 scripts/fix_core_env.py` |
 | `[WARN] cron jobs: no cron line for ...` | `crontab -e` and add the line printed after `fix:` |
+| `[WARN] core governor: ... not scheduled at boot and not running` | `crontab -e` and add the `@reboot` line printed after `fix:`, or register the Windows task (see "Start the governor at boot") |
+| `[WARN] core governor: in cron but not running` | Start cron at WSL boot (`/etc/wsl.conf`, see "Start the governor at boot"), or register the Windows task |
 
 ## Public hub (Domain A)
 
@@ -172,6 +174,66 @@ python3 scripts/core_governor.py watch             # leave it running; Ctrl+C un
 
   The command runs at nice 19 on cores 1–3 and is stopped (SIGSTOP) while the host is hot. This works only for processes on this machine. Work inside a container, such as `docker build` or `docker compose exec ollama ollama pull`, is guarded by `watch`. The governor refuses to pull any model other than `qwen2.5-coder:1.5b` or `0.5b`.
 - **Effect on chat.** With Ollama capped at 1.5 CPUs, replies are a little slower. A pause longer than the gateway's model timeout (95 s) ends that chat with a normal error.
+
+#### Start the governor at boot
+
+Use one or both of the two ways below. Only one governor runs at a time: `watch` holds a lock
+(`${XDG_STATE_HOME:-~/.local/state}/lca/core-governor.lock`, it holds the pid), so a second copy
+prints `another watch is already running` and exits 0. A killed governor leaves no stale lock.
+At boot Docker is often not up yet: `watch` waits (1 s, 2 s, 4 s ... then every 60 s) and caps
+the containers when they appear. `--log FILE` keeps at most 1 MB in `FILE` plus one old
+`FILE.1`.
+
+WSL starts only when something starts it (a terminal, `wsl.exe`, or Docker Desktop's WSL
+integration), and it stops a distro shortly after the last Windows-side `wsl.exe` closes, which
+also ends processes cron started. The Windows task keeps its `wsl.exe` open, so it both starts
+Ubuntu at log on and keeps it running. Cron alone covers the times you already have WSL open.
+
+**A. WSL cron `@reboot`.**
+
+1. In WSL, make cron start with the distro. Edit the file as root (`sudo nano /etc/wsl.conf`)
+   and add this section (if there is already a `[boot]` section, add only the `command` line to it):
+
+   ```ini
+   [boot]
+   command = service cron start
+   ```
+
+   If `[boot]` already has `systemd=true`, skip this step: systemd starts cron itself
+   (check with `systemctl is-active cron`). The `[boot]` section needs the Microsoft Store
+   version of WSL (Windows 10 too; `wsl --version` prints a version when you have it,
+   `wsl --update` installs it). Then in PowerShell: `wsl --shutdown`, and open WSL again.
+   Check: `service cron status` says cron is running. If cron is missing: `sudo apt install cron`.
+2. `crontab -e` and add:
+
+   ```bash
+   @reboot cd ~/9nammon-git && python3 scripts/core_governor.py watch --log ~/lca-governor.log
+   ```
+
+   Cron's PATH is `/usr/bin:/bin`; `python3` and Docker Desktop's `docker` are in `/usr/bin`.
+3. Check: `python3 scripts/doctor.py` shows `[OK  ] core governor`, and
+   `tail ~/lca-governor.log` shows `watching: ...`.
+
+**B. Windows Scheduled Task** (`deploy/windows/lca-governor-task.xml`). It runs at your log on
+(after 1 minute), as you, only while you are logged on, without admin rights or a stored
+password. It ignores a second start while running, has no time limit, and Task Scheduler
+retries a failed start 3 times, 1 minute apart. In PowerShell, from the checkout:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\install-governor-task.ps1 -Distro Ubuntu
+```
+
+```powershell
+Start-ScheduledTask -TaskName "LCA Core Governor"
+```
+
+`-Distro` is the name `wsl.exe -l -v` lists (default `Ubuntu`). The task runs
+`wsl.exe -d Ubuntu -- bash -lc "cd ~/9nammon-git && python3 scripts/core_governor.py watch --log ~/lca-governor.log"`;
+a console window for it stays open while it runs (closing it stops the governor). Remove it:
+
+```powershell
+Unregister-ScheduledTask -TaskName "LCA Core Governor" -Confirm:$false
+```
 
 ### Long jobs over large inputs: `scripts/lca_longrun.py`
 
