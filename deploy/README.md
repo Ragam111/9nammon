@@ -375,3 +375,14 @@ the Access bypass (`deploy/cloudflare/ZERO_TRUST.md` 6.1).
 
 Logs: `docker compose logs -f core tunnel`. Update: `git pull`, then step 4 again.
 Stop: `docker compose down` (the data folder and the `ollama` model volume stay).
+
+Graceful stop: on SIGTERM (`docker compose stop`/`down`/`restart`, or `up -d` recreating core in
+`scripts/deploy_core.sh` and `scripts/watchdog_core.sh`) the gateway stops taking new work (503
+`draining` with `Retry-After`, `/healthz` 503 `draining`), lets running requests such as a streamed
+chat finish for up to 100 s, flushes the audit log and exits 0 (`LCA_STOP_DRAIN_S`, 0-105, changes
+the 100 s for a gateway run outside compose; compose does not pass it through).
+`stop_grace_period: 110s` on core makes Docker wait that long before SIGKILL, so a stop or restart
+can now take up to ~2 minutes when a chat is running. Ctrl+C twice ends the drain at once.
+The tunnel keeps Docker's default 10 s grace: when compose stops it before core (it depends on
+core), chats going through it can still be cut there.
+`LCA_OLLAMA_KEEP_ALIVE` (e.g. `2h`) in `core/.env` is sent with each chat to keep the model loaded.

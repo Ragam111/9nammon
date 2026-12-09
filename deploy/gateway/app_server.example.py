@@ -76,6 +76,13 @@ What it does, per request:
    and ``POST /api/account/usage`` (one key's history) read it. Operators top up with
    ``scripts/wallet_topup.py``. 0 (the default) keeps credit off.
 
+12. Graceful stop. SIGTERM (``docker stop``, ``docker compose up -d`` recreating core) or SIGINT
+   starts a drain: new requests get 503 ``draining`` with ``Retry-After`` and ``/healthz`` answers
+   503 ``{"status": "draining"}``, while requests already running (a streamed ``/api/chat``) get up
+   to ``DRAIN_ON_STOP_S`` (100 s, ``LCA_STOP_DRAIN_S`` 0-105) to finish. Then the listener stops,
+   the audit log is flushed and the process exits 0. A second signal ends the drain at once.
+   compose gives core ``stop_grace_period: 110s``, so Docker's SIGKILL comes after the drain.
+
 Sessions live in memory: restarting the gateway asks people for their key again.
 """
 
@@ -91,6 +98,7 @@ import mimetypes
 import os
 import secrets
 import select
+import signal
 import socket
 import sqlite3
 import sys
@@ -170,6 +178,13 @@ CHAT_NUM_CTX = 8192           # one size for every tier, so Ollama never reloads
 CHAT_MAX_TOKENS = 600         # ~10 tok/s on the i3: the answer ends well before Cloudflare's 100 s
 STUCK_SLOT_S = 150            # a chat holding the slot longer than this is stuck (model timeout is 95 s)
 SOCKET_TIMEOUT_S = 30         # slow or half-open clients lose their thread after this
+# Graceful stop: in-flight requests get this long after SIGTERM/SIGINT. A chat ends inside
+# Cloudflare's 100 s, so 100 s lets a reply that just started finish.
+DRAIN_ON_STOP_S = 100.0
+# LCA_STOP_DRAIN_S is clamped to 0..this: under compose's stop_grace_period (110s) so the cleanup
+# (audit flush) always runs before Docker sends SIGKILL.
+DRAIN_ON_STOP_MAX_S = 105.0
+DRAIN_RETRY_AFTER_S = 10      # Retry-After on the 503 a new request gets while the gateway drains
 
 PAGE_CSP = ("default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
             "frame-ancestors 'none'; base-uri 'none'")
@@ -421,6 +436,38 @@ class Gateway:
         self.tunnel_metrics = (self.env.get("LCA_TUNNEL_METRICS") or "").strip()
         self._public_health: tuple[float, int, str] | None = None
         self._public_health_lock = threading.Lock()
+        # Graceful stop: set on SIGTERM/SIGINT; requests in _route are counted so the drain
+        # knows when the last one (a streamed chat) has finished.
+        self.draining = threading.Event()
+        self._inflight = 0
+        self._inflight_cond = threading.Condition()
+
+    @property
+    def inflight(self) -> int:
+        with self._inflight_cond:
+            return self._inflight
+
+    def request_started(self) -> None:
+        with self._inflight_cond:
+            self._inflight += 1
+
+    def request_finished(self) -> None:
+        with self._inflight_cond:
+            self._inflight -= 1
+            if self._inflight <= 0:
+                self._inflight_cond.notify_all()
+
+    def wait_idle(self, timeout_s: float, stop_now: threading.Event | None = None) -> bool:
+        """Wait until no request is in flight. False when ``timeout_s`` passed first or
+        ``stop_now`` was set (a second signal) while requests were still running."""
+        deadline = time.monotonic() + max(0.0, timeout_s)
+        with self._inflight_cond:
+            while self._inflight > 0:
+                left = deadline - time.monotonic()
+                if left <= 0 or (stop_now is not None and stop_now.is_set()):
+                    return False
+                self._inflight_cond.wait(min(left, 0.2))   # short slices: stop_now is polled
+            return True
 
     def refresh_models(self) -> None:
         """Offer the operator's trained model (app/trained_model, data/models.json) next to the
@@ -445,6 +492,8 @@ class Gateway:
 
     def public_health(self) -> tuple[int, dict]:
         """Status word only, cached: anyone on the internet may call this."""
+        if self.draining.is_set():
+            return 503, {"status": "draining"}
         now = time.monotonic()
         with self._public_health_lock:
             cached = self._public_health
@@ -454,6 +503,8 @@ class Gateway:
         return cached[1], {"status": cached[2]}
 
     def health(self) -> tuple[int, dict]:
+        if self.draining.is_set():   # stopping: nothing should route new work here
+            return 503, {"status": "draining", "in_flight": self.inflight}
         store = org_store.store_health(self.project_root)
         store_state = {"backup": "backup", "unreadable": "unreadable"}.get(store["source"], "ok")
         now = time.monotonic()
@@ -525,7 +576,11 @@ def make_handler(gw: Gateway):
             self.send_header("Content-Length", str(len(body)))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "same-origin")
-            for k, v in {**getattr(self, "_cors", {}), **(extra or {})}.items():
+            extra = dict(extra or {})
+            if gw.draining.is_set():   # stopping: no keep-alive, the next request would be refused
+                self.close_connection = True
+                extra.setdefault("Connection", "close")
+            for k, v in {**getattr(self, "_cors", {}), **extra}.items():
                 self.send_header(k, v)
             self.end_headers()
             if self.command != "HEAD":
@@ -1358,6 +1413,9 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             query = {k: v[-1] for k, v in urllib.parse.parse_qs(parts.query).items()}
             method = self.command
             self._cors = self._cors_headers(path)
+            if gw.draining.is_set() and path not in (HEALTH_PATH, PUBLIC_HEALTH_PATH):
+                return self._json(503, {"error": "draining", "retry_after": DRAIN_RETRY_AFTER_S},
+                                  {"Retry-After": str(DRAIN_RETRY_AFTER_S)})
             if method == "OPTIONS" and path.startswith("/api/") and self._cross_origin():
                 return self._preflight(path)
             if self._cross_origin() and path.startswith("/api/") and not self._cors:
@@ -1437,17 +1495,28 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                 return self._redirect("/access")
             return self._static(path)
 
+        def _serve(self):
+            """One request, counted while it runs so a graceful stop can wait for it. Idle
+            keep-alive connections are not counted: they hold no work."""
+            gw.request_started()
+            try:
+                self._route()
+            finally:
+                if gw.draining.is_set():
+                    self.close_connection = True
+                gw.request_finished()
+
         def do_GET(self):
-            self._route()
+            self._serve()
 
         def do_HEAD(self):
-            self._route()
+            self._serve()
 
         def do_POST(self):
-            self._route()
+            self._serve()
 
         def do_OPTIONS(self):
-            self._route()
+            self._serve()
 
         def _not_allowed(self):
             self.close_connection = True  # the body, if any, is never read
@@ -1466,6 +1535,69 @@ def default_data_dir() -> Path:
 
 class GatewayServer(BoundedWorkersMixIn, HTTPServer):
     """The HTTP server with a fixed worker pool (F4): at most ``LCA_MAX_WORKERS`` handler threads."""
+
+
+def stop_drain_s(env) -> float:
+    """``LCA_STOP_DRAIN_S`` clamped to 0..DRAIN_ON_STOP_MAX_S; unset or bad means DRAIN_ON_STOP_S."""
+    try:
+        value = float((env.get("LCA_STOP_DRAIN_S") or "").strip() or DRAIN_ON_STOP_S)
+    except ValueError:
+        return DRAIN_ON_STOP_S
+    if not math.isfinite(value):
+        return DRAIN_ON_STOP_S
+    return max(0.0, min(value, DRAIN_ON_STOP_MAX_S))
+
+
+class GracefulStop:
+    """SIGTERM/SIGINT handler: drain, then stop ``serve_forever`` from another thread.
+
+    The handler runs on the main thread, which is inside ``serve_forever``. ``server.shutdown()``
+    waits for that loop to end, so calling it here would deadlock; it is called from a helper
+    thread once in-flight requests finish or ``drain_s`` passes. The listener keeps accepting
+    meanwhile so new callers get a quick 503 instead of a hung connection. A second signal ends
+    the drain at once. ``main`` then closes the server and flushes the audit log."""
+
+    def __init__(self, gw: Gateway, server, drain_s: float):
+        self.gw = gw
+        self.server = server
+        self.drain_s = drain_s
+        self.stop_now = threading.Event()
+        self.started = False
+        self.drained: bool | None = None   # True: all finished; False: deadline or second signal
+        self.thread: threading.Thread | None = None
+
+    def install(self) -> None:
+        for name in ("SIGTERM", "SIGINT"):
+            sig = getattr(signal, name, None)
+            if sig is not None:
+                signal.signal(sig, self)
+
+    def __call__(self, signum=None, frame=None) -> None:
+        # No locks and no blocking: this can interrupt any code on the main thread.
+        if self.started:
+            self.stop_now.set()
+            return
+        self.started = True
+        self.gw.draining.set()
+        self.thread = threading.Thread(target=self._drain, name="lca-graceful-stop", daemon=True)
+        self.thread.start()
+
+    def _drain(self) -> None:
+        start = time.monotonic()
+        print(f"app_server: stopping; draining {self.gw.inflight} request(s) for up to {self.drain_s:g} s",
+              file=sys.stderr)
+        self.drained = self.gw.wait_idle(self.drain_s, self.stop_now)
+        took = time.monotonic() - start
+        if self.drained:
+            msg = f"graceful stop: drained in {took:.1f} s"
+        else:
+            msg = f"graceful stop: {self.gw.inflight} request(s) still running after {took:.1f} s; stopping anyway"
+        print(f"app_server: {msg}", file=sys.stderr)
+        try:
+            self.gw.audit.write("info" if self.drained else "warn", msg)
+        except Exception:  # noqa: BLE001 — the stop must go on
+            pass
+        self.server.shutdown()
 
 
 def build_server(gw: Gateway, host: str = "127.0.0.1", port: int = DASHBOARD_PORT) -> GatewayServer:
@@ -1495,7 +1627,8 @@ def main(argv=None) -> int:
         print(f"app_server: key store not ready ({type(exc).__name__}); /healthz will say so", file=sys.stderr)
     if org_store.bootstrap_needed(gw.project_root):
         print("app_server: no users yet; create the CEO and a key in the console first", file=sys.stderr)
-    print(f"app_server on http://{a.host}:{a.port}  keys from {gw.project_root / 'data' / 'lca.db'}",
+    GracefulStop(gw, server, stop_drain_s(gw.env)).install()
+    print(f"app_server on http://{a.host}:{server.server_address[1]}  keys from {gw.project_root / 'data' / 'lca.db'}",
           file=sys.stderr)
     try:
         server.serve_forever()
