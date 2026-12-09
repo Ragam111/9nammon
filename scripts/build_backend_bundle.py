@@ -1,0 +1,436 @@
+#!/usr/bin/env python3
+"""Build a LOCAL-ONLY backend.zip: the Domain B core pod + operator scripts + Agent HQ.
+
+    python3 scripts/build_backend_bundle.py                 # -> dist/backend-<shortsha>.zip
+    python3 scripts/build_backend_bundle.py --out PATH.zip
+    python3 scripts/build_backend_bundle.py --dry-run       # list files, sizes, total; write nothing
+    python3 scripts/build_backend_bundle.py --allow-dirty   # bundle working-tree edits anyway
+    python3 scripts/build_backend_bundle.py verify ZIP      # recheck every hash in MANIFEST.json
+
+For copying onto the operator's own PC only. It is not wired into CI or GitHub releases.
+Standard library only; runs with the WSL or the Windows python.
+
+Safety:
+- Only files `git ls-files` lists are candidates, so untracked .env files, data and state
+  never get in. With a clean tree the bytes come from the Git blobs (no CRLF from a Windows
+  checkout), so the same commit always gives the same zip and the same sha256.
+- Hard exclusions apply whatever the include list says (.env, *.db, keys, data/, state/ ...);
+  each skipped file is printed with the reason.
+- The exact set of files to be zipped goes through scripts/scan_secrets.py. Any finding
+  stops the build; only file:line and the rule name are printed, never the matched text.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import fnmatch
+import hashlib
+import importlib.util
+import io
+import json
+import subprocess
+import sys
+import zipfile
+from pathlib import Path, PurePosixPath
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+FIXED_TIME = (1980, 1, 1, 0, 0, 0)  # zip's earliest date: fixed, so the bytes never change
+MANIFEST = "MANIFEST.json"
+README = "BUNDLE_README.md"
+GENERATED = (MANIFEST, README)
+
+# Everything deploy/core/Dockerfile COPYs (the image needs nothing else; psutil and
+# cryptography are pip-installed inline there, so no requirements.txt and no migrations).
+IMAGE_FILES = ["org_store.py", "lca_gateway.py", "local_coder.py", "VERSION"]
+IMAGE_DIRS = ["app/", "lca_core/", "local_dashboard/web/"]
+
+REQUIRED_DIRS = [
+    "deploy/core/",        # compose.yml, Dockerfile, Dockerfile.dockerignore, .env.example, wslconfig.example
+    "deploy/gateway/",     # app_server.example.py (COPY'd into the image as app_server.py)
+    "deploy/cloudflare/",  # ZERO_TRUST.md: which paths bypass Access
+    "deploy/cloudflared/", # config.example.yml for the tunnel
+    "tools/agent-dashboard/",  # Agent HQ on 127.0.0.1:8430 (state/ and __pycache__ excluded below)
+    *IMAGE_DIRS,
+]
+REQUIRED_FILES = [
+    "deploy/README.md", "deploy/CICD.md",
+    "deploy/BACKUP.md",    # what scripts/backup_data.sh and app/backup.py do
+    "CLAUDE.md",
+    *IMAGE_FILES,
+    *(f"scripts/{n}" for n in (
+        "core_governor.py", "customer_kit.py", "model_refresh.py", "lca_longrun.py",
+        "deploy_core.sh", "watchdog_core.sh", "doctor.py", "smoke_core_image.sh",
+        "backup_data.sh", "fix_core_env.py", "quota_rollover.py", "account_plan.py",
+        "wallet_topup.py", "check_edge.py", "check_domain_boundary.py", "scan_secrets.py",
+        "update_checkout.py",
+        "build_backend_bundle.py",  # so the operator can run `verify` on the PC
+    )),
+]
+OPTIONAL_GLOBS = ["README*", "LICENSE*"]  # top level only; LICENSE may not exist
+
+# Never bundled, even when inside an included directory.
+EXCLUDED_DIRS = {"apps", "tests", "node_modules", "__pycache__", ".git"}
+
+SOURCE_EXTS = {".py", ".sh", ".md", ".js", ".ts", ".ps1"}
+
+
+def excluded_reason(rel: str) -> str | None:
+    """Why a path may never be in the bundle, or None. Applies to every candidate."""
+    p = PurePosixPath(rel)
+    name = p.name
+    low = name.lower()
+    parts = p.parts[:-1]
+    for d in parts:
+        if d in EXCLUDED_DIRS:
+            return f"excluded directory {d}/"
+        if d == "data":
+            return "data/ (runtime data)"
+        if d == "state":
+            return "state/ (runtime state)"
+        if d == "backups":
+            return "backups/"
+    if low.endswith(".pyc"):
+        return "*.pyc"
+    is_example = low.endswith(".env.example")  # also matches .env.example itself
+    if not is_example and (low == ".env" or low.endswith(".env") or low.startswith(".env.")):
+        return ".env file"
+    return _other_hard(low)
+
+
+def _other_hard(low: str) -> str | None:
+    if low.endswith(".db"):
+        return "*.db"
+    if ".sqlite" in low:
+        return "*.sqlite*"
+    if low.endswith(".pem"):
+        return "*.pem"
+    if low.endswith(".key"):
+        return "*.key"
+    if low.startswith("id_"):
+        return "id_* (ssh key)"
+    if low == "org.json" or low.startswith("org.json."):
+        return "org.json (key hashes)"
+    if low.endswith(".log"):
+        return "*.log"
+    if low == ".wslconfig":
+        return ".wslconfig (operator-only)"
+    if low.endswith((".bak", ".lcabak")) or ".bak." in low:
+        return "backup file"
+    # *secret* targets secret *files* (secrets.bin, client_secret.json ...). Source code such as
+    # app/secret_store.py or scripts/scan_secrets.py holds no value and still gets the content scan.
+    if "secret" in low and PurePosixPath(low).suffix not in SOURCE_EXTS:
+        return "*secret* file"
+    return None
+
+
+def git(args: list[str], root: Path, *, binary: bool = False, input_: bytes | None = None):
+    p = subprocess.run(["git", "-C", str(root), *args], capture_output=True, input=input_)
+    if p.returncode != 0:
+        raise SystemExit(f"git {' '.join(args)} failed: {p.stderr.decode('utf-8', 'replace').strip()}")
+    return p.stdout if binary else p.stdout.decode("utf-8", "replace")
+
+
+def tracked(root: Path) -> dict[str, tuple[str, str]]:
+    """path -> (mode, blob sha) for every file in the index."""
+    out = {}
+    for rec in git(["ls-files", "-s", "-z"], root).split("\0"):
+        if not rec:
+            continue
+        meta, path = rec.split("\t", 1)
+        mode, sha, _stage = meta.split()
+        out[path] = (mode, sha)
+    return out
+
+
+def select(files: dict[str, tuple[str, str]]):
+    """Return (included paths, skipped [(path, reason)], missing required entries)."""
+    included, skipped, missing = [], [], []
+    wanted = set()
+    for d in REQUIRED_DIRS:
+        hits = [p for p in files if p.startswith(d)]
+        if not hits:
+            missing.append(d)
+        wanted.update(hits)
+    for f in REQUIRED_FILES:
+        if f in files:
+            wanted.add(f)
+        else:
+            missing.append(f)
+    for p in files:
+        if "/" not in p and any(fnmatch.fnmatchcase(p, g) for g in OPTIONAL_GLOBS):
+            wanted.add(p)
+    for p in sorted(wanted):
+        mode = files[p][0]
+        reason = excluded_reason(p)
+        if reason is None and mode == "120000":
+            reason = "symlink"
+        elif reason is None and mode == "160000":
+            reason = "submodule"
+        elif reason is None and p in GENERATED:
+            reason = "name reserved for the generated file"
+        if reason:
+            skipped.append((p, reason))
+        else:
+            included.append(p)
+    return included, skipped, missing
+
+
+def dirty_paths(root: Path) -> set[str]:
+    out = git(["status", "--porcelain=v1", "-z", "--untracked-files=no"], root)
+    paths, recs, i = set(), out.split("\0"), 0
+    while i < len(recs):
+        rec = recs[i]
+        i += 1
+        if len(rec) < 4:
+            continue
+        paths.add(rec[3:])
+        if rec[0] in "RC" and i < len(recs):  # rename: the next record is the old name
+            paths.add(recs[i])
+            i += 1
+    return paths
+
+
+def read_blobs(root: Path, shas: list[str]) -> list[bytes]:
+    data = git(["cat-file", "--batch"], root, binary=True, input_="".join(s + "\n" for s in shas).encode())
+    out, pos = [], 0
+    for _ in shas:
+        nl = data.index(b"\n", pos)
+        header = data[pos:nl].split()
+        size = int(header[2])
+        out.append(data[nl + 1:nl + 1 + size])
+        pos = nl + 1 + size + 1
+    return out
+
+
+def load_scanner():
+    spec = importlib.util.spec_from_file_location("lca_scan_secrets", HERE / "scan_secrets.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def secret_findings(contents: dict[str, bytes]) -> list[str]:
+    """Run scripts/scan_secrets.py's rules on the exact bytes that would be zipped."""
+    sc = load_scanner()
+    findings = []
+    for rel, data in contents.items():
+        if sc.FORBIDDEN.search(rel) and not sc.FORBIDDEN_OK.search(rel):
+            findings.append(f"{rel}: file type that must not be committed")
+            continue
+        if len(data) > sc.MAX_BYTES or b"\0" in data[:4096]:
+            continue
+        findings += sc.scan_text(rel, data.decode("utf-8", "replace"))
+    return findings
+
+
+def bundle_readme(short: str, subject: str) -> str:
+    return f"""# LCA backend bundle `{short}`
+
+Commit: `{short}` — {subject}
+
+Local-only copy of the core pod (Domain B), the operator scripts and Agent HQ.
+No secrets inside: you create `deploy/core/.env` yourself.
+
+## English
+
+1. Unzip into WSL (not /mnt/c, builds are faster in the WSL filesystem):
+
+   ```bash
+   mkdir -p ~/lca-backend && cd ~/lca-backend
+   unzip /mnt/c/Users/<you>/Downloads/backend-{short}.zip
+   python3 scripts/build_backend_bundle.py verify /mnt/c/Users/<you>/Downloads/backend-{short}.zip
+   ```
+
+2. Secrets: `cp deploy/core/.env.example deploy/core/.env`, then fill in the values
+   (TUNNEL_TOKEN and the others) yourself. Never send this file to anyone.
+
+3. Deploy the pod: `bash scripts/deploy_core.sh`.
+   Note: deploy_core.sh is pull-based and needs a Git checkout (it runs `git fetch` and a
+   fast-forward). In a plain unzipped folder it stops at its Git check. Then run its steps
+   by hand:
+
+   ```bash
+   cd ~/lca-backend/deploy/core
+   docker compose build core
+   bash ../../scripts/smoke_core_image.sh lca-core:local
+   docker compose up -d
+   ```
+
+4. Keep the i3 responsive (second terminal): `python3 scripts/core_governor.py watch`
+
+5. Agent HQ: `python3 tools/agent-dashboard/server.py`, then open http://127.0.0.1:8430
+   (loopback only). The Git, unit-test and domain-boundary panels need the full repo.
+
+## ภาษาไทย
+
+1. แตกไฟล์ใน WSL: `mkdir -p ~/lca-backend && cd ~/lca-backend && unzip <path>/backend-{short}.zip`
+   แล้วตรวจไฟล์ด้วย `python3 scripts/build_backend_bundle.py verify <path>/backend-{short}.zip`
+2. `cp deploy/core/.env.example deploy/core/.env` แล้วกรอกค่าลับเอง (เช่น TUNNEL_TOKEN) ห้ามส่งไฟล์นี้ให้ใคร
+3. ติดตั้ง pod: `bash scripts/deploy_core.sh` — สคริปต์นี้ต้องใช้ Git checkout ถ้าเป็นโฟลเดอร์ที่แตกจาก zip
+   ให้รันขั้นตอนข้างบน (docker compose build core, smoke test, docker compose up -d) เอง
+4. คุม CPU ของ i3 (อีกเทอร์มินัล): `python3 scripts/core_governor.py watch`
+5. Agent HQ: `python3 tools/agent-dashboard/server.py` แล้วเปิด http://127.0.0.1:8430
+"""
+
+
+def zinfo(name: str, executable: bool = False) -> zipfile.ZipInfo:
+    zi = zipfile.ZipInfo(name, date_time=FIXED_TIME)
+    zi.compress_type = zipfile.ZIP_DEFLATED
+    zi.create_system = 3  # unix, so the mode bits below are honoured by unzip
+    zi.external_attr = ((0o100755 if executable else 0o100644) & 0xFFFF) << 16
+    return zi
+
+
+def write_zip(out: Path, contents: dict[str, bytes], modes: dict[str, str]) -> None:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name in sorted(contents):
+            zf.writestr(zinfo(name, modes.get(name) == "100755"), contents[name], compresslevel=9)
+    tmp = out.with_name(out.name + ".tmp")
+    tmp.write_bytes(buf.getvalue())
+    tmp.replace(out)
+
+
+def build(args) -> int:
+    root = Path(args.repo).resolve() if args.repo else ROOT
+    files = tracked(root)
+    included, skipped, missing = select(files)
+    if missing:
+        for m in missing:
+            print(f"MISSING required path in git ls-files: {m}", file=sys.stderr)
+        return 1
+
+    dirty = sorted(dirty_paths(root) & set(included))
+    if dirty and not args.allow_dirty:
+        print("refusing: uncommitted changes to bundled files (commit them or pass --allow-dirty):",
+              file=sys.stderr)
+        for p in dirty:
+            print(f"  {p}", file=sys.stderr)
+        return 1
+
+    contents: dict[str, bytes] = {}
+    clean = [p for p in included if p not in dirty]
+    for p, data in zip(clean, read_blobs(root, [files[p][1] for p in clean])):
+        contents[p] = data
+    for p in dirty:  # only with --allow-dirty: take the working-tree bytes
+        fp = root / p
+        if fp.is_file():
+            contents[p] = fp.read_bytes()
+        else:
+            skipped.append((p, "deleted in the working tree"))
+
+    sha = git(["rev-parse", "HEAD"], root).strip()
+    short = sha[:7]
+    subject = git(["log", "-1", "--format=%s"], root).strip()
+    commit_ts = int(git(["log", "-1", "--format=%ct"], root).strip())
+    commit_date = datetime.datetime.fromtimestamp(commit_ts, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    describe = subprocess.run(["git", "-C", str(root), "describe", "--tags", "--always"],
+                              capture_output=True, text=True).stdout.strip() or short
+
+    contents[README] = bundle_readme(short, subject).encode("utf-8")
+
+    findings = secret_findings(contents)
+
+    total = sum(len(b) for b in contents.values())
+    print(f"skipped {len(skipped)} file(s):")
+    for p, reason in sorted(skipped):
+        print(f"  SKIP {p}  ({reason})")
+    if args.dry_run:
+        print(f"\nwould bundle {len(contents) + 1} file(s) (incl. {MANIFEST}):")
+        for p in sorted(contents):
+            print(f"  {len(contents[p]):>9}  {p}")
+        print(f"total {total} bytes before {MANIFEST} and compression")
+
+    if findings:
+        for f in findings:
+            print(f"SECRET? {f}", file=sys.stderr)
+        print(f"refusing: {len(findings)} secret-scan finding(s) in bundled files", file=sys.stderr)
+        return 1
+    print(f"secret scan: OK ({len(contents)} files)")
+    if args.dry_run:
+        print("dry run: nothing written")
+        return 0
+
+    manifest = {
+        "bundle": "lca-backend",
+        "format": 1,
+        "version": describe,
+        "git_sha": sha,
+        "git_subject": subject,
+        "commit_date_utc": commit_date,  # commit date, not build time: keeps the zip reproducible
+        "dirty": bool(dirty),
+        "file_count": len(contents),
+        "total_bytes": total,
+        "files": [{"path": p, "sha256": hashlib.sha256(contents[p]).hexdigest(), "size": len(contents[p])}
+                  for p in sorted(contents)],
+    }
+    contents[MANIFEST] = (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+    out = Path(args.out) if args.out else root / "dist" / f"backend-{short}.zip"
+    out = out.resolve()
+    try:
+        rel_out = out.relative_to(root).as_posix()
+        if subprocess.run(["git", "-C", str(root), "check-ignore", "-q", rel_out]).returncode != 0:
+            print(f"warning: {rel_out} is inside the repo and not git-ignored; do not commit it",
+                  file=sys.stderr)
+    except ValueError:
+        pass
+    write_zip(out, contents, {p: files[p][0] for p in included})
+    digest = hashlib.sha256(out.read_bytes()).hexdigest()
+    print(f"wrote {out}")
+    print(f"files {len(contents)}  zip bytes {out.stat().st_size}")
+    print(f"sha256 {digest}")
+    return 0
+
+
+def verify(zip_path: str) -> int:
+    problems = []
+    with zipfile.ZipFile(zip_path) as zf:
+        names = zf.namelist()
+        if len(names) != len(set(names)):
+            problems.append("duplicate entries in the zip")
+        try:
+            manifest = json.loads(zf.read(MANIFEST))
+        except KeyError:
+            print(f"FAIL: no {MANIFEST} in {zip_path}", file=sys.stderr)
+            return 1
+        listed = {f["path"]: f for f in manifest.get("files", [])}
+        present = set(names) - {MANIFEST}
+        for p in sorted(set(listed) - present):
+            problems.append(f"missing: {p}")
+        for p in sorted(present - set(listed)):
+            problems.append(f"extra: {p}")
+        for p in sorted(present & set(listed)):
+            data = zf.read(p)
+            if len(data) != listed[p]["size"] or hashlib.sha256(data).hexdigest() != listed[p]["sha256"]:
+                problems.append(f"changed: {p}")
+        for p in sorted(present):
+            reason = excluded_reason(p)
+            if reason:
+                problems.append(f"excluded file present: {p} ({reason})")
+    for pr in problems:
+        print(f"FAIL {pr}", file=sys.stderr)
+    if problems:
+        return 1
+    print(f"verify: OK ({len(listed)} files, {manifest.get('git_sha', '?')[:7]} {manifest.get('git_subject', '')})")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if argv[:1] == ["verify"]:
+        vp = argparse.ArgumentParser(prog="build_backend_bundle.py verify")
+        vp.add_argument("zip")
+        return verify(vp.parse_args(argv[1:]).zip)
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--out", help="zip path (default dist/backend-<shortsha>.zip)")
+    ap.add_argument("--dry-run", action="store_true", help="print the file list and total; write nothing")
+    ap.add_argument("--allow-dirty", action="store_true", help="bundle uncommitted edits to included files")
+    ap.add_argument("--repo", help=argparse.SUPPRESS)  # default: this script's repository
+    return build(ap.parse_args(argv))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
