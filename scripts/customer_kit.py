@@ -9,18 +9,21 @@ The only allowed base is Qwen2.5-Coder-1.5B (Ollama tag qwen2.5-coder:1.5b), the
 
 check: DIR must hold adapter_config.json (PEFT LoRA) and/or config.json (Hugging Face) at its top
   level. Every base name found (adapter_config `base_model_name_or_path`, config `_name_or_path`)
-  must contain "qwen2.5-coder-1.5b" (any case). A full config.json must also have the 1.5B shape:
-  architectures has Qwen2ForCausalLM, hidden_size 1536, num_hidden_layers 28, vocab_size 151936.
-  The general Qwen2.5-1.5B has the same shape, so the name is what tells the two apart.
-  Anything that looks like 7B or larger is rejected. Only these fields are printed (a config.json
-  that is not a model config, e.g. LCA's own, can hold secrets).
+  must contain "qwen2.5-coder-1.5b" (any case) as a whole token and name no other size. A full
+  config.json must also have the 1.5B shape: architectures has Qwen2ForCausalLM, hidden_size 1536,
+  num_hidden_layers 28, vocab_size 151936. The general Qwen2.5-1.5B has the same shape, so the name
+  is what tells the two apart. For an adapter, the adapter_model.safetensors header must hold LoRA
+  tensors with dimension 1536 and no dimension that does not fit 1.5B. Case variants (Config.json)
+  and symlinked config files fail. Anything that looks like 7B or larger is rejected. Only these
+  fields are printed, truncated (a config.json that is not a model config can hold secrets).
 
 pack: runs check, then copies only model files from the top level of DIR (no subdirectories,
   no symlinks): *.safetensors, config.json, generation_config.json, adapter_config.json,
   tokenizer.json, tokenizer_config.json, vocab.json, merges.txt, special_tokens_map.json,
-  added_tokens.json, LICENSE*, and *.gguf with --with-gguf. Datasets, databases, keys, .env*
-  and trainer state are never copied; every skipped file is listed with the reason. Refuses
-  if the kit would be over 4 GiB. Writes MANIFEST.json (sha256 of every file), NOTICE.txt
+  added_tokens.json (exact lower-case names), LICENSE / LICENSE.txt / LICENSE.md, and *.gguf with
+  --with-gguf. Datasets, databases, keys, .env*, *.env, *secret* and trainer state are never
+  copied; every skipped file is listed with the reason. Refuses if the kit would be over 4 GiB or
+  would lack a file that check read. Writes MANIFEST.json (sha256 of every file), NOTICE.txt
   (Apache-2.0 attribution) and README_TH.md (how customers continue training; --tested NAME=VERSION
   fills its table of versions you tested, the rest stay "tested by operator" placeholders).
   Dry run unless --apply. OUTDIR must not exist yet (or be empty) and must be outside DIR.
@@ -43,8 +46,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 BASE_NAME = "qwen2.5-coder-1.5b"
-BASE_RE = re.compile(r"qwen2\.5-coder-1\.5b(?![0-9.])")
-SIZE_RE = re.compile(r"(?<![0-9.])(\d+(?:\.\d+)?)b(?![a-z0-9])")
+BASE_RE = re.compile(r"(?<![a-z0-9])qwen2\.5-coder-1\.5b(?![a-z0-9.])")
+SIZE_RE = re.compile(r"(?<![a-z0-9.])(\d+(?:\.\d+)?)b(?![a-z0-9])")
+# Dimensions a LoRA tensor on Qwen2.5(-Coder)-1.5B can have besides its rank: hidden 1536,
+# MLP 8960, vocab 151936 (embed/lm_head targets); k/v projection width 256 is below MAX_RANK_DIM.
+LORA_MODEL_DIMS = {1536, 8960, 151936}
+MAX_RANK_DIM = 512          # dims up to this are taken as LoRA rank or k/v width
+MAX_ST_HEADER = 100 * 1024 ** 2  # safetensors header limit
 SHAPE = {"hidden_size": 1536, "num_hidden_layers": 28, "vocab_size": 151936}
 ARCH = "Qwen2ForCausalLM"
 HF_BASE = "Qwen/Qwen2.5-Coder-1.5B-Instruct"
@@ -59,8 +67,9 @@ ALLOW_EXACT = {
 }
 # Checked before the allowlist; first match wins. Names are compared in lower case.
 DENY = [
+    ("*secret*", "name says secret"),
     ("*.jsonl", "dataset (jsonl)"),
-    (".env*", "environment/secret file"),
+    (".env*", "environment/secret file"), ("*.env", "environment/secret file"),
     ("*.key", "key file"), ("*.pem", "key/certificate file"),
     ("*.db", "database"), ("*.sqlite", "database"), ("*.sqlite3", "database"),
     ("optimizer.pt", "optimizer state"), ("scheduler.pt", "scheduler state"),
@@ -75,6 +84,7 @@ DENY = [
 TESTED_ROWS = (("python", "python"), ("torch", "torch"), ("transformers", "transformers"),
                ("peft", "peft"), ("datasets", "datasets"),
                ("llama.cpp", "llama.cpp (convert_hf_to_gguf.py)"), ("ollama", "ollama"))
+LICENSE_NAMES = {"license", "license.txt", "license.md"}   # compared in lower case
 KIT_FILES = ("MANIFEST.json", "NOTICE.txt", "README_TH.md")
 
 
@@ -96,47 +106,124 @@ def _sizes_in_name(name: str) -> list:
     return [float(m) for m in SIZE_RE.findall(name.lower())]
 
 
+def _show(v, limit: int = 120) -> str:
+    """Print-safe view of a config value: ints, short strings or lists of strings, else the type."""
+    if isinstance(v, bool) or v is None:
+        return repr(v)
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, str):
+        return repr(v if len(v) <= limit else v[:limit] + "...")
+    if isinstance(v, list) and all(isinstance(x, str) for x in v):
+        return "[" + _show(", ".join(v), limit) + "]"
+    return f"<{type(v).__name__}>"
+
+
+def lora_shapes(path: Path) -> dict:
+    """Read a safetensors header (8-byte little-endian length + JSON) and the LoRA tensor dims."""
+    size = path.stat().st_size
+    with path.open("rb") as f:
+        head = f.read(8)
+        n = int.from_bytes(head, "little") if len(head) == 8 else 0
+        if n < 2 or n > min(MAX_ST_HEADER, size - 8):
+            raise KitError(f"{path.name}: not a safetensors file (bad header length)")
+        try:
+            hdr = json.loads(f.read(n).decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise KitError(f"{path.name}: safetensors header is not JSON") from None
+    if not isinstance(hdr, dict):
+        raise KitError(f"{path.name}: safetensors header is not a JSON object")
+    dims, count = set(), 0
+    for key, info in hdr.items():
+        if key == "__metadata__" or "lora_" not in key:
+            continue
+        shape = info.get("shape") if isinstance(info, dict) else None
+        if not (isinstance(shape, list) and all(isinstance(d, int) and not isinstance(d, bool) for d in shape)):
+            raise KitError(f"{path.name}: tensor entry without an integer shape")
+        dims.update(shape)
+        count += 1
+    if not count:
+        raise KitError(f"{path.name}: no LoRA tensors (lora_A / lora_B) in the header")
+    return {"tensors": count, "model_dims": sorted(d for d in dims if d > MAX_RANK_DIM)}
+
+
 def check_dir(src: Path) -> dict:
     """Return a report dict; report["ok"] is False with report["reasons"] when it fails."""
     rep = {"dir": str(src), "found": [], "names": {}, "shape": {}, "reasons": [], "kind": None}
     fail = rep["reasons"].append
-    adapter, config = src / "adapter_config.json", src / "config.json"
-    has_adapter, has_config = adapter.is_file(), config.is_file()
-    if not (has_adapter or has_config):
-        nested = sorted({p.parent.relative_to(src).as_posix() for pat in ("adapter_config.json", "config.json")
-                         for p in _shallow_glob(src, pat)})
-        hint = f"; found in subfolders: {', '.join(nested[:10])} (point at one of them)" if nested else ""
-        fail(f"no adapter_config.json or config.json at the top of {src}{hint}")
+    try:
+        listing = {p.name: p for p in src.iterdir()}
+    except OSError as exc:
+        fail(f"cannot list {src}: {type(exc).__name__}")
         rep["ok"] = False
         return rep
-    rep["kind"] = "adapter" if has_adapter else "full"
+    usable = {}
+    for exact in ("adapter_config.json", "config.json"):
+        for name in sorted(listing):
+            if name.lower() == exact and name != exact:
+                fail(f"{name!r} is a case variant of {exact}: rename it to exactly {exact}")
+        p = listing.get(exact)
+        if p is None:
+            continue
+        if p.is_symlink():
+            fail(f"{exact} is a symlink: put the real file in the folder (symlinks are not followed or packed)")
+        elif not p.is_file():
+            fail(f"{exact} is not a regular file")
+        else:
+            usable[exact] = p
+    if not usable:
+        if not rep["reasons"]:
+            nested = sorted({q.parent.relative_to(src).as_posix() for pat in ("adapter_config.json", "config.json")
+                             for q in _shallow_glob(src, pat)})
+            hint = f"; found in subfolders: {', '.join(nested[:10])} (point at one of them)" if nested else ""
+            fail(f"no adapter_config.json or config.json at the top of {src}{hint}")
+        rep["ok"] = False
+        return rep
+    rep["kind"] = "adapter" if "adapter_config.json" in usable else "full"
     try:
-        if has_adapter:
+        if "adapter_config.json" in usable:
             rep["found"].append("adapter_config.json")
-            a = _load_json(adapter)
+            a = _load_json(usable["adapter_config.json"])
             rep["names"]["adapter_config.base_model_name_or_path"] = a.get("base_model_name_or_path")
             rep["peft_type"] = a.get("peft_type")
-        if has_config:
+        if "config.json" in usable:
             rep["found"].append("config.json")
-            c = _load_json(config)
+            c = _load_json(usable["config.json"])
             if "_name_or_path" in c:
                 rep["names"]["config._name_or_path"] = c.get("_name_or_path")
             arch = c.get("architectures")
             rep["shape"]["architectures"] = arch
             for k in SHAPE:
                 rep["shape"][k] = c.get(k)
-            if not isinstance(arch, list):
+            if not (isinstance(arch, list) and all(isinstance(x, str) for x in arch)):
                 fail("config.json has no 'architectures' list: not a Hugging Face model config")
             elif ARCH not in arch:
-                fail(f"config.json architectures {arch} does not contain {ARCH}")
+                fail(f"config.json architectures {_show(arch)} does not contain {ARCH}")
             for k, want in SHAPE.items():
                 got = c.get(k)
-                if got != want:
-                    big = isinstance(got, int) and k != "vocab_size" and got > want
-                    fail(f"config.json {k} is {got!r}, expected {want}"
+                if got != want or isinstance(got, bool):
+                    big = isinstance(got, int) and not isinstance(got, bool) and k != "vocab_size" and got > want
+                    shown = got if isinstance(got, int) and not isinstance(got, bool) else "missing or not a number"
+                    fail(f"config.json {k} is {shown}, expected {want}"
                          + (" (bigger than 1.5B: 7B or larger is not allowed)" if big else ""))
     except KitError as exc:
         fail(str(exc))
+    if rep["kind"] == "adapter":
+        w = listing.get("adapter_model.safetensors")
+        if w is None or w.is_symlink() or not w.is_file():
+            fail("adapter_model.safetensors (a regular file, exact name) is missing next to adapter_config.json")
+        else:
+            try:
+                rep["lora"] = lora = lora_shapes(w)
+                dims = set(lora["model_dims"])
+                if 1536 not in dims:
+                    fail(f"no LoRA tensor has dimension 1536 (Qwen2.5-1.5B hidden size); model dims {sorted(dims)}")
+                odd = sorted(dims - LORA_MODEL_DIMS)
+                if odd:
+                    fail(f"LoRA tensor dims {odd} do not fit Qwen2.5-1.5B (1536 / 8960 / 151936)"
+                         + (": 7B or larger is not allowed" if max(odd) >= 3584 else ""))
+            except KitError as exc:
+                fail(str(exc))
     names = {k: v for k, v in rep["names"].items() if v is not None}
     if not names:
         fail(f"no base model name found (adapter_config base_model_name_or_path / config _name_or_path); "
@@ -146,12 +233,17 @@ def check_dir(src: Path) -> dict:
             fail(f"{field} is not a string")
             continue
         low = val.lower().replace("\\", "/")
-        big = [s for s in _sizes_in_name(low) if s >= 7]
+        sizes = _sizes_in_name(low)
+        big = [x for x in sizes if x >= 7]
+        other = sorted({x for x in sizes if x != 1.5})
         if big:
-            fail(f"{field} = {val!r} looks like {max(big):g}B: 7B or larger is not allowed")
+            fail(f"{field} = {_show(val)} looks like {max(big):g}B: 7B or larger is not allowed")
         elif not BASE_RE.search(low):
-            fail(f"{field} = {val!r} does not contain '{BASE_NAME}' (only Qwen2.5-Coder-1.5B is allowed)")
-    st_bytes = sum(p.stat().st_size for p in src.glob("*.safetensors") if p.is_file() and not p.is_symlink())
+            fail(f"{field} = {_show(val)} does not contain '{BASE_NAME}' (only Qwen2.5-Coder-1.5B is allowed)")
+        elif other:
+            fail(f"{field} = {_show(val)} also names size {', '.join(f'{x:g}B' for x in other)}: ambiguous base")
+    st_bytes = sum(p.stat().st_size for p in listing.values()
+                   if p.name.lower().endswith(".safetensors") and p.is_file() and not p.is_symlink())
     rep["safetensors_bytes"] = st_bytes
     if st_bytes > MAX_WEIGHTS_BYTES:
         fail(f"*.safetensors total {st_bytes / 1024 ** 3:.2f} GiB: too big for 1.5B, looks like 7B or larger")
@@ -183,16 +275,23 @@ def print_check(rep: dict, log=print) -> None:
     log(f"check: {rep['dir']}")
     log(f"  found: {', '.join(rep['found']) or 'nothing'}" + (f" (kit type: {rep['kind']})" if rep["kind"] else ""))
     for k, v in rep["names"].items():
-        log(f"  {k}: {v!r}")
-    if rep.get("peft_type"):
-        log(f"  adapter_config.peft_type: {rep['peft_type']!r}")
+        log(f"  {k}: {_show(v) if isinstance(v, str) else '(missing or not a string)'}")
+    if isinstance(rep.get("peft_type"), str):
+        log(f"  adapter_config.peft_type: {_show(rep['peft_type'], 40)}")
     for k, v in rep["shape"].items():
-        want = [ARCH] if k == "architectures" else SHAPE[k]
-        log(f"  config.{k}: {v!r} (expected {'contains ' + ARCH if k == 'architectures' else want})")
+        if k == "architectures":
+            ok = isinstance(v, list) and all(isinstance(x, str) for x in v)
+            log(f"  config.architectures: {_show(v) if ok else '(missing or not a list of names)'} (expected contains {ARCH})")
+        else:
+            ok = isinstance(v, int) and not isinstance(v, bool)
+            log(f"  config.{k}: {v if ok else '(missing or not a number)'} (expected {SHAPE[k]})")
+    if "lora" in rep:
+        log(f"  adapter_model.safetensors: {rep['lora']['tensors']} LoRA tensors, model dims {rep['lora']['model_dims']}")
     if "safetensors_bytes" in rep:
         log(f"  *.safetensors total: {rep['safetensors_bytes']} bytes")
     if rep["ok"]:
-        why = "base name contains '" + BASE_NAME + "'" + (" and the config shape is Qwen2.5 1.5B" if rep["shape"] else "")
+        why = ("base name contains '" + BASE_NAME + "'" + (" and the config shape is Qwen2.5 1.5B" if rep["shape"] else "")
+               + (" and the LoRA tensors fit 1.5B" if "lora" in rep else ""))
         log(f"PASS: {why}")
     else:
         for r in rep["reasons"]:
@@ -211,12 +310,12 @@ def classify(path: Path, with_gguf: bool):
         return False, "not a regular file"
     if low.endswith(".gguf"):
         return (True, None) if with_gguf else (False, "GGUF (add --with-gguf to include)")
+    if low in ALLOW_EXACT and name != low:
+        return False, f"case variant of {low} (not checked): rename it to exactly {low}"
     for pat, why in DENY:
-        if fnmatch.fnmatchcase(low, pat) and low not in ALLOW_EXACT:
+        if fnmatch.fnmatchcase(low, pat) and name not in ALLOW_EXACT:
             return False, why
-    if low in ALLOW_EXACT or low.endswith(".safetensors"):
-        return True, None
-    if low.startswith("license"):
+    if name in ALLOW_EXACT or low.endswith(".safetensors") or low in LICENSE_NAMES:
         return True, None
     return False, "not in the model-file allowlist"
 
@@ -270,7 +369,7 @@ KIT = "lca-kit"                       # โฟลเดอร์ชุดนี�
 BASE = "{HF_BASE}"   # หรือ base ที่ระบุใน adapter_config.json
 
 tokenizer = AutoTokenizer.from_pretrained(BASE)
-base = AutoModelForCausalLM.from_pretrained(BASE, torch_dtype=torch.bfloat16)
+base = AutoModelForCausalLM.from_pretrained(BASE, dtype=torch.bfloat16)  # transformers รุ่นเก่าใช้ torch_dtype=
 model = PeftModel.from_pretrained(base, KIT, is_trainable=True)   # เทรน LoRA ต่อจากชุดนี้
 model.print_trainable_parameters()
 ```"""
@@ -282,7 +381,7 @@ from peft import LoraConfig, get_peft_model
 
 KIT = "lca-kit"                       # โฟลเดอร์ชุดนี้ (โมเดลเต็ม มี config.json)
 tokenizer = AutoTokenizer.from_pretrained(KIT)
-base = AutoModelForCausalLM.from_pretrained(KIT, torch_dtype=torch.bfloat16)
+base = AutoModelForCausalLM.from_pretrained(KIT, dtype=torch.bfloat16)  # transformers รุ่นเก่าใช้ torch_dtype=
 cfg = LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05, task_type="CAUSAL_LM",
                  target_modules=["q_proj", "k_proj", "v_proj", "o_proj"])
 model = get_peft_model(base, cfg)     # เพิ่ม LoRA ใหม่บนโมเดลชุดนี้
@@ -399,6 +498,11 @@ def pack(src: Path, out: Path, *, apply: bool, with_gguf: bool, tested: dict = N
             take.append(p)
         else:
             skipped.append((p.name + ("/" if p.is_dir() and not p.is_symlink() else ""), why))
+    taken = {p.name for p in take}
+    missing = [n for n in rep["found"] + (["adapter_model.safetensors"] if rep["kind"] == "adapter" else [])
+               if n not in taken]
+    if missing:
+        raise KitError(f"checked file(s) would not be packed: {', '.join(missing)}")
     total = sum(p.stat().st_size for p in take)
     log(f"pack: {len(take)} file(s), {total} bytes -> {out}")
     for p in take:
@@ -409,7 +513,7 @@ def pack(src: Path, out: Path, *, apply: bool, with_gguf: bool, tested: dict = N
         raise KitError(f"kit would be {total / 1024 ** 3:.2f} GiB; the limit is 4 GiB")
     if not any(p.name.lower().endswith((".safetensors", ".gguf")) for p in take):
         raise KitError("no weights to pack (*.safetensors, or *.gguf with --with-gguf)")
-    licenses = [p.name for p in take if p.name.lower().startswith("license")]
+    licenses = [p.name for p in take if p.name.lower() in LICENSE_NAMES]
     if not licenses:
         log("WARNING: no upstream LICENSE in the source folder. Before sharing, copy the LICENSE file "
             "(Apache License 2.0) from the Qwen2.5-Coder-1.5B model repository into the source folder and "
