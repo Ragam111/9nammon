@@ -127,6 +127,23 @@ class HttpTests(unittest.TestCase):
         status, _, _ = self.req("GET", "/api/state", headers={"Host": "evil.example"})
         self.assertEqual(status, 421)
 
+    def test_refused_post_reads_the_body_before_answering(self):
+        """Windows resets a socket closed with unread bytes, so the 403 must come after the body
+        is read: with the headers sent and the body held back, no answer may arrive yet."""
+        body = b'{"name": "ci_polling", "value": false}'
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as s:
+            s.sendall(f"POST /api/flags HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n"
+                      f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode())
+            s.settimeout(0.5)
+            with self.assertRaises(socket.timeout):
+                s.recv(1)   # the old code answered here, before reading the body
+            s.settimeout(5)
+            s.sendall(body)
+            reply = b""
+            while chunk := s.recv(4096):
+                reply += chunk
+        self.assertTrue(reply.startswith(b"HTTP/1.0 403"), reply[:40])
+
     def test_post_needs_origin_and_token(self):
         self.assertEqual(self.req("POST", "/api/flags", {"name": "ci_polling", "value": False})[0], 403)
         self.assertEqual(self.req("POST", "/api/flags", {"name": "ci_polling", "value": False},

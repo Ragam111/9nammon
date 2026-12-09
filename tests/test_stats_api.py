@@ -11,10 +11,11 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from localserver import LocalHTTPServer  # noqa: E402
 
 import server  # noqa: E402
 from app import model_backend  # noqa: E402
@@ -22,7 +23,7 @@ from app import model_backend  # noqa: E402
 
 def _make_server(tmp_dir: Path):
     handler = server.make_handler(tmp_dir, None)
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    httpd = LocalHTTPServer(("127.0.0.1", 0), handler)
     port = httpd.server_address[1]
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
     t.start()

@@ -10,13 +10,14 @@ import json
 import tempfile
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from localserver import LocalHTTPServer  # noqa: E402
 
 import server  # noqa: E402
 
@@ -26,7 +27,7 @@ class ServerBodyShapeTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         handler = server.make_handler(Path(self._tmp.name), None)
         self.session_token = handler.session_token
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.httpd = LocalHTTPServer(("127.0.0.1", 0), handler)
         self.port = self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()

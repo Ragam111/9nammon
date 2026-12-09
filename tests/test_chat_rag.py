@@ -8,11 +8,12 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from localserver import LocalHTTPServer  # noqa: E402
 
 import server  # noqa: E402
 from app import chat_rag  # noqa: E402
@@ -122,7 +123,7 @@ class ChatWiringTests(unittest.TestCase):
         self.patch.start()
         handler = server.make_handler(self.root, None)
         self.auth = {"X-Auth-Token": handler.session_token}
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.httpd = LocalHTTPServer(("127.0.0.1", 0), handler)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
     def tearDown(self):

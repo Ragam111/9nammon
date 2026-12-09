@@ -11,10 +11,11 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from localserver import LocalHTTPServer  # noqa: E402
 
 import server  # noqa: E402
 
@@ -25,7 +26,7 @@ def _make_server(rate_limit_max: int = 3, rate_limit_window: float = 60.0):
     handler = server.make_handler(root, None,
                                   rate_limit_max=rate_limit_max,
                                   rate_limit_window=rate_limit_window)
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    httpd = LocalHTTPServer(("127.0.0.1", 0), handler)
     port = httpd.server_address[1]
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
     t.start()

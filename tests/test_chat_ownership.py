@@ -9,11 +9,12 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from localserver import LocalHTTPServer  # noqa: E402
 
 import server  # noqa: E402
 from app import chat_hub, session_store  # noqa: E402
@@ -34,7 +35,7 @@ class ChatOwnershipTest(unittest.TestCase):
         self.patch = mock.patch("app.providers.chat", chat)
         self.patch.start()
         handler = server.make_handler(self.root, MASTER)
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.httpd = LocalHTTPServer(("127.0.0.1", 0), handler)
         self.port = self.httpd.server_address[1]
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.master = {"X-Auth-Token": MASTER}

@@ -15,10 +15,11 @@ import tempfile
 import threading
 import time
 import unittest
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from localserver import LocalHTTPServer  # noqa: E402
 
 import server  # noqa: E402
 
@@ -29,7 +30,7 @@ class TodoHardeningHttpTest(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.handler = server.make_handler(self.root, None)
         self.auth = {"X-Auth-Token": self.handler.session_token}
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), self.handler)
+        self.httpd = LocalHTTPServer(("127.0.0.1", 0), self.handler)
         self.port = self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()

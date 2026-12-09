@@ -6,10 +6,11 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from localserver import LocalHTTPServer  # noqa: E402
 
 import server  # noqa: E402
 from app import schedule_gate  # noqa: E402
@@ -25,7 +26,7 @@ class ScheduleGateIntegrationTest(unittest.TestCase):
         # ตั้ง auth_token เพื่อให้ anonymous request ไม่ fallback เป็น CEO
         # (ไม่งั้นทุก request จะ bypass gate เพราะ local mode = CEO)
         handler = server.make_handler(self.root, MASTER_TOKEN)
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.httpd = LocalHTTPServer(("127.0.0.1", 0), handler)
         self.port = self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()

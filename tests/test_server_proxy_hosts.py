@@ -12,11 +12,12 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from localserver import LocalHTTPServer  # noqa: E402
 
 import server  # noqa: E402
 
@@ -86,7 +87,7 @@ class _LiveServer(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         with mock.patch.dict(os.environ, self.env, clear=False):
             self.handler = server.make_handler(Path(self._tmp.name), self.token, bind_host=self.bind)
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), self.handler)
+        self.httpd = LocalHTTPServer(("127.0.0.1", 0), self.handler)
         self.port = self.httpd.server_address[1]
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 

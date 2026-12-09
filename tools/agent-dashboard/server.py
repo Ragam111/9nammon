@@ -93,6 +93,7 @@ FLAGS = {
 
 ENV_FILE = ROOT / "deploy" / "core" / ".env"
 CMD_TIMEOUT_S = 900
+MAX_POST_BODY = 10_000   # bytes of a POST body the dashboard reads
 OUTPUT_LIMIT = 20000
 
 _SECRET_PATTERNS = [
@@ -403,6 +404,7 @@ def make_handler(dash: Dashboard):
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "agent-dashboard"
+        timeout = 10   # per socket read: a client that announces a body and never sends it can't hold a thread
 
         def log_message(self, fmt, *args):  # keep the terminal quiet
             pass
@@ -455,6 +457,16 @@ def make_handler(dash: Dashboard):
             self._json(404, {"error": "not found"})
 
         def do_POST(self):
+            # Read the body (at most MAX_POST_BODY) before any answer, refusals included: Windows
+            # resets a socket closed with unread bytes, so the client would get
+            # ConnectionAbortedError instead of the 421/403 (seen on the Windows CI job).
+            try:
+                announced = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                announced = -1
+            raw = self.rfile.read(min(announced, MAX_POST_BODY)) if announced > 0 else b""
+            if announced < 0 or announced > MAX_POST_BODY:
+                self.close_connection = True
             if not self._host_ok():
                 return
             if self.headers.get("Origin") not in allowed_origins:
@@ -462,8 +474,9 @@ def make_handler(dash: Dashboard):
             if not secrets.compare_digest(self.headers.get("X-Dash-Token", ""), dash.token):
                 return self._json(403, {"error": "missing or wrong dashboard token (reload the page)"})
             try:
-                length = min(int(self.headers.get("Content-Length") or 0), 10_000)
-                body = json.loads(self.rfile.read(length) or b"{}")
+                if announced < 0:
+                    raise ValueError("bad Content-Length")
+                body = json.loads(raw or b"{}")
             except (ValueError, json.JSONDecodeError):
                 return self._json(400, {"error": "bad JSON"})
             parts = self.path.split("?", 1)[0].strip("/").split("/")
