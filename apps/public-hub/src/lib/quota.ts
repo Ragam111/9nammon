@@ -23,7 +23,7 @@ export type PlanTier = "free" | "paid" | "max";
 
 export interface QuotaPlan {
   tier: PlanTier;
-  /** Account keys share one quota; an admin-issued key has its own. */
+  /** Account keys share their bucket's quota (Chat AI or API key); an admin-issued key has its own. */
   scope: "account" | "key";
   /** Which of the account's two buckets the key draws on; null for an admin-issued key. */
   bucket: "chat" | "api" | null;

@@ -16,7 +16,7 @@ const SURFACES: readonly { title: string; body: string; route: Route; cta: strin
   },
   {
     title: "Terminal และ Agent",
-    body: "สร้างคีย์แยกสำหรับ Terminal หรือ Agent ได้ ทุกคีย์ใช้โควตาก้อนเดียวกับบัญชี",
+    body: "สร้างคีย์แยกสำหรับ Terminal หรือ Agent ได้ ทุกคีย์ใช้โควตาก้อน API key ร่วมกัน (แยกจาก Chat AI)",
     route: "platform/keys",
     cta: "จัดการ API Keys",
   },

@@ -59,9 +59,9 @@ export const newAccounts = (): FakeAccounts => ({
 export const CHAT_COST = 5;
 
 const QUOTA = {
-  burst: { used: 1200, limit: 200000, percent: 1, resets_at: "2026-12-07T10:00:00+07:00" },
+  burst: { used: 1200, limit: 2000000, percent: 1, resets_at: "2026-12-07T10:00:00+07:00" },
   weekly: { used: 4000000, limit: 50000000, percent: 8, resets_at: "2026-12-16T15:00:00+07:00" },
-  daily_requests: { used: 3, limit: 100, percent: 3, resets_at: "2026-12-08T00:00:00+07:00" },
+  daily_requests: { used: 3, limit: 1000, percent: 0, resets_at: "2026-12-08T00:00:00+07:00" },
   plan: { tier: "free", scope: "account", bucket: "chat", bonus: { granted: 5000000, remaining: 5000000 } },
 };
 /** The quota a streamed answer's final line carries: 5-hour window at 7%, so the bar visibly moves. */

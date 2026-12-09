@@ -56,7 +56,16 @@ class AccountPlanTests(unittest.TestCase):
         self.assertEqual(chat["plan"]["tier"], "free")
         self.assertEqual(chat["plan"]["bonus"], {"granted": BONUS, "remaining": BONUS})
         self.assertEqual(chat["weekly"]["resets_at"], "2026-12-16T15:00:00+07:00")
-        self.assertEqual(chat["burst"]["limit"], 200_000)
+        self.assertEqual((chat["burst"]["limit"], api["burst"]["limit"]), (2_000_000, 2_000_000))
+        self.assertEqual((chat["daily_requests"]["limit"], api["daily_requests"]["limit"]), (1000, 1000))
+
+    def test_the_advertised_50m_a_week_is_reachable_per_bucket(self):
+        # the 5-hour burst, the daily request cap and the weekly cap together must allow 50M
+        burst, daily = FREE["burst"], org_store.TIER_DAILY_LIMIT["free"]
+        windows_a_week = 7 * 24 // 5   # whole 5-hour windows in a week
+        self.assertGreaterEqual(burst * windows_a_week, FREE["weekly"])
+        per_request = -(-FREE["weekly"] // (daily * 7))  # tokens per request needed at the daily cap
+        self.assertLessEqual(per_request, burst)
 
     def test_signing_in_again_never_grants_a_second_bonus(self):
         org_store._write(self.root, lambda c: c.execute(
@@ -141,6 +150,27 @@ class AccountPlanTests(unittest.TestCase):
         # the bonus is the account's: the chat bucket sees what is left, its own week is untouched
         chat = self.status(self.k1)
         self.assertEqual((chat["plan"]["bonus"]["remaining"], chat["weekly"]["used"]), (BONUS - 2000, 0))
+
+    def test_both_buckets_cannot_reserve_the_same_bonus(self):
+        # both buckets at their weekly cap, 100k bonus left: only one 100k reservation fits
+        self.event(self.k1, FREE["weekly"])
+        self.event(self.k2, FREE["weekly"])
+        org_store._write(self.root, lambda c: c.execute(
+            "UPDATE account_plans SET bonus_used=? WHERE username=?", (BONUS - 100_000, self.user)))
+        chat = org_store.quota_reserve(self.root, self.k1, 100_000, now_ms=T0)
+        self.assertTrue(chat["ok"], chat)
+        api = org_store.quota_reserve(self.root, self.k2, 100_000, now_ms=T0)
+        self.assertEqual((api["ok"], api["blocked_by"]), (False, "weekly"))
+        self.assertEqual(api["quota"]["plan"]["bonus"]["remaining"], 0)
+        # a smaller one still fails (nothing left); releasing the chat hold frees the bonus again
+        self.assertFalse(org_store.quota_reserve(self.root, self.k2, 1, now_ms=T0)["ok"])
+        org_store.quota_release(self.root, chat["reservation"])
+        self.assertTrue(org_store.quota_reserve(self.root, self.k2, 100_000, now_ms=T0)["ok"])
+
+    def test_a_hold_under_the_cap_does_not_use_the_bonus(self):
+        self.event(self.k2, FREE["weekly"])
+        self.assertTrue(org_store.quota_reserve(self.root, self.k1, 100_000, now_ms=T0)["ok"])
+        self.assertEqual(self.status(self.k2)["plan"]["bonus"]["remaining"], BONUS)
 
     def test_cap_plus_bonus_is_the_hard_stop(self):
         self.event(self.k1, FREE["weekly"])

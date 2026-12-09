@@ -49,8 +49,8 @@ export const TIERS: readonly Tier[] = [
     name: "ฟรี",
     price: "฿0",
     priceNote: "ไม่ต้องใช้บัตร",
-    dailyLimit: 100,
-    burstTokens: 200000,
+    dailyLimit: 1000,
+    burstTokens: 2000000,
     weeklyTokens: 50000000,
     unitPriceThb: 0,
     summary: "เริ่มต้นฟรี: API key 50M + Chat AI 50M token ต่อสัปดาห์ เข้าสู่ระบบด้วย Google แล้วใช้ได้เลย",
@@ -62,7 +62,7 @@ export const TIERS: readonly Tier[] = [
     price: "เร็วๆ นี้",
     priceNote: "ยังไม่ประกาศราคา",
     dailyLimit: 0,
-    burstTokens: 500000,
+    burstTokens: 2000000,
     weeklyTokens: 50000000,
     unitPriceThb: 0.1,
     summary: "API key และ Chat AI อย่างละ 50M token ต่อสัปดาห์ ไม่จำกัดจำนวนคำขอต่อวัน",
@@ -87,7 +87,7 @@ export function planName(tier: string): string {
   return tier === "free" ? "ฟรี" : (TIERS.find((t) => t.id === tier)?.name ?? tier);
 }
 
-/** "20M", "1000M", "200K": short token counts for package names and bars. */
+/** "50M", "1000M", "2M": short token counts for package names and bars. */
 export function shortTokens(n: number): string {
   if (n >= 1_000_000 && n % 1_000_000 === 0) return `${n / 1_000_000}M`;
   if (n >= 1000 && n % 1000 === 0) return `${n / 1000}K`;
@@ -108,8 +108,8 @@ export const FEATURES: readonly FeatureRow[] = [
   { feature: "โค้ดอยู่บนเครื่องของคุณ", free: true, paid: true, max: true },
   { feature: "API key: token ต่อสัปดาห์ (รีเซ็ตพุธ 15:00 น.)", free: "50M", paid: "50M", max: "1000M" },
   { feature: "Chat AI: token ต่อสัปดาห์ (แยกจาก API key)", free: "50M", paid: "50M", max: "1000M" },
-  { feature: "token ต่อ 5 ชั่วโมง ต่อก้อน (กันใช้พรวดเดียว)", free: "200K", paid: "500K", max: "2M" },
-  { feature: "คำขอต่อวัน ต่อก้อน", free: "100", paid: "ไม่จำกัดรายวัน", max: "ไม่จำกัดรายวัน" },
+  { feature: "token ต่อ 5 ชั่วโมง ต่อก้อน (กันใช้พรวดเดียว)", free: "2M", paid: "2M", max: "2M" },
+  { feature: "คำขอต่อวัน ต่อก้อน", free: "1000", paid: "ไม่จำกัดรายวัน", max: "ไม่จำกัดรายวัน" },
   { feature: "ใช้ได้ทุกโมเดล", free: true, paid: true, max: true },
   { feature: "โบนัสบัญชีใหม่ครั้งเดียว", free: "5M", paid: "5M", max: "5M" },
   { feature: "สร้างคีย์เพิ่มไม่ได้ token เพิ่ม", free: true, paid: true, max: true },

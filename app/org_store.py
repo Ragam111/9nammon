@@ -90,8 +90,8 @@ BANGKOK = timezone(timedelta(hours=7), "Asia/Bangkok")
 # "chat" = คีย์ purpose web (Chat AI บนเว็บ) และ "api" = คีย์ terminal / agent — ใช้ก้อนหนึ่งไม่กินอีกก้อน.
 # ตัวเลขเป็นต่อก้อนต่อสัปดาห์: free = ฟรี 50M + 50M; paid / max ยังไม่ประกาศราคา (เลขเดิม แต่นับรายสัปดาห์ต่อก้อน)
 TIER_TOKEN_LIMITS = {
-    "free": {"burst": 200_000, "weekly": 50_000_000},
-    "paid": {"burst": 500_000, "weekly": 50_000_000},
+    "free": {"burst": 2_000_000, "weekly": 50_000_000},
+    "paid": {"burst": 2_000_000, "weekly": 50_000_000},
     "max": {"burst": 2_000_000, "weekly": 1_000_000_000},
 }
 # purpose ของคีย์บัญชี -> ก้อนโควตา (purpose อื่นที่ไม่ใช่ web นับเป็น "api")
@@ -105,7 +105,7 @@ RESERVATION_TTL_MS = 15 * 60 * 1000   # จองค้างนานกว่�
 
 # tier ของ API key -> โควตาต่อวัน (จำนวน request). 0 = ไม่จำกัด (paid)
 TIER_DAILY_LIMIT = {
-    "free": 100,   # ฟรี: จำกัดกันคนยิงถล่ม
+    "free": 1000,  # ฟรี: จำกัดกันคนยิงถล่ม (คีย์บัญชี: ต่อก้อน)
     "paid": 0,     # จ่ายเงิน/ซื้อ API: ไม่จำกัดโควตารายวัน
     "max": 0,
 }
@@ -553,7 +553,8 @@ _CONSUME_SQL = (
     " AND (usage_date IS NOT :today OR used_today < daily_limit)"
     " RETURNING used_today, daily_limit"
 )
-# Account keys share one daily count (checked over all the account's keys before this runs).
+# Account keys share one daily count per bucket (chat / api), checked over all of that bucket's
+# keys before this runs.
 _ACCOUNT_CONSUME_SQL = (
     "UPDATE org_api_keys SET"
     " used_today = CASE WHEN usage_date = :today THEN used_today + 1 ELSE 1 END,"
@@ -762,7 +763,8 @@ def _scope(conn, key_id: str) -> dict | None:
             "burst_id": key_id, "bonus": None, "where": "key_id=?", "arg": key_id}
 
 
-def _window_used(conn, scope: dict, start_ms: int, since_ms: int, now_ms: int) -> int:
+def _window_parts(conn, scope: dict, start_ms: int, since_ms: int, now_ms: int) -> tuple[int, int]:
+    """(charged, held): token ที่คิดแล้ว และที่จองค้างอยู่ ในหน้าต่างนี้"""
     charged = conn.execute(
         "SELECT COALESCE(SUM(COALESCE(charged_tokens, total_tokens, 0)), 0) FROM usage_events"
         f" WHERE {scope['where']} AND at_ms >= ?", (scope["arg"], max(start_ms, since_ms))).fetchone()[0]
@@ -770,7 +772,24 @@ def _window_used(conn, scope: dict, start_ms: int, since_ms: int, now_ms: int) -
         "SELECT COALESCE(SUM(tokens), 0) FROM quota_reservations"
         f" WHERE {scope['where']} AND at_ms >= ? AND at_ms > ?",
         (scope["arg"], start_ms, now_ms - RESERVATION_TTL_MS)).fetchone()[0]
-    return int(charged) + int(held)
+    return int(charged), int(held)
+
+
+def _window_used(conn, scope: dict, start_ms: int, since_ms: int, now_ms: int) -> int:
+    charged, held = _window_parts(conn, scope, start_ms, since_ms, now_ms)
+    return charged + held
+
+
+def _other_bucket_bonus_held(conn, scope: dict, limit: int, start_ms: int, since_ms: int,
+                             now_ms: int) -> int:
+    """โบนัสที่อีกก้อนของบัญชีเดียวกันจองค้างไว้ (ส่วนของการจองที่เกินเพดานรายสัปดาห์ของก้อนนั้น)
+
+    โบนัสใช้ร่วมกันทั้ง 2 ก้อน แต่ bonus_used ถูกหักตอน settle เท่านั้น — ถ้าไม่หักส่วนที่อีกก้อน
+    จองค้างไว้ ทั้ง 2 ก้อนจะเห็นโบนัสเต็มและจองเกินโบนัสที่มีจริงได้พร้อมกัน"""
+    other = "api" if scope["bucket"] == "chat" else "chat"
+    view = dict(scope, bucket=other, where=f"key_id IN ({_BUCKET_KEYS[other]})")
+    charged, held = _window_parts(conn, view, start_ms, since_ms, now_ms)
+    return max(0, charged + held - limit) - max(0, charged - limit)
 
 
 def _account_daily_used(conn, scope: dict) -> int:
@@ -812,7 +831,10 @@ def _quota_view(conn, key_id: str, now_ms: int, scope: dict | None = None) -> di
         daily = {"used": used, "limit": key["daily_limit"], "resets_at": _iso_bkk(next_midnight_ms(now_ms))}
     bonus = None
     if scope["bonus"] is not None:
-        bonus = {"granted": scope["bonus"][0], "remaining": scope["bonus"][1]}
+        # remaining = โบนัสที่ก้อนนี้ใช้ได้จริงตอนนี้ (หักส่วนที่อีกก้อนจองค้างไว้แล้ว)
+        held = _other_bucket_bonus_held(conn, scope, limits["weekly"], ws, since, now_ms) \
+            if scope["bonus"][1] > 0 else 0
+        bonus = {"granted": scope["bonus"][0], "remaining": max(0, scope["bonus"][1] - held)}
     plan = {"tier": scope["tier"], "scope": "account" if scope["account"] else "key",
             "bucket": scope["bucket"], "bonus": bonus}
     return {"burst": burst, "weekly": weekly, "daily_requests": daily, "plan": plan, "blocked_by": None}
