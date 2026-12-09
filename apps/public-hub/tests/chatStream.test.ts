@@ -9,7 +9,7 @@ const MSGS = [{ role: "user" as const, content: "hi" }];
 const QUOTA = {
   tier: "free",
   burst: { used: 10, limit: 100, percent: 10, resets_at: null },
-  monthly: { used: 10, limit: 1000, percent: 1, resets_at: null },
+  weekly: { used: 10, limit: 1000, percent: 1, resets_at: null },
 };
 
 /** A fetch that answers NDJSON in the given byte chunks (split anywhere, even mid-line). */
