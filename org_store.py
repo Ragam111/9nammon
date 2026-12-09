@@ -523,20 +523,41 @@ def verify_api_key(project_root: Path, raw_key: str) -> dict | None:
     }
 
 
+def _account_daily(conn, key_id: str) -> dict | None:
+    """คีย์ของบัญชี Google (มี purpose): โควตาคำขอรายวันเป็นของก้อน (chat / api) ของบัญชี
+    ตาม TIER_DAILY_LIMIT[tier ของแพ็กเกจ] ที่อ่านตอนนี้ — ไม่ใช่ daily_limit ที่เก็บไว้ในคีย์
+    (คีย์ที่สร้างก่อน #303 เก็บ 100 ไว้). คืน None สำหรับคีย์ที่ผู้ดูแลออก (purpose NULL)
+    ซึ่งใช้ daily_limit ของตัวเองเหมือนเดิม. คืน {"scope", "limit", "used"}; limit 0 = ไม่จำกัด"""
+    scope = _scope(conn, key_id)
+    if scope is None or scope["account"] is None:
+        return None
+    limit = TIER_DAILY_LIMIT.get(scope["tier"], 0)
+    used = _account_daily_used(conn, scope) if limit > 0 else 0
+    return {"scope": scope, "limit": limit, "used": used}
+
+
 def has_quota(project_root: Path, key_id: str) -> bool:
     """เช็คว่า key นี้ยังมีโควตาเหลือวันนี้ไหม โดย 'ไม่หัก' (peek อย่างเดียว)
 
     ใช้ที่ server เพื่อปฏิเสธเร็วก่อนอ่าน body. การหักจริงคือ consume_quota (จองแบบ atomic
     ก่อนเรียกโมเดล) และถ้าโมเดล/แชทล้มเหลว server จะเรียก refund_quota คืนให้
+    คีย์ของบัญชี Google ใช้เพดานของก้อนบัญชี (เหมือน quota_reserve ของ gateway)
     """
     try:
-        rec = _read(project_root, "SELECT active, daily_limit, used_today, usage_date"
-                                  " FROM org_api_keys WHERE key_id=?", (key_id,), one=True)
+        conn = _open(_prepare(project_root))
+        try:
+            rec = conn.execute("SELECT active, daily_limit, used_today, usage_date"
+                               " FROM org_api_keys WHERE key_id=?", (key_id,)).fetchone()
+            account = _account_daily(conn, key_id) if rec and rec["active"] else None
+        finally:
+            conn.close()
     except _STORE_ERRORS as e:
         print(f"[org][error] อ่านโควตาไม่ได้: {e}")
         return False
     if not rec or not rec["active"]:
         return False
+    if account is not None:
+        return account["limit"] == 0 or account["used"] < account["limit"]
     if rec["daily_limit"] == 0:
         return True  # paid = ไม่จำกัด
     if rec["usage_date"] != _today_str():
@@ -574,6 +595,16 @@ def consume_quota(project_root: Path, key_id: str) -> tuple:
     params = {"today": _today_str(), "key_id": key_id}
 
     def op(conn):
+        active = conn.execute("SELECT 1 FROM org_api_keys WHERE key_id=? AND active=1",
+                              (key_id,)).fetchone()
+        account = _account_daily(conn, key_id) if active else None
+        if account is not None:  # คีย์ของบัญชี: นับรวมทั้งก้อน เพดาน = tier ของแพ็กเกจ
+            if account["limit"] == 0:
+                return (True, -1)
+            if account["used"] >= account["limit"]:
+                return (False, 0)
+            conn.execute(_ACCOUNT_CONSUME_SQL, params)
+            return (True, account["limit"] - account["used"] - 1)
         row = conn.execute(_CONSUME_SQL, params).fetchone()
         if row is not None:
             return (True, row["daily_limit"] - row["used_today"])
@@ -607,9 +638,14 @@ def refund_quota(project_root: Path, key_id: str) -> RefundResult:
     - บันทึกไม่สำเร็จ = SAVE_FAILED (ผู้เรียกควร log warn)
     """
     def op(conn):
+        account = _account_daily(conn, key_id)
+        if account is not None and account["limit"] == 0:
+            return RefundResult.NOTHING  # แพ็กเกจไม่จำกัด: consume_quota ไม่ได้นับ
+        # คีย์ของบัญชีนับลง used_today ของคีย์นั้นเสมอ (ไม่ขึ้นกับ daily_limit ที่เก็บไว้)
+        guard = "" if account is not None else " AND daily_limit > 0"
         cur = conn.execute(
             "UPDATE org_api_keys SET used_today = used_today - 1"
-            " WHERE key_id=? AND daily_limit > 0 AND usage_date=? AND used_today > 0",
+            f" WHERE key_id=?{guard} AND usage_date=? AND used_today > 0",
             (key_id, _today_str()))
         return RefundResult.REFUNDED if cur.rowcount == 1 else RefundResult.NOTHING
 
