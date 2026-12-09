@@ -21,6 +21,8 @@ test("download: lists the release, install steps open in a dialog and Esc closes
   await expect(page.getByText("v9.9.9", { exact: true })).toBeVisible();
   await expect(page.locator("main").getByRole("link", { name: /^ดาวน์โหลด/ })).toHaveCount(3);
   await expect(page.getByText("ยังไม่มีใน v9.9.9")).toBeVisible(); // Windows ARM64 has no file
+  await expect(page.getByText(/คีย์สำหรับแอป Desktop สร้างได้ใน/)).toContainText("หลังเข้าสู่ระบบด้วย Google");
+  await expect(page.getByRole("link", { name: "Console › API Keys" })).toHaveAttribute("href", "#/platform/keys");
 
   const open = page.getByRole("button", { name: "วิธีติดตั้งบน macOS (Apple silicon)" });
   await open.click();

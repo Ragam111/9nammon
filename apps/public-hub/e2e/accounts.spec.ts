@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { axe, expect, noHorizontalScroll, test } from "./fixtures";
+import { axe, BAD_KEY, expect, GOOD_KEY, noHorizontalScroll, signInWithGoogle, test } from "./fixtures";
 
 // F5b PR 1: Google sign-in (faked at the core: /auth/google/start answers with a redirect back
 // to #/signin with a one-time code), several accounts on one browser, keys per account.
@@ -69,6 +69,8 @@ test("console: sign in, create a Terminal key shown once, revoke it", async ({ p
   await create.getByLabel("ใช้กับ").selectOption("terminal");
   await create.getByRole("button", { name: "สร้างคีย์" }).click();
   await expect(create.getByLabel("คีย์ใหม่")).toContainText(/^lca_f_/);
+  // only a Web Chat key can become the Workspace's key
+  await expect(create.getByRole("button", { name: "ใช้ใน Workspace" })).toHaveCount(0);
   await create.getByRole("button", { name: "เสร็จแล้ว" }).click();
   await expect(create).toBeHidden();
 
@@ -120,6 +122,38 @@ test("sign-in errors: cancelled at Google, and a spent code", async ({ page, cor
   await page.goto("/#/signin?code=spent&return=console");
   await expect(page.getByRole("alert")).toContainText("ถูกใช้ไปแล้ว");
   await expect(page.getByRole("button", { name: "ลองใหม่ด้วย Google" })).toBeEnabled();
+});
+
+test("an old pasted key left in this tab is never sent while a Google account is signed in", async ({ page, core }) => {
+  const seen: string[] = [];
+  page.on("request", (r) => {
+    const auth = r.headers().authorization;
+    if (auth) seen.push(auth);
+  });
+  await signInWithGoogle(page, core); // the account's Web Chat key is GOOD_KEY
+  await page.evaluate((old) => sessionStorage.setItem("lca.accessKey", old), BAD_KEY);
+  for (const route of ["/#/status", "/#/platform", "/#/packages", "/#/"]) {
+    await page.goto(route);
+    await page.reload(); // a fresh load reads the stores again
+    await page.waitForLoadState("networkidle");
+  }
+  expect(seen.some((h) => h.includes(BAD_KEY))).toBe(false);
+  expect(seen.some((h) => h === `Bearer ${GOOD_KEY}`)).toBe(true);
+  expect(await page.evaluate(() => sessionStorage.getItem("lca.accessKey"))).toBeNull();
+});
+
+test("signed in but without a Web Chat key: the Workspace points to Console › API Keys", async ({ page, core }) => {
+  await signInWithGoogle(page, core);
+  await page.evaluate(() => {
+    const [account] = JSON.parse(localStorage.getItem("lca.accounts.v1") ?? "[]");
+    localStorage.setItem("lca.accounts.v1", JSON.stringify([{ ...account, webKey: null, webKeyId: null }]));
+    localStorage.removeItem("lca.accessKey");
+  });
+  await page.goto("/#/new");
+  await expect(page.getByText("บัญชีนี้ยังไม่มีคีย์ Web Chat (อาจมีคีย์ครบ 10 แล้ว)")).toBeVisible();
+  await expect(page.getByRole("button", { name: "เข้าสู่ระบบด้วย Google" })).toHaveCount(0);
+  await page.getByRole("link", { name: "ไปที่ Console › API Keys" }).click();
+  await expect(page).toHaveURL(/#\/platform\/keys$/);
 });
 
 for (const scheme of ["light", "dark"] as const) {

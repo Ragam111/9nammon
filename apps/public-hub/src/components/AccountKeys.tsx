@@ -253,7 +253,8 @@ function CreateKey({
             <Button
               variant="secondary"
               onClick={() => {
-                // the Workspace chats with the signed-in account's Web Chat key
+                // the Workspace chats with the signed-in account's Web Chat key; only a web key can be it
+                if (made.purpose !== "web") return;
                 const account = activeAccount();
                 if (account) saveAccount({ ...account, webKey: made.secret, webKeyId: made.id });
                 saveKey(made.secret, true);

@@ -10,7 +10,7 @@ import type { Quota } from "../lib/quota";
 import { href } from "../lib/router";
 import { chatErrorText } from "../lib/statusView";
 import { filterConversations, loadSidebarOpen, modelName, modelNote, saveSidebarOpen } from "../lib/workspaceView";
-import { Badge, type BadgeTone, BrandMark, Button, cx, Drawer } from "../ui";
+import { Badge, type BadgeTone, BrandMark, Button, ButtonLink, Card, cx, Drawer } from "../ui";
 import { ChatSidebar } from "./workspace/ChatSidebar";
 import { Composer } from "./workspace/Composer";
 import { Message } from "./workspace/Message";
@@ -86,7 +86,7 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
         setQuota(r.me.quota);
       } else if (r.kind === "invalid") {
         dropWebKey();
-        setNotice("คีย์ Web Chat ของบัญชีนี้ใช้ไม่ได้แล้ว เข้าสู่ระบบด้วย Google อีกครั้งเพื่อรับคีย์ใหม่");
+        setNotice("คีย์ Web Chat ของบัญชีนี้ใช้ไม่ได้แล้ว (ถูกเพิกถอนหรือหมดอายุ)");
       } else if (r.kind === "offline") setStatus({ kind: "offline" });
       else if (r.kind === "unconfigured") setStatus({ kind: "error", message: "เว็บนี้ยังไม่ได้เชื่อมกับเครื่อง LCA" });
       else setStatus({ kind: "error", message: `เครื่องตอบกลับรหัส ${r.status}` });
@@ -113,7 +113,12 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
   );
   const empty = current.messages.length === 0;
 
-  if (!key) return <GoogleSignInPanel coreBase={coreBase} back="workspace" notice={notice} />;
+  if (!key) {
+    // signed in but no Web Chat key (making one failed, e.g. the account already has 10 keys,
+    // or it was revoked): signing in with Google again would not help, the Console does
+    if (activeAccount()) return <NoWebKey notice={notice} />;
+    return <GoogleSignInPanel coreBase={coreBase} back="workspace" notice={notice} />;
+  }
 
   /** The account's Web Chat key was revoked or expired: stop using it on this browser. */
   function dropWebKey() {
@@ -357,6 +362,29 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
         )}
       </section>
     </div>
+  );
+}
+
+/** Signed in with Google, but this browser has no Web Chat key for the account. */
+function NoWebKey({ notice }: { notice: string }) {
+  return (
+    <main className="grid place-items-center px-4 py-12 sm:py-20">
+      <Card className="grid w-full max-w-sm gap-4 p-6">
+        <h1 className="text-xl">ยังไม่มีคีย์ Web Chat</h1>
+        {notice && (
+          <p className="rounded-md bg-warn-bg p-3 text-sm text-warn" role="status">
+            {notice}
+          </p>
+        )}
+        <p className="text-sm text-muted">
+          บัญชีนี้ยังไม่มีคีย์ Web Chat (อาจมีคีย์ครบ 10 แล้ว) ไปที่ Console › API Keys
+          เพื่อเพิกถอนคีย์ที่ไม่ใช้ แล้วสร้างคีย์ Web Chat
+        </p>
+        <ButtonLink href={href("platform/keys")} className="w-full">
+          ไปที่ Console › API Keys
+        </ButtonLink>
+      </Card>
+    </main>
   );
 }
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { NODE_FACTS } from "../lib/docs";
 import { Button, Card } from "../ui";
 import { checkHealth, checkKey, type KeyCheck, type NodeHealth } from "../lib/coreApi";
-import { loadKey } from "../lib/keyStore";
+import { activeAccount } from "../lib/accounts";
 import { href } from "../lib/router";
 import { healthLine, keyLine, type StatusLine, type Tone } from "../lib/statusView";
 
@@ -32,11 +32,11 @@ export function Status({ coreBase }: { coreBase: string | null }) {
 
   const refresh = useCallback(async () => {
     setHealth("checking");
-    const saved = loadKey();
+    const saved = activeAccount()?.webKey ?? null; // the signed-in account's key, nothing else
     setKey(saved ? "checking" : "none");
     const [h, k] = await Promise.all([
       checkHealth(coreBase),
-      saved ? checkKey(coreBase, saved.key) : Promise.resolve("none" as const),
+      saved ? checkKey(coreBase, saved) : Promise.resolve("none" as const),
     ]);
     setHealth(h);
     setKey(k);

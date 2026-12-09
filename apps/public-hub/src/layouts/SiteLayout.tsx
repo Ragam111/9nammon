@@ -86,7 +86,9 @@ export function SiteLayout({ route, coreBase, extra, footerExtra, children }: Pr
     const now = activeAccount();
     setAccount(now);
     setSignedIn(now?.webKey != null);
-    if (!now) clearKey();
+    // the stored key mirrors the active account's Web Chat key: an old pasted key never survives
+    if (now?.webKey) saveKey(now.webKey, true);
+    else clearKey();
   }, [route]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: applyAccount only sets state

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { CREDIT_STATUS } from "../lib/console";
 import { checkHealth, checkKey, type KeyCheck, type NodeHealth } from "../lib/coreApi";
 import { chatSnippets } from "../lib/docs";
-import { loadKey } from "../lib/keyStore";
+import { activeAccount } from "../lib/accounts";
 import { maskKey } from "../lib/keyVault";
 import { href, type Route } from "../lib/router";
 import { healthLine, keyLine, type Tone } from "../lib/statusView";
@@ -58,7 +58,7 @@ export function Platform({ route, coreBase }: { route: Route; coreBase: string |
 }
 
 function Overview({ coreBase }: { coreBase: string | null }) {
-  const [active] = useState(() => loadKey()?.key ?? null); // read once per visit
+  const [active] = useState(() => activeAccount()?.webKey ?? null); // read once per visit
   const [health, setHealth] = useState<NodeHealth | "checking">("checking");
   const [me, setMe] = useState<KeyCheck | "checking" | "none">(active ? "checking" : "none");
   const snippets = chatSnippets(coreBase, active ? maskKey(active) : undefined);
