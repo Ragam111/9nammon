@@ -34,6 +34,8 @@ services:
       LCA_CORS_ORIGINS: ${LCA_CORS_ORIGINS:-https://lcacode.com,https://www.lcacode.com}
       LCA_CHAT_CONCURRENCY: ${LCA_CHAT_CONCURRENCY:-1}
       LCA_OLLAMA_TIMEOUT_S: ${LCA_OLLAMA_TIMEOUT_S:-95}
+      # keep_alive sent with each chat (e.g. 2h); empty = left out, Ollama's OLLAMA_KEEP_ALIVE applies
+      LCA_OLLAMA_KEEP_ALIVE: ${LCA_OLLAMA_KEEP_ALIVE:-}
       LCA_ISSUANCE_SECRET: ${LCA_ISSUANCE_SECRET:-}
       # F5b Google sign-in on the hub: off ({"google": false}) until all three are set in .env
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
@@ -54,6 +56,9 @@ services:
       # The i3 can take minutes to start Ollama beside core; failed checks in this window do not
       # count, so `up` no longer marks core unhealthy (and leaves the tunnel down) during boot.
       start_period: 180s
+    # SIGTERM starts a drain: running chats get up to 100 s (DRAIN_ON_STOP_S), then the gateway
+    # flushes the audit log and exits 0. Docker sends SIGKILL only after this grace period.
+    stop_grace_period: 110s
     mem_limit: 512m
 
   tunnel:

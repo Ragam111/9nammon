@@ -76,6 +76,24 @@ class CoreComposeTests(unittest.TestCase):
         self.assertIn("--force-recreate", watchdog)
         self.assertNotRegex(watchdog, r"\b(pull|build|down|rm -rf|volume)\b", "the watchdog only restarts")
 
+    def test_graceful_stop_and_keep_alive_passthrough(self):
+        core = self.services["core"]
+        grace = re.search(r"^    stop_grace_period:\s*(\d+)s\s*$", core, re.M)
+        self.assertIsNotNone(grace, "core needs stop_grace_period so SIGTERM can drain chats")
+        # the gateway's drain (default and clamp) must end before Docker's SIGKILL
+        gw = (CORE.parent / "gateway" / "app_server.example.py").read_text(encoding="utf-8")
+        drain_max = float(re.search(r"^DRAIN_ON_STOP_MAX_S = ([\d.]+)", gw, re.M).group(1))
+        drain = float(re.search(r"^DRAIN_ON_STOP_S = ([\d.]+)", gw, re.M).group(1))
+        self.assertLess(drain, drain_max + 0.001)
+        self.assertLess(drain_max, int(grace.group(1)))
+        self.assertRegex(core, r"(?m)^      LCA_OLLAMA_KEEP_ALIVE: \$\{LCA_OLLAMA_KEEP_ALIVE:-\}$")
+        for name in ("tunnel", "ollama"):
+            self.assertNotIn("stop_grace_period", self.services[name], name)
+        self.assertRegex(self.dockerfile, r'(?m)^CMD \["python", "app_server.py"',
+                         "exec-form CMD: python is PID 1 and gets SIGTERM")
+        example = (CORE / ".env.example").read_text(encoding="utf-8")
+        self.assertIn("# LCA_OLLAMA_KEEP_ALIVE=2h", example)
+
     def test_images_are_pinned(self):
         for image in re.findall(r"image:\s*(\S+)", self.compose):
             if image == "lca-core:local":
