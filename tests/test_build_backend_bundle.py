@@ -77,7 +77,7 @@ class BundleTest(unittest.TestCase):
     def write(self, rel, text):
         p = self.repo / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text, encoding="utf-8")
+        p.write_bytes(text.encode("utf-8"))  # exact bytes: write_text turns \n into \r\n on Windows
 
     def git(self, *args):
         subprocess.run(["git", "-C", str(self.repo), *args], check=True, env=self.env, capture_output=True)
