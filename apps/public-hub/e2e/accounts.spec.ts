@@ -32,9 +32,9 @@ test("home: Google sign-in shows please-wait, then the packages page with the ac
   await expect(page).toHaveURL(/#\/packages$/);
   await expect(page.getByRole("heading", { name: "แพ็กเกจ", exact: true })).toBeVisible();
   const mine = page.getByTestId("my-tokens");
-  await expect(mine.getByText("เดือนนี้", { exact: true })).toBeVisible();
+  await expect(mine.getByText("Chat AI · สัปดาห์นี้", { exact: true })).toBeVisible();
   await expect(mine.getByText("โบนัสครั้งเดียว")).toBeVisible();
-  await expect(page.getByRole("list", { name: "แพ็กเกจรายเดือน" }).getByRole("heading", { level: 2 })).toHaveCount(3);
+  await expect(page.getByRole("list", { name: "แพ็กเกจรายสัปดาห์" }).getByRole("heading", { level: 2 })).toHaveCount(3);
   // one Web Chat key was made for this browser
   expect([...(core.accounts?.keys.get(ANN.username) ?? [])].map((k) => k.purpose)).toEqual(["web"]);
   // the account is remembered on the site pages, with its tokens on the home page

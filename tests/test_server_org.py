@@ -556,13 +556,19 @@ class ServerOrgTest(unittest.TestCase):
         key = d["api_key"]["key"]
         from app import org_store
         limit = org_store.TIER_DAILY_LIMIT["free"]
+        # start near the cap: sending all `limit` requests back to back would trip the gateway's
+        # per-key rate limit (L2) before the daily cap once the cap is large
+        org_store._write(Path(self._tmp.name), lambda c: c.execute(
+            "UPDATE org_api_keys SET used_today=?, usage_date=? WHERE owner='dev'",
+            (limit - 2, org_store._today_str())))
         hdr = {"X-API-Key": key}
         body = {"messages": [{"role": "user", "content": "hi"}]}
-        for _ in range(limit):
+        for _ in range(2):
             st, _ = self._req("POST", "/api/chat", body, headers=hdr)
             self.assertEqual(st, 200)
-        st, _ = self._req("POST", "/api/chat", body, headers=hdr)
+        st, d = self._req("POST", "/api/chat", body, headers=hdr)
         self.assertEqual(st, 429)
+        self.assertIn("รายวัน", d.get("error", ""))  # the daily cap, not the L2 rate limit
 
 
 if __name__ == "__main__":

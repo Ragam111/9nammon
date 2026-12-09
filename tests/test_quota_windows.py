@@ -1,4 +1,4 @@
-"""F3 Hybrid Dual-Window Quota: 5-hour burst window + monthly window (the 1st, 00:00 Bangkok)
+"""F3 Hybrid Dual-Window Quota: 5-hour burst window + weekly window (Wednesday 15:00 Bangkok)
 + free daily request cap, reserve/settle/release, telemetry, rollover, and the gateway wiring.
 
 Times are passed in explicitly (now_ms) so window edges are exact and independent of the
@@ -46,13 +46,10 @@ class TimeTests(unittest.TestCase):
         self.assertEqual(org_store.week_start_ms(bkk("2026-12-10 01:00:00")),
                          int(datetime.fromisoformat("2026-12-09T08:00:00+00:00").timestamp() * 1000))
 
-    def test_month_starts_on_the_first_bangkok(self):
-        self.assertEqual(org_store.month_start_ms(bkk("2026-12-01 00:00:00")), bkk("2026-12-01 00:00:00"))
-        self.assertEqual(org_store.month_start_ms(bkk("2026-11-30 23:59:59")), bkk("2026-11-01 00:00:00"))
-        self.assertEqual(org_store.next_month_start_ms(bkk("2026-12-31 23:59:59")), bkk("2027-01-01 00:00:00"))
-        # = 30 Nov 17:00 UTC
-        self.assertEqual(org_store.month_start_ms(bkk("2026-12-01 01:00:00")),
-                         int(datetime.fromisoformat("2026-11-30T17:00:00+00:00").timestamp() * 1000))
+    def test_next_week_starts_the_following_wednesday_15_bangkok(self):
+        self.assertEqual(org_store.next_week_start_ms(bkk("2026-12-09 14:59:59")), bkk("2026-12-09 15:00:00"))
+        self.assertEqual(org_store.next_week_start_ms(bkk("2026-12-09 15:00:00")), bkk("2026-12-16 15:00:00"))
+        self.assertEqual(org_store.next_week_start_ms(bkk("2026-12-30 16:00:00")), bkk("2027-01-06 15:00:00"))
 
     def test_host_timezone_does_not_matter(self):
         if not hasattr(time, "tzset"):
@@ -151,41 +148,42 @@ class BurstWindowTests(StoreBase):
         self.assertEqual((q["burst"]["used"], q["burst"]["percent"]), (FREE["burst"] + 900, 100))
 
 
-class MonthlyWindowTests(StoreBase):
-    def test_month_full_is_refused_until_the_first(self):
-        # several burst windows during the month add up to the monthly limit
-        start = bkk("2026-12-03 09:00:00")
-        per = FREE["monthly"] // 5
+class WeeklyWindowTests(StoreBase):
+    def test_week_full_is_refused_until_wednesday_15(self):
+        # several burst windows during the week add up to the weekly limit
+        start = bkk("2026-12-10 09:00:00")
+        per = FREE["weekly"] // 5
         for i in range(5):
             self.event(start + i * 6 * H, per)
-        now = bkk("2026-12-20 12:00:00")
+        now = bkk("2026-12-14 12:00:00")
         r = self.reserve(now, 500)
-        self.assertEqual((r["ok"], r["blocked_by"]), (False, "monthly"))
-        self.assertEqual(r["quota"]["monthly"]["resets_at"], "2027-01-01T00:00:00+07:00")
-        self.assertFalse(self.reserve(bkk("2026-12-31 23:59:59"), 500)["ok"])
-        ok = self.reserve(bkk("2027-01-01 00:00:00"), 500)
+        self.assertEqual((r["ok"], r["blocked_by"]), (False, "weekly"))
+        self.assertEqual(r["quota"]["weekly"]["resets_at"], "2026-12-16T15:00:00+07:00")
+        self.assertFalse(self.reserve(bkk("2026-12-16 14:59:59"), 500)["ok"])
+        ok = self.reserve(bkk("2026-12-16 15:00:00"), 500)
         self.assertTrue(ok["ok"])
-        self.assertEqual(ok["quota"]["monthly"]["used"], 500)
+        self.assertEqual(ok["quota"]["weekly"]["used"], 500)
+        self.assertEqual(ok["quota"]["weekly"]["resets_at"], "2026-12-23T15:00:00+07:00")
 
     def test_both_windows_full_reports_burst_first(self):
         now = bkk("2026-12-05 12:00:00")
-        self.event(bkk("2026-12-03 09:00:00"), FREE["monthly"] - FREE["burst"])
+        self.event(bkk("2026-12-03 09:00:00"), FREE["weekly"] - FREE["burst"])
         self.settle(self.reserve(now - H, 100), now - H + 1, FREE["burst"], 0)
         r = self.reserve(now, 100)
         self.assertEqual(r["blocked_by"], "burst")
 
     def test_pc_off_across_the_reset_needs_no_cron(self):
-        self.event(bkk("2026-11-29 20:00:00"), FREE["monthly"])  # full in November
-        q = org_store.quota_status(self.root, self.key, now_ms=bkk("2026-12-02 08:00:00"))
-        self.assertEqual(q["monthly"]["used"], 0)
-        self.assertEqual(q["monthly"]["resets_at"], "2027-01-01T00:00:00+07:00")
+        self.event(bkk("2026-12-09 14:00:00"), FREE["weekly"])  # full in the week before
+        q = org_store.quota_status(self.root, self.key, now_ms=bkk("2026-12-10 08:00:00"))
+        self.assertEqual(q["weekly"]["used"], 0)
+        self.assertEqual(q["weekly"]["resets_at"], "2026-12-16T15:00:00+07:00")
 
     def test_usage_before_the_switch_day_does_not_count(self):
         self.event(bkk("2026-12-06 09:00:00"), 40_000)
         org_store._write(self.root, lambda c: c.execute(
             "UPDATE org_meta SET value=? WHERE name='quota_since_ms'", (str(bkk("2026-12-06 10:00:00")),)))
         q = org_store.quota_status(self.root, self.key, now_ms=bkk("2026-12-06 11:00:00"))
-        self.assertEqual(q["monthly"]["used"], 0)
+        self.assertEqual(q["weekly"]["used"], 0)
 
 
 class SettleReleaseTests(StoreBase):
@@ -197,7 +195,7 @@ class SettleReleaseTests(StoreBase):
         self.assertEqual(low["quota"]["burst"]["used"], 150)  # the unused 850 went back
         high = self.settle(self.reserve(self.T0 + 2, 100), self.T0 + 3, 400, 300)
         self.assertEqual(high["charged_tokens"], 700)
-        self.assertEqual(high["quota"]["monthly"]["used"], 850)
+        self.assertEqual(high["quota"]["weekly"]["used"], 850)
 
     def test_unknown_counts_are_charged_the_estimate(self):
         out = self.settle(self.reserve(self.T0, 640), self.T0 + 1)
@@ -219,7 +217,7 @@ class SettleReleaseTests(StoreBase):
         self.assertEqual(res["quota"]["daily_requests"]["used"], 1)
         self.assertTrue(org_store.quota_release(self.root, res["reservation"], now_ms=self.T0 + 1))
         q = org_store.quota_status(self.root, self.key, now_ms=self.T0 + 2)
-        self.assertEqual((q["burst"]["used"], q["monthly"]["used"]), (0, 0))
+        self.assertEqual((q["burst"]["used"], q["weekly"]["used"]), (0, 0))
         self.assertEqual(q["daily_requests"]["used"], 0)
         self.assertIsNone(q["burst"]["resets_at"])  # a failed first request does not start the 5 hours
         self.assertFalse(org_store.quota_release(self.root, res["reservation"]))  # only once
@@ -234,7 +232,7 @@ class SettleReleaseTests(StoreBase):
     def test_a_crashed_reservation_stops_counting_after_the_ttl(self):
         self.reserve(self.T0, 5000)
         q = org_store.quota_status(self.root, self.key, now_ms=self.T0 + org_store.RESERVATION_TTL_MS + 1)
-        self.assertEqual(q["monthly"]["used"], 0)
+        self.assertEqual(q["weekly"]["used"], 0)
 
     def test_concurrent_reservations_cannot_overspend(self):
         estimate = FREE["burst"] // 40  # 40 fit: below the free daily request cap
@@ -281,8 +279,8 @@ class PaidTests(StoreBase):
         r = self.reserve(bkk("2026-12-06 10:00:00"), 50_000)
         self.assertTrue(r["ok"])
         self.assertIsNone(r["quota"]["daily_requests"])
-        self.assertEqual((r["quota"]["burst"]["limit"], r["quota"]["monthly"]["limit"]),
-                         (PAID["burst"], PAID["monthly"]))
+        self.assertEqual((r["quota"]["burst"]["limit"], r["quota"]["weekly"]["limit"]),
+                         (PAID["burst"], PAID["weekly"]))
 
 
 class RolloverTests(StoreBase):
@@ -326,7 +324,7 @@ class GatewayQuotaTests(Base):
         status, _, body = self.chat(HI)
         self.assertEqual(status, 200)
         q = json.loads(body)["quota"]
-        self.assertEqual((q["burst"]["used"], q["monthly"]["used"]), (150, 150))
+        self.assertEqual((q["burst"]["used"], q["weekly"]["used"]), (150, 150))
         self.assertEqual(q["daily_requests"]["used"], 1)
         self.assertIsNone(q["blocked_by"])
         self.assertEqual(json.loads(body)["remaining"], org_store.TIER_DAILY_LIMIT["free"] - 1)
@@ -338,7 +336,7 @@ class GatewayQuotaTests(Base):
         self.assertEqual(json.loads(body)["quota"]["burst"]["limit"], FREE["burst"])
         status, _, body = self.req("GET", "/api/quota", headers=auth)
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["quota"]["monthly"]["limit"], FREE["monthly"])
+        self.assertEqual(json.loads(body)["quota"]["weekly"]["limit"], FREE["weekly"])
         self.assertEqual(self.req("GET", "/api/quota")[0], 401)
         self.assertEqual(self.req("POST", "/api/quota", headers=auth)[0], 405)
 
@@ -362,7 +360,7 @@ class GatewayQuotaTests(Base):
         self.gw.generate = down
         self.assertEqual(self.chat(HI)[0], 502)
         q = org_store.quota_status(self.project, self.key_id)
-        self.assertEqual((q["burst"]["used"], q["monthly"]["used"], q["daily_requests"]["used"]), (0, 0, 0))
+        self.assertEqual((q["burst"]["used"], q["weekly"]["used"], q["daily_requests"]["used"]), (0, 0, 0))
 
     def test_store_failure_fails_closed(self):
         with mock.patch.object(org_store, "quota_reserve",

@@ -14,7 +14,7 @@ export type Route =
   | "docs"
   | "status"
   | "pricing" // the Pricing section of the home page, so it can be linked from any page
-  | "packages" // monthly packages and the signed-in person's tokens (Google sign-in lands here)
+  | "packages" // weekly packages and the signed-in person's tokens (Google sign-in lands here)
   | "platform"
   | "platform/keys"
   | "platform/usage"

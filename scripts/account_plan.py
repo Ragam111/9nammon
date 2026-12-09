@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Put a Google account on a monthly package, or show its package (operator only).
+"""Put a Google account on a weekly package, or show its package (operator only).
 
     python3 scripts/account_plan.py show ann@example.com
     python3 scripts/account_plan.py set ann@example.com paid     # free | paid (50M) | max (1000M)
     python3 scripts/account_plan.py --data-dir /path/to/data set ann@example.com max
 
-Packages are per calendar month (the 1st, 00:00 Asia/Bangkok) with a 5-hour anti-burst window,
-shared by all of the account's keys. The one-time sign-up bonus is kept when the package changes.
+Packages are per week (resets Wednesday 15:00 Asia/Bangkok) with a 5-hour anti-burst window, and
+apply to each of the account's two buckets: Chat AI (web keys) and API (terminal and agent keys).
+The one-time sign-up bonus is shared by both buckets and kept when the package changes.
 There is no command that moves tokens between accounts. Prints one JSON line, never a key.
 Exit 1 if the store cannot be opened, 2 for a bad package or account.
 """

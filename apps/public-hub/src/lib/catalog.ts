@@ -4,10 +4,12 @@
 // than the product does:
 //   free -> org_store.TIER_DAILY_LIMIT["free"] = 100 requests a day
 //   paid, max -> TIER_DAILY_LIMIT = 0 (no daily cap); usage_store TIER_UNIT_PRICE = 0.10
-//   all  -> org_store.TIER_TOKEN_LIMITS: tokens per 5-hour window (burstTokens) and per calendar
-//           month (monthlyTokens, resets on the 1st at 00:00 Asia/Bangkok)
+//   all  -> org_store.TIER_TOKEN_LIMITS: tokens per 5-hour window (burstTokens) and per week
+//           (weeklyTokens, resets every Wednesday at 15:00 Asia/Bangkok), each PER BUCKET
 //   every new Google account -> org_store.ACCOUNT_BONUS_TOKENS once (BONUS_TOKENS below)
-// All keys of one Google account share one package: more keys never mean more tokens.
+// A Google account has two buckets (org_store.QUOTA_BUCKETS): Chat AI (the Web Chat key) and
+// API key (Terminal and Agent keys). Each gets the full numbers; using one never uses the other.
+// All keys in one bucket share it: more keys never mean more tokens.
 // Domain A copies these numbers instead of importing them: the two domains share no code.
 // scripts/check_domain_boundary.py fails CI if the copies drift.
 
@@ -20,14 +22,26 @@ export interface Tier {
   priceNote: string;
   dailyLimit: number; // 0 means no daily cap
   burstTokens: number; // tokens per 5-hour window, opened by the first request
-  monthlyTokens: number; // tokens per calendar month, resets on the 1st at 00:00 Asia/Bangkok
+  weeklyTokens: number; // tokens per week per bucket, resets Wednesday 15:00 Asia/Bangkok
   unitPriceThb: number;
   summary: string;
   cta: string;
 }
 
-/** One-time sign-up bonus per Google account, used after the month's tokens run out. */
+/** One-time sign-up bonus per Google account, shared by both buckets, used after a bucket's week runs out. */
 export const BONUS_TOKENS = 5000000;
+
+/** When the weekly tokens come back (org_store.week_start_ms). */
+export const WEEKLY_RESET = "รีเซ็ตทุกวันพุธ 15:00 น.";
+
+/** The free plan in short lines, for the packages page and the home pricing section. */
+export const FREE_START = [
+  "API key 50M token/สัปดาห์",
+  "Chat AI 50M token/สัปดาห์",
+  "จำกัดรอบ 5 ชั่วโมง",
+  "ใช้ได้ทุกโมเดล",
+  WEEKLY_RESET,
+] as const;
 
 export const TIERS: readonly Tier[] = [
   {
@@ -35,12 +49,12 @@ export const TIERS: readonly Tier[] = [
     name: "ฟรี",
     price: "฿0",
     priceNote: "ไม่ต้องใช้บัตร",
-    dailyLimit: 100,
-    burstTokens: 200000,
-    monthlyTokens: 20000000,
+    dailyLimit: 1000,
+    burstTokens: 2000000,
+    weeklyTokens: 50000000,
     unitPriceThb: 0,
-    summary: "API Key ฟรี 20M token ต่อเดือน เข้าสู่ระบบด้วย Google แล้วใช้ได้เลย",
-    cta: "รับ API Key ฟรี",
+    summary: "เริ่มต้นฟรี: API key 50M + Chat AI 50M token ต่อสัปดาห์ เข้าสู่ระบบด้วย Google แล้วใช้ได้เลย",
+    cta: "เริ่มต้นฟรี",
   },
   {
     id: "paid",
@@ -48,10 +62,10 @@ export const TIERS: readonly Tier[] = [
     price: "เร็วๆ นี้",
     priceNote: "ยังไม่ประกาศราคา",
     dailyLimit: 0,
-    burstTokens: 500000,
-    monthlyTokens: 50000000,
+    burstTokens: 2000000,
+    weeklyTokens: 50000000,
     unitPriceThb: 0.1,
-    summary: "50M token ต่อเดือน สำหรับใช้ทำงานทุกวัน ไม่จำกัดจำนวนคำขอต่อวัน",
+    summary: "API key และ Chat AI อย่างละ 50M token ต่อสัปดาห์ ไม่จำกัดจำนวนคำขอต่อวัน",
     cta: "สนใจแพ็กเกจ 50M",
   },
   {
@@ -61,9 +75,9 @@ export const TIERS: readonly Tier[] = [
     priceNote: "ยังไม่ประกาศราคา",
     dailyLimit: 0,
     burstTokens: 2000000,
-    monthlyTokens: 1000000000,
+    weeklyTokens: 1000000000,
     unitPriceThb: 0.1,
-    summary: "1000M token ต่อเดือน สำหรับทีมและเอเจนต์ที่รันต่อเนื่อง",
+    summary: "API key และ Chat AI อย่างละ 1000M token ต่อสัปดาห์ สำหรับทีมและเอเจนต์ที่รันต่อเนื่อง",
     cta: "สนใจแพ็กเกจ 1000M",
   },
 ];
@@ -73,7 +87,7 @@ export function planName(tier: string): string {
   return tier === "free" ? "ฟรี" : (TIERS.find((t) => t.id === tier)?.name ?? tier);
 }
 
-/** "20M", "1000M", "200K": short token counts for package names and bars. */
+/** "50M", "1000M", "2M": short token counts for package names and bars. */
 export function shortTokens(n: number): string {
   if (n >= 1_000_000 && n % 1_000_000 === 0) return `${n / 1_000_000}M`;
   if (n >= 1000 && n % 1000 === 0) return `${n / 1000}K`;
@@ -92,11 +106,13 @@ export interface FeatureRow {
 export const FEATURES: readonly FeatureRow[] = [
   { feature: "รันโมเดลบนเครื่องผ่าน Ollama", free: true, paid: true, max: true },
   { feature: "โค้ดอยู่บนเครื่องของคุณ", free: true, paid: true, max: true },
-  { feature: "token ต่อเดือน (รีเซ็ตวันที่ 1)", free: "20M", paid: "50M", max: "1000M" },
-  { feature: "token ต่อ 5 ชั่วโมง (กันใช้พรวดเดียว)", free: "200K", paid: "500K", max: "2M" },
-  { feature: "คำขอต่อวัน", free: "100", paid: "ไม่จำกัดรายวัน", max: "ไม่จำกัดรายวัน" },
+  { feature: "API key: token ต่อสัปดาห์ (รีเซ็ตพุธ 15:00 น.)", free: "50M", paid: "50M", max: "1000M" },
+  { feature: "Chat AI: token ต่อสัปดาห์ (แยกจาก API key)", free: "50M", paid: "50M", max: "1000M" },
+  { feature: "token ต่อ 5 ชั่วโมง ต่อก้อน (กันใช้พรวดเดียว)", free: "2M", paid: "2M", max: "2M" },
+  { feature: "คำขอต่อวัน ต่อก้อน", free: "1000", paid: "ไม่จำกัดรายวัน", max: "ไม่จำกัดรายวัน" },
+  { feature: "ใช้ได้ทุกโมเดล", free: true, paid: true, max: true },
   { feature: "โบนัสบัญชีใหม่ครั้งเดียว", free: "5M", paid: "5M", max: "5M" },
-  { feature: "ทุกคีย์ของบัญชีใช้โควตาเดียวกัน", free: true, paid: true, max: true },
+  { feature: "สร้างคีย์เพิ่มไม่ได้ token เพิ่ม", free: true, paid: true, max: true },
   { feature: "เข้าเครื่องจากข้างนอกผ่าน Cloudflare Tunnel", free: true, paid: true, max: true },
   { feature: "ประวัติการใช้งานแยกตามคีย์", free: true, paid: true, max: true },
 ];
@@ -119,7 +135,7 @@ export const PILLARS = [
 
 export const STEPS = [
   { title: "ติดตั้ง LCA", body: "ดาวน์โหลดตัวติดตั้งสำหรับ Windows แล้วให้ Ollama โหลดโมเดลขนาดเล็กที่เครื่องรับไหว" },
-  { title: "รับ API Key", body: `เข้าสู่ระบบด้วย Google รับคีย์ฟรี ${shortTokens(TIERS[0].monthlyTokens)} token ต่อเดือน วันละ ${TIERS[0].dailyLimit} คำขอ` },
+  { title: "รับ API Key", body: `เข้าสู่ระบบด้วย Google ฟรี API key ${shortTokens(TIERS[0].weeklyTokens)} + Chat AI ${shortTokens(TIERS[0].weeklyTokens)} token ต่อสัปดาห์ วันละ ${TIERS[0].dailyLimit} คำขอต่อก้อน` },
   { title: "เริ่มถามเรื่องโค้ด", body: "เปิด Workspace ใส่คีย์ แล้วถามได้เลย หรือเรียก API จากโปรแกรมของคุณเอง" },
 ] as const;
 
@@ -148,7 +164,7 @@ export const FAQ = [
   {
     id: "fair-use",
     q: "สร้างหลายคีย์หรือหลายบัญชีเพื่อได้ token เพิ่มได้ไหม",
-    a: "ไม่ได้ ทุกคีย์ของบัญชี Google เดียวใช้โควตาก้อนเดียวกัน ลบคีย์แล้วสร้างใหม่ยอดก็ไม่รีเซ็ต โบนัสได้ครั้งเดียวต่อบัญชี และโอน token ให้คนอื่นไม่ได้",
+    a: "ไม่ได้ บัญชี Google หนึ่งมีโควตา 2 ก้อน คือ API key และ Chat AI คีย์ทุกอันในก้อนเดียวกันใช้ยอดร่วมกัน ลบคีย์แล้วสร้างใหม่ยอดก็ไม่รีเซ็ต โบนัสได้ครั้งเดียวต่อบัญชี และโอน token ให้คนอื่นไม่ได้",
   },
   {
     id: "billing",

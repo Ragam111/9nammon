@@ -1,13 +1,14 @@
 import { useSession } from "../layouts/SiteLayout";
-import { BONUS_TOKENS, shortTokens, TIERS } from "../lib/catalog";
+import { BONUS_TOKENS, FREE_START, shortTokens, TIERS, WEEKLY_RESET } from "../lib/catalog";
 import { href } from "../lib/router";
 import { Badge, Button, ButtonLink, Card } from "../ui";
 import { MyTokens } from "./MyTokens";
 
 /**
  * #/packages: where Google sign-in lands. The person's own tokens first, then the three
- * monthly packages. Only the free one can be taken here; 50M and 1000M are moved onto an
- * account by the operator (scripts/account_plan.py) until payment opens.
+ * weekly packages (per bucket: API key and Chat AI). Only the free one can be taken here; 50M and
+ * 1000M are "coming soon" with no price and are moved onto an account by the operator
+ * (scripts/account_plan.py) until payment opens.
  */
 export function Packages({ coreBase }: { coreBase: string | null }) {
   const session = useSession();
@@ -16,8 +17,8 @@ export function Packages({ coreBase }: { coreBase: string | null }) {
       <header>
         <h1 className="text-3xl">แพ็กเกจ</h1>
         <p className="mt-2 text-muted">
-          โควตานับต่อเดือน (รีเซ็ตวันที่ 1 เวลา 00:00 น.) และกันใช้พรวดเดียวด้วยหน้าต่าง 5 ชั่วโมง ทุกคีย์ของบัญชี Google
-          เดียวใช้โควตาก้อนเดียวกัน บัญชีใหม่ได้โบนัส {shortTokens(BONUS_TOKENS)} token ครั้งเดียว ใช้หลังโควตาเดือนนั้นหมด
+          เริ่มต้นฟรี: API key 50M + Chat AI 50M token ต่อสัปดาห์ แยกกันคนละก้อน จำกัดรอบ 5 ชั่วโมง ใช้ได้ทุกโมเดล{" "}
+          {WEEKLY_RESET} บัญชีใหม่ได้โบนัส {shortTokens(BONUS_TOKENS)} token ครั้งเดียว ใช้หลังโควตาสัปดาห์หมด
         </p>
       </header>
 
@@ -34,7 +35,7 @@ export function Packages({ coreBase }: { coreBase: string | null }) {
         </Card>
       )}
 
-      <ul className="grid gap-4 md:grid-cols-3" aria-label="แพ็กเกจรายเดือน">
+      <ul className="grid gap-4 md:grid-cols-3" aria-label="แพ็กเกจรายสัปดาห์">
         {TIERS.map((t) => (
           <Card as="li" key={t.id} className={t.id === "paid" ? "flex flex-col ring-2 ring-accent" : "flex flex-col"}>
             <div className="flex items-center justify-between gap-2">
@@ -42,16 +43,21 @@ export function Packages({ coreBase }: { coreBase: string | null }) {
               {t.id !== "free" && <Badge>เร็วๆ นี้</Badge>}
             </div>
             <p className="mt-3">
-              <span className="font-display text-4xl font-bold">{shortTokens(t.monthlyTokens)}</span>{" "}
-              <span className="text-sm text-muted">token ต่อเดือน</span>
+              <span className="font-display text-4xl font-bold">{shortTokens(t.weeklyTokens)}</span>{" "}
+              <span className="text-sm text-muted">token ต่อสัปดาห์ ต่อก้อน</span>
             </p>
-            <p className="mt-1 text-sm text-muted">
-              {t.price} · {t.priceNote}
-            </p>
+            <p className="mt-1 text-sm text-muted">{t.id === "free" ? `${t.price} · ${t.priceNote}` : "เร็วๆ นี้"}</p>
             <p className="mt-3 text-muted">{t.summary}</p>
             <ul className="mt-4 grid gap-1.5 text-sm">
-              <li>✓ {shortTokens(t.burstTokens)} token ต่อ 5 ชั่วโมง</li>
-              <li>✓ {t.dailyLimit > 0 ? `วันละ ${t.dailyLimit} คำขอ` : "ไม่จำกัดจำนวนคำขอต่อวัน"}</li>
+              {t.id === "free" ? (
+                FREE_START.map((line) => <li key={line}>✓ {line}</li>)
+              ) : (
+                <>
+                  <li>✓ {shortTokens(t.burstTokens)} token ต่อ 5 ชั่วโมง</li>
+                  <li>✓ ไม่จำกัดจำนวนคำขอต่อวัน</li>
+                </>
+              )}
+              {t.id === "free" && <li>✓ วันละ {t.dailyLimit} คำขอต่อก้อน</li>}
             </ul>
             <div className="mt-auto pt-6">
               {t.id === "free" ? (
