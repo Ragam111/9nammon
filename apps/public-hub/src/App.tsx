@@ -1,18 +1,18 @@
 import { lazy, Suspense, useId, useState } from "react";
 import { coreApiBase } from "./lib/coreApi";
-import { saveKey } from "./lib/keyStore";
 import { type FxMode, type FxStyle, loadFxMode, loadFxStyle, saveFxMode, saveFxStyle } from "./lib/pixelScene";
-import { isHomeRoute, isPlatformRoute, navigate, useRoute } from "./lib/router";
-import { subscriptionApiBase } from "./lib/subscriptionApi";
+import { isHomeRoute, isPlatformRoute, useRoute } from "./lib/router";
 import { SiteLayout } from "./layouts/SiteLayout";
 import { Home } from "./pages/Home";
 
 // Only the home page ships in the first bundle; every other route is its own chunk, fetched
 // when someone opens it. Keeps the first load small on low-end phones and laptops.
-const AccessPanel = lazy(() => import("./components/AccessPanel").then((m) => ({ default: m.AccessPanel })));
 const DevPortal = lazy(() => import("./components/DevPortal").then((m) => ({ default: m.DevPortal })));
 const Docs = lazy(() => import("./components/Docs").then((m) => ({ default: m.Docs })));
 const Download = lazy(() => import("./components/Download").then((m) => ({ default: m.Download })));
+const GoogleSignInPanel = lazy(() =>
+  import("./components/GoogleSignInPanel").then((m) => ({ default: m.GoogleSignInPanel })),
+);
 const Packages = lazy(() => import("./components/Packages").then((m) => ({ default: m.Packages })));
 const Platform = lazy(() => import("./components/Platform").then((m) => ({ default: m.Platform })));
 const Status = lazy(() => import("./components/Status").then((m) => ({ default: m.Status })));
@@ -25,7 +25,6 @@ const routeFallback = <div className="min-h-screen" aria-busy="true" />;
 
 const CORE_APP_URL = (import.meta.env.VITE_CORE_APP_URL ?? "").trim();
 const CORE_API = coreApiBase(import.meta.env.VITE_CORE_API_URL);
-const API_BASE = subscriptionApiBase(import.meta.env.VITE_SUBSCRIPTION_API_URL);
 const RELEASE_REPO = (import.meta.env.VITE_RELEASE_REPO ?? "").trim() || "Ragam111/9nammon";
 
 export function App() {
@@ -94,18 +93,10 @@ export function App() {
       {route === "packages" && <Packages coreBase={CORE_API} />}
       {route === "ui" && <UiShowcase />}
       {isPlatformRoute(route) && <Platform route={route} coreBase={CORE_API} />}
-      {route === "access" && (
-        <AccessPanel
-          coreBase={CORE_API}
-          onConnected={(key, remember) => {
-            saveKey(key, remember);
-            navigate("new"); // one forward step; the workspace never sends people back here
-          }}
-        />
-      )}
+      {/* #/access (and the old /access link) is the sign-in page: Google only, no key box */}
+      {route === "access" && <GoogleSignInPanel coreBase={CORE_API} back="workspace" />}
       {isHomeRoute(route) && (
         <Home
-          apiBase={API_BASE}
           coreBase={CORE_API}
           scenery={scenery}
           sceneryStyle={style}

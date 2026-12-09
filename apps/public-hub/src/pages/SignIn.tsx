@@ -61,12 +61,9 @@ function Exchange({ hash, coreBase }: { hash: string; coreBase: string | null })
         <p role="alert" className="mt-3 text-muted">
           {signInErrorText(error)}
         </p>
-        <div className="mt-6 grid gap-2 sm:grid-cols-2">
+        <div className="mt-6 grid gap-2">
           <Button onClick={() => session.startGoogle(back)} disabled={!session.googleReady}>
             ลองใหม่ด้วย Google
-          </Button>
-          <Button variant="secondary" onClick={session.openSignIn}>
-            ใช้ Access Key
           </Button>
         </div>
         <p className="mt-4 text-center text-sm">

@@ -48,7 +48,7 @@ export function healthLine(h: NodeHealth | "checking", configured: boolean): Sta
 
 export function keyLine(k: KeyCheck | "checking" | "none"): StatusLine {
   if (k === "none")
-    return { tone: "muted", label: "ยังไม่มีคีย์ในเบราว์เซอร์นี้", detail: "เชื่อมต่อด้วย Access Key เพื่อตรวจคีย์ของคุณด้วย" };
+    return { tone: "muted", label: "ยังไม่ได้เข้าสู่ระบบในเบราว์เซอร์นี้", detail: "เข้าสู่ระบบด้วย Google เพื่อตรวจคีย์ของบัญชีคุณด้วย" };
   if (k === "checking") return { tone: "muted", label: "กำลังตรวจคีย์…", detail: "" };
   switch (k.kind) {
     case "connected": {
@@ -56,35 +56,13 @@ export function keyLine(k: KeyCheck | "checking" | "none"): StatusLine {
       return { tone: "ok", label: "คีย์ใช้งานได้", detail: who || "เครื่องยอมรับคีย์นี้" };
     }
     case "invalid":
-      return { tone: "bad", label: "คีย์ใช้ไม่ได้", detail: "เครื่องไม่ยอมรับคีย์นี้ ตรวจคีย์อีกครั้ง หรือขอคีย์ใหม่จากผู้ดูแล" };
+      return { tone: "bad", label: "คีย์ใช้ไม่ได้", detail: "เครื่องไม่ยอมรับคีย์นี้ เข้าสู่ระบบด้วย Google อีกครั้งเพื่อรับคีย์ใหม่" };
     case "offline":
       return { tone: "bad", label: "ตรวจคีย์ไม่ได้", detail: "ติดต่อเครื่อง LCA ไม่ได้ในตอนนี้" };
     case "unconfigured":
       return { tone: "muted", label: "ยังไม่ได้เชื่อมต่อ", detail: "เว็บนี้ยังไม่ได้ตั้งค่าที่อยู่ของเครื่อง LCA" };
     default:
       return { tone: "warn", label: "เครื่องตอบข้อผิดพลาด", detail: `รหัส ${k.status} ลองใหม่อีกครั้งในอีกสักครู่` };
-  }
-}
-
-/**
- * Message for a failed key check on #/access. `health` is the public status fetched first:
- * a node that answers health but not the key check is most likely blocked by Cloudflare
- * Access on the key route (the browser sees a redirect it may not follow, i.e. "offline").
- */
-export function accessError(k: Exclude<KeyCheck, { kind: "connected" }>, health: NodeHealth | "checking"): string {
-  switch (k.kind) {
-    case "invalid":
-      return "เครื่องไม่ยอมรับคีย์นี้ ตรวจว่าคัดลอกมาครบ หรือขอคีย์ใหม่จากผู้ดูแล";
-    case "unconfigured":
-      return "เว็บนี้ยังไม่ได้เชื่อมกับเครื่อง LCA (VITE_CORE_API_URL ว่างอยู่)";
-    case "offline":
-      return health === "online"
-        ? "เครื่องออนไลน์ แต่การตรวจคีย์ถูกกั้นไว้ น่าจะเป็น Cloudflare Access ที่ยังไม่ได้ยกเว้นเส้นทางตรวจคีย์ แจ้งผู้ดูแลระบบ"
-        : "ติดต่อเครื่อง LCA ไม่ได้ ตรวจว่าเครื่อง เกตเวย์ และ tunnel เปิดอยู่ แล้วลองใหม่";
-    default:
-      return k.status === 429
-        ? "ตรวจคีย์ถี่เกินไป รอสักครู่แล้วลองใหม่"
-        : `เครื่องตอบกลับข้อผิดพลาด (รหัส ${k.status}) ลองใหม่อีกครั้งในอีกสักครู่`;
   }
 }
 

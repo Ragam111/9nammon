@@ -43,11 +43,11 @@ test("#/ui opens the component showcase", () => {
   assert.equal(parseRoute("#/ui"), "ui");
 });
 
-test("sign-in methods: Access Key and Google are both offered (F5b)", async () => {
+test("sign-in methods: Google only, the site has no Access Key box", async () => {
   const { SIGN_IN_METHODS, readyMethods } = await import("../src/lib/signIn.ts");
   assert.deepEqual(
     readyMethods().map((m) => m.id),
-    ["access-key", "google"],
+    ["google"],
   );
   assert.ok(SIGN_IN_METHODS.every((m) => m.note.length > 0));
   assert.deepEqual(

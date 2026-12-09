@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { CREDIT_STATUS, KEY_ENV, terminalSnippets } from "../lib/console";
 import { checkKey, type KeyCheck } from "../lib/coreApi";
-import { loadKey } from "../lib/keyStore";
+import { activeAccount } from "../lib/accounts";
 import { maskKey } from "../lib/keyVault";
 import { href } from "../lib/router";
 import { Badge, ButtonLink, Card, Segmented } from "../ui";
@@ -13,7 +13,7 @@ import { QuotaBars } from "./QuotaBars";
 /** #/platform/usage: quota of the key in use, credit status and Terminal use. coreApi only. */
 export function ConsoleUsage({ coreBase }: { coreBase: string | null }) {
   const { account } = useSession();
-  const [active] = useState(() => loadKey()?.key ?? null);
+  const [active] = useState(() => activeAccount()?.webKey ?? null);
   const [me, setMe] = useState<KeyCheck | "checking" | "none">(active ? "checking" : "none");
   const snippets = terminalSnippets(coreBase);
   const [lang, setLang] = useState<(typeof snippets)[number]["lang"]>("setup");

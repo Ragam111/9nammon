@@ -282,6 +282,33 @@ export async function axe(page: Page): Promise<string[]> {
   return r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`);
 }
 
+/**
+ * Be signed in with Google the way #/signin leaves the browser: an account in the account store
+ * whose Web Chat key is GOOD_KEY, mirrored in the key store. The website has no other way in.
+ * Pass `core` to also give the fake core the session, for pages that call /api/account/*.
+ */
+export async function signInWithGoogle(page: Page, core?: FakeCore, webKey: string = GOOD_KEY) {
+  const user = "e2e@example.com";
+  const token = `lca_s_${"e".repeat(20)}`;
+  if (core) {
+    const acc = (core.accounts ??= newAccounts());
+    acc.sessions.set(token, user);
+    acc.keys.set(user, [{ id: "w1", prefix: webKey.slice(0, 12), label: "Web Chat", purpose: "web", secret: webKey }]);
+  }
+  await page.goto("/#/");
+  await page.evaluate(
+    ({ account, key }) => {
+      localStorage.setItem("lca.accounts.v1", JSON.stringify([account]));
+      localStorage.setItem("lca.accounts.active", account.username);
+      localStorage.setItem("lca.accessKey", key);
+    },
+    {
+      account: { username: user, name: "E2E", email: user, token, expiresMs: 0, webKey, webKeyId: "w1" },
+      key: webKey,
+    },
+  );
+}
+
 export async function noHorizontalScroll(page: Page) {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow, "page scrolls sideways").toBeLessThanOrEqual(0);

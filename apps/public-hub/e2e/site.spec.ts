@@ -1,4 +1,4 @@
-import { axe, BAD_KEY, expect, fakeNetwork, GOOD_KEY, noHorizontalScroll, test } from "./fixtures";
+import { axe, expect, fakeNetwork, noHorizontalScroll, signInWithGoogle, test } from "./fixtures";
 
 // Every page that uses SiteLayout. The Workspace (#/new) has its own layout and joins in C3.
 const PAGES = [
@@ -52,25 +52,14 @@ test("node offline shows as offline, not as an error page", async ({ page }) => 
   await expect(page.getByRole("region", { name: /รันบนเครื่องของคุณเอง/ }).getByText("ออฟไลน์")).toBeVisible();
 });
 
-test("sign in with an Access Key: wrong key is refused, right key opens the Workspace", async ({ page }) => {
+test("sign-in dialog: Google only, no Access Key box", async ({ page }) => {
   await page.goto("/#/");
   await page.getByRole("button", { name: "เข้าสู่ระบบ", exact: true }).first().click();
   const dialog = page.getByRole("dialog", { name: "เข้าสู่ระบบ LCA" });
   await expect(dialog).toBeVisible();
-
-  await dialog.getByLabel("Access Key").fill("not-a-key");
-  await dialog.getByRole("button", { name: "เข้าสู่ระบบ", exact: true }).click();
-  await expect(dialog.getByText("รูปแบบไม่ใช่ Access Key")).toBeVisible();
-
-  await dialog.getByLabel("Access Key").fill(BAD_KEY);
-  await dialog.getByRole("button", { name: "เข้าสู่ระบบ", exact: true }).click();
-  await expect(dialog.getByText("เครื่องไม่ยอมรับคีย์นี้")).toBeVisible();
-
-  await dialog.getByLabel("Access Key").fill(GOOD_KEY);
-  await dialog.getByRole("button", { name: "เข้าสู่ระบบ", exact: true }).click();
-  await expect(page).toHaveURL(/#\/new$/);
-  // The key stays in this tab only (sessionStorage), never in localStorage unless remembered.
-  expect(await page.evaluate(() => [sessionStorage.length > 0, localStorage.getItem("lca.accessKey")])).toEqual([true, null]);
+  await expect(dialog.getByRole("button", { name: "เข้าสู่ระบบด้วย Google" })).toBeVisible();
+  await expect(dialog.getByLabel("Access Key")).toHaveCount(0);
+  await expect(dialog.locator("input")).toHaveCount(0);
 });
 
 test("sign-in dialog: Esc closes it and focus goes back to the button", async ({ page }) => {
@@ -85,8 +74,7 @@ test("sign-in dialog: Esc closes it and focus goes back to the button", async ({
 });
 
 test("signed in: header offers the Workspace and signing out", async ({ page }) => {
-  await page.goto("/#/");
-  await page.evaluate((k) => sessionStorage.setItem("lca.accessKey", k), GOOD_KEY);
+  await signInWithGoogle(page);
   await page.reload();
   await expect(page.getByRole("banner").getByRole("link", { name: "เปิด Workspace" })).toBeVisible();
 });

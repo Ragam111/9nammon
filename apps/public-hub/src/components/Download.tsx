@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Badge, Button, ButtonLink, Card, Modal } from "../ui";
+import { href } from "../lib/router";
 import {
   detectPlatform,
   INSTALL_STEPS,
@@ -45,6 +46,13 @@ export function Download({ repo }: Props) {
           Ollama
         </a>{" "}
         ด้วย
+      </p>
+      <p className="mt-2 max-w-2xl text-muted">
+        คีย์สำหรับแอป Desktop สร้างได้ใน{" "}
+        <a href={href("platform/keys")} className="text-accent underline underline-offset-2">
+          Console › API Keys
+        </a>{" "}
+        หลังเข้าสู่ระบบด้วย Google
       </p>
 
       {state === null && (

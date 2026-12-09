@@ -78,7 +78,7 @@ function Panel({ theme }: { theme: "light" | "dark" }) {
 
       <Group title="ช่องกรอก">
         <div className="grid gap-4">
-          <Input label="Access Key" placeholder="lca_f_…" hint="คีย์อยู่ในเบราว์เซอร์นี้เท่านั้น" autoComplete="off" />
+          <Input label="อีเมล" placeholder="name@example.com" hint="ตัวอย่างช่องกรอกพร้อมคำอธิบาย" autoComplete="off" />
           <Input label="ชื่อคีย์" defaultValue="" error="ต้องใส่ชื่อคีย์" />
           <Select label="โมเดล" defaultValue="1.5b">
             <option value="1.5b">qwen2.5-coder 1.5b</option>

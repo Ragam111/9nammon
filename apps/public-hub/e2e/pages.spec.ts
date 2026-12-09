@@ -1,4 +1,4 @@
-import { expect, GOOD_KEY, test } from "./fixtures";
+import { expect, signInWithGoogle, test } from "./fixtures";
 
 // C4: download, status, docs, access and developer pages on the shared UI kit.
 
@@ -21,6 +21,8 @@ test("download: lists the release, install steps open in a dialog and Esc closes
   await expect(page.getByText("v9.9.9", { exact: true })).toBeVisible();
   await expect(page.locator("main").getByRole("link", { name: /^ดาวน์โหลด/ })).toHaveCount(3);
   await expect(page.getByText("ยังไม่มีใน v9.9.9")).toBeVisible(); // Windows ARM64 has no file
+  await expect(page.getByText(/คีย์สำหรับแอป Desktop สร้างได้ใน/)).toContainText("หลังเข้าสู่ระบบด้วย Google");
+  await expect(page.getByRole("link", { name: "Console › API Keys" })).toHaveAttribute("href", "#/platform/keys");
 
   const open = page.getByRole("button", { name: "วิธีติดตั้งบน macOS (Apple silicon)" });
   await open.click();
@@ -47,8 +49,7 @@ test("download: a GitHub failure offers a retry that works", async ({ page }) =>
 });
 
 test("status: live node and key checks, node facts without machine details", async ({ page }) => {
-  await page.goto("/#/");
-  await page.evaluate((k) => sessionStorage.setItem("lca.accessKey", k), GOOD_KEY);
+  await signInWithGoogle(page);
   await page.goto("/#/status");
   const main = page.locator("main");
   await expect(main.getByText("ออนไลน์")).toBeVisible();
@@ -75,14 +76,13 @@ test("docs: node section and snippet language switch", async ({ page }) => {
   await expect(page.locator("pre").filter({ hasText: "await fetch" })).toBeVisible();
 });
 
-test("access page: wrong format is refused, the right key opens the Workspace", async ({ page }) => {
+test("access page: sign in with Google, no key box", async ({ page }) => {
   await page.goto("/#/access");
-  await page.locator("main").getByLabel("Access Key").fill("nope");
-  await page.locator("main").getByRole("button", { name: "เข้าใช้ Workspace" }).click();
-  await expect(page.locator("main").getByRole("alert")).toContainText("รูปแบบไม่ใช่ Access Key");
-  await page.locator("main").getByLabel("Access Key").fill(GOOD_KEY);
-  await page.locator("main").getByRole("button", { name: "เข้าใช้ Workspace" }).click();
-  await expect(page).toHaveURL(/#\/new$/);
+  const main = page.locator("main");
+  await expect(main.getByRole("heading", { name: "เข้าสู่ระบบ LCA" })).toBeVisible();
+  await expect(main.getByRole("button", { name: "เข้าสู่ระบบด้วย Google" })).toBeVisible();
+  await expect(main.getByLabel("Access Key")).toHaveCount(0);
+  await expect(main.locator("input")).toHaveCount(0);
 });
 
 test("developer page: switching to enrol shows the enrolment form", async ({ page }) => {

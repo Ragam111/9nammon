@@ -1,6 +1,6 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { useSession } from "../layouts/SiteLayout";
-import { PURPOSE_LABEL, saveAccount, type StoredAccount } from "../lib/accounts";
+import { activeAccount, PURPOSE_LABEL, saveAccount, type StoredAccount } from "../lib/accounts";
 import {
   type AccountKey,
   accountMe,
@@ -214,7 +214,7 @@ function CreateKey({
   const [purpose, setPurpose] = useState<KeyPurpose>("terminal");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [made, setMade] = useState<{ secret: string; purpose: KeyPurpose | null } | null>(null);
+  const [made, setMade] = useState<{ id: string; secret: string; purpose: KeyPurpose | null } | null>(null);
   const [copied, setCopied] = useState(false);
 
   async function submit(e: FormEvent) {
@@ -225,7 +225,7 @@ function CreateKey({
     const r = await createAccountKey(coreBase, token, label.trim(), purpose);
     setBusy(false);
     if (r.kind !== "ok") return setError(failText(r.kind, r.kind === "refused" ? r.message : undefined));
-    setMade({ secret: r.value.secret, purpose: r.value.purpose });
+    setMade({ id: r.value.id, secret: r.value.secret, purpose: r.value.purpose });
     onMade();
   }
 
@@ -253,6 +253,10 @@ function CreateKey({
             <Button
               variant="secondary"
               onClick={() => {
+                // the Workspace chats with the signed-in account's Web Chat key; only a web key can be it
+                if (made.purpose !== "web") return;
+                const account = activeAccount();
+                if (account) saveAccount({ ...account, webKey: made.secret, webKeyId: made.id });
                 saveKey(made.secret, true);
                 navigate("new");
               }}

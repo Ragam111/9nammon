@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { checkKey, type KeyCheck } from "../lib/coreApi";
-import { loadKey } from "../lib/keyStore";
+import { activeAccount } from "../lib/accounts";
 import { planName } from "../lib/catalog";
 import { href } from "../lib/router";
 import { QuotaBars } from "./QuotaBars";
@@ -11,7 +11,7 @@ import { Card } from "../ui";
  * with the key this browser already holds (whoami). Nothing shows without a key.
  */
 export function MyTokens({ coreBase, compact = false }: { coreBase: string | null; compact?: boolean }) {
-  const [key] = useState(() => loadKey()?.key ?? null);
+  const [key] = useState(() => activeAccount()?.webKey ?? null);
   const [me, setMe] = useState<KeyCheck | "checking" | null>(key ? "checking" : null);
 
   useEffect(() => {

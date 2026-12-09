@@ -1,9 +1,10 @@
 // Ways to sign in, as data. The header's "เข้าสู่ระบบ" button and the sign-in dialog list
-// what is here, so adding Google sign-in (F5b) is one entry plus its panel, not a redesign.
+// what is here. The website signs in with Google only: Access Keys are made in the Console
+// after Google sign-in and used by the Terminal, Agent and API calls, never typed into the site.
 // Only `ready` methods are offered. Google also needs the node to say it is switched on
 // (accountConfig in coreApi); until then the dialog shows it as not yet open.
 
-export type SignInMethodId = "access-key" | "google";
+export type SignInMethodId = "google";
 
 export interface SignInMethod {
   id: SignInMethodId;
@@ -14,12 +15,6 @@ export interface SignInMethod {
 }
 
 export const SIGN_IN_METHODS: readonly SignInMethod[] = [
-  {
-    id: "access-key",
-    label: "Access Key",
-    note: "วางคีย์ lca_f_ หรือ lca_p_ ที่ได้รับ เครื่อง LCA จะตรวจคีย์ให้",
-    ready: true,
-  },
   {
     id: "google",
     label: "บัญชี Google",

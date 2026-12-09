@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { NODE_FACTS } from "../lib/docs";
 import { Button, Card } from "../ui";
 import { checkHealth, checkKey, type KeyCheck, type NodeHealth } from "../lib/coreApi";
-import { loadKey } from "../lib/keyStore";
+import { activeAccount } from "../lib/accounts";
 import { href } from "../lib/router";
 import { healthLine, keyLine, type StatusLine, type Tone } from "../lib/statusView";
 
@@ -32,11 +32,11 @@ export function Status({ coreBase }: { coreBase: string | null }) {
 
   const refresh = useCallback(async () => {
     setHealth("checking");
-    const saved = loadKey();
+    const saved = activeAccount()?.webKey ?? null; // the signed-in account's key, nothing else
     setKey(saved ? "checking" : "none");
     const [h, k] = await Promise.all([
       checkHealth(coreBase),
-      saved ? checkKey(coreBase, saved.key) : Promise.resolve("none" as const),
+      saved ? checkKey(coreBase, saved) : Promise.resolve("none" as const),
     ]);
     setHealth(h);
     setKey(k);
@@ -56,7 +56,7 @@ export function Status({ coreBase }: { coreBase: string | null }) {
 
       <ul aria-live="polite" aria-busy={busy} className="mt-8 rounded-lg border border-line bg-surface-raised shadow-1">
         <Row title="เครื่อง LCA" line={healthLine(health, coreBase !== null)} />
-        <Row title="Access Key ของคุณ" line={keyLine(key)} />
+        <Row title="คีย์ Web Chat ของบัญชีคุณ" line={keyLine(key)} />
       </ul>
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-muted">
@@ -88,7 +88,7 @@ export function Status({ coreBase }: { coreBase: string | null }) {
         </a>{" "}
         หรือ{" "}
         <a href={href("access")} className="text-accent underline underline-offset-2">
-          เชื่อมต่อด้วย Access Key
+          เข้าสู่ระบบด้วย Google
         </a>
       </p>
     </main>

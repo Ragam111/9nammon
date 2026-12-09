@@ -9,9 +9,9 @@ import { href, navigate } from "../../lib/router";
 import { Button, ButtonLink } from "../../ui";
 
 /**
- * A centered overview: what LCA is, then one main way in — "เข้าสู่ระบบด้วย Google" (F5b) —
- * with an Access Key as the second. Below, a prompt box (nothing is sent from here; the text
- * waits in this tab for the Workspace).
+ * A centered overview: what LCA is, then the one way in — "เข้าสู่ระบบด้วย Google" (F5b).
+ * There is no Access Key box on the site. Below, a prompt box (nothing is sent from here; the
+ * text waits in this tab for the Workspace).
  */
 export function HomeHero({
   scenery,
@@ -64,25 +64,15 @@ export function HomeHero({
           ) : (
             <>
               <Button
-               
                 onClick={() => session.startGoogle("packages")}
                 disabled={!session.googleReady}
                 aria-describedby={session.googleReady ? undefined : "google-off"}
               >
                 เข้าสู่ระบบด้วย Google
               </Button>
-              {session.signedIn ? (
-                <ButtonLink href={href("new")} variant="secondary">
-                  เปิด Workspace
-                </ButtonLink>
-              ) : (
-                <Button variant="secondary" onClick={session.openSignIn}>
-                  ใช้ Access Key
-                </Button>
-              )}
               {!session.googleReady && (
                 <p id="google-off" className="text-sm text-muted">
-                  เครื่อง LCA ยังไม่เปิดการเข้าสู่ระบบด้วย Google ใช้ Access Key ไปก่อนได้
+                  เครื่อง LCA ยังไม่เปิดการเข้าสู่ระบบด้วย Google ลองใหม่ภายหลัง
                 </p>
               )}
             </>
@@ -143,8 +133,8 @@ export function HomeHero({
             ดาวน์โหลด LCA
           </a>
           <span aria-hidden="true"> · </span>
-          <a href="#get-access" className="text-accent underline underline-offset-2">
-            ขอ Access Key
+          <a href={href("platform/keys")} className="text-accent underline underline-offset-2">
+            API Key สำหรับ Terminal และ Agent
           </a>
         </p>
       </div>

@@ -114,7 +114,7 @@ export const returnRoute = (back: SignInReturn): Route =>
 export function signInErrorText(error: string): string {
   switch (error) {
     case "not_configured":
-      return "ผู้ดูแลยังไม่เปิดการเข้าสู่ระบบด้วย Google ใช้ Access Key ไปก่อนได้";
+      return "ผู้ดูแลยังไม่เปิดการเข้าสู่ระบบด้วย Google ลองใหม่ภายหลัง";
     case "cancelled":
       return "ยกเลิกการเข้าสู่ระบบที่หน้า Google แล้ว";
     case "expired":

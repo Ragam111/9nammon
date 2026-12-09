@@ -36,7 +36,7 @@ export const FOOTER_COLUMNS: readonly { title: string; links: readonly NavLink[]
     title: "ช่วยเหลือ",
     links: [
       { label: "สถานะระบบ", route: "status" },
-      { label: "เชื่อมต่อด้วย Access Key", route: "access" },
+      { label: "เข้าสู่ระบบด้วย Google", route: "access" },
       { label: "แจ้งปัญหาบน GitHub", url: "https://github.com/Ragam111/9nammon/issues" },
     ],
   },
