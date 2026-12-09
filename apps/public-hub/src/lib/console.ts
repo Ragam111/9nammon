@@ -38,25 +38,6 @@ export const CREDIT_STATUS: CreditStatus = {
     "ยอดเครดิตและประวัติการใช้จ่ายรายครั้งดูได้หลังเข้าสู่ระบบด้วย Google คีย์ที่ผู้ดูแลออกให้ใช้ตามโควตาและไม่หักเครดิต",
 };
 
-export type KeyHealth = "unchecked" | "checking" | "ok" | "invalid" | "offline" | "error";
-
-/** Badge wording for a key's live check. */
-export function keyHealthBadge(s: KeyHealth): { tone: "ok" | "bad" | "warn" | "neutral"; label: string } {
-  switch (s) {
-    case "ok":
-      return { tone: "ok", label: "ใช้งานได้" };
-    case "invalid":
-      return { tone: "bad", label: "ถูกปฏิเสธ" };
-    case "offline":
-      return { tone: "warn", label: "ตรวจไม่ได้" };
-    case "error":
-      return { tone: "warn", label: "เครื่องตอบผิดพลาด" };
-    case "checking":
-      return { tone: "neutral", label: "กำลังตรวจ…" };
-    default:
-      return { tone: "neutral", label: "ยังไม่ได้ตรวจ" };
-  }
-}
 
 /** Satang as baht for display: 12345 -> "฿123.45", -500 -> "-฿5.00". */
 export function baht(satang: number): string {

@@ -1,9 +1,8 @@
 import type { Page } from "@playwright/test";
-import { axe, expect, GOOD_KEY, noHorizontalScroll, test } from "./fixtures";
+import { axe, expect, GOOD_KEY, noHorizontalScroll, signInWithGoogle, test } from "./fixtures";
 
 async function signedIn(page: Page) {
-  await page.goto("/#/");
-  await page.evaluate((k) => sessionStorage.setItem("lca.accessKey", k), GOOD_KEY);
+  await signInWithGoogle(page);
   await page.goto("/#/new");
   await expect(page.getByText("เชื่อมต่อแล้ว · free")).toBeVisible();
 }
@@ -24,9 +23,39 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
-test("no key: the Workspace asks for one in place", async ({ page }) => {
+test("signed out: the Workspace offers Google sign-in in place, no key box", async ({ page }) => {
   await page.goto("/#/new");
-  await expect(page.getByRole("heading", { name: "เข้าใช้ Workspace" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "เข้าสู่ระบบ LCA" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "เข้าสู่ระบบด้วย Google" })).toBeVisible();
+  await expect(page.getByLabel("Access Key")).toHaveCount(0);
+  await expect(page.locator("input[type=password]")).toHaveCount(0);
+});
+
+test("a key pasted into an older version of the site is not used and is forgotten", async ({ page }) => {
+  await page.goto("/#/");
+  await page.evaluate((k) => {
+    sessionStorage.setItem("lca.accessKey", k);
+    localStorage.setItem("lca.keyVault", JSON.stringify([{ id: "a", name: "old", key: k, added: 1 }]));
+  }, GOOD_KEY);
+  await page.reload();
+  await page.goto("/#/new");
+  await expect(page.getByRole("button", { name: "เข้าสู่ระบบด้วย Google" })).toBeVisible();
+  expect(
+    await page.evaluate(() => [sessionStorage.getItem("lca.accessKey"), localStorage.getItem("lca.keyVault")]),
+  ).toEqual([null, null]);
+});
+
+test("the Workspace chats with the signed-in account's Web Chat key", async ({ page, core }) => {
+  core.sent = [];
+  const seen: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/chat")) seen.push(r.headers().authorization ?? "");
+  });
+  await signedIn(page);
+  await input(page).fill("hello");
+  await input(page).press("Enter");
+  await expect(page.getByText("ได้รับแล้ว: hello")).toBeVisible();
+  expect(seen).toEqual([`Bearer ${GOOD_KEY}`]);
 });
 
 test("send a message, get an answer with a copyable code block, history keeps it", async ({ page, core }) => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CREDIT_STATUS, KEY_ENV, keyHealthBadge, terminalSnippets } from "../src/lib/console.ts";
+import { CREDIT_STATUS, KEY_ENV, terminalSnippets } from "../src/lib/console.ts";
 import { coreUrl } from "../src/lib/coreApi.ts";
 
 test("terminal snippets read the key from the environment, never inline", () => {
@@ -18,9 +18,3 @@ test("credits say they are not live rather than showing a balance", () => {
   assert.doesNotMatch(CREDIT_STATUS.label + CREDIT_STATUS.detail, /฿|\d+\.\d\d/);
 });
 
-test("every key state has a label", () => {
-  for (const s of ["unchecked", "checking", "ok", "invalid", "offline", "error"] as const)
-    assert.ok(keyHealthBadge(s).label.length > 0, s);
-  assert.equal(keyHealthBadge("ok").tone, "ok");
-  assert.equal(keyHealthBadge("invalid").tone, "bad");
-});

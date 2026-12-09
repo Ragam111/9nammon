@@ -15,11 +15,11 @@ async function openAccounts(page: Page, name: string) {
   await page.getByRole("button", { name: `บัญชี: ${name}` }).click();
 }
 
-test("Google is off: the home button says so and Access Key still works", async ({ page }) => {
+test("Google is off: the home button says so and offers no Access Key instead", async ({ page }) => {
   await page.goto("/#/");
   await expect(page.getByRole("button", { name: "เข้าสู่ระบบด้วย Google" })).toBeDisabled();
   await expect(page.locator("#google-off")).toBeVisible();
-  await expect(page.getByRole("button", { name: "ใช้ Access Key" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "ใช้ Access Key" })).toHaveCount(0);
 });
 
 test("home: Google sign-in shows please-wait, then the packages page with the account's tokens", async ({ page, core }) => {

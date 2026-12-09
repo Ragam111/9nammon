@@ -1,14 +1,12 @@
-import { useEffect, useState } from "react";
-import { AccessForm } from "../components/AccessForm";
+import { useEffect } from "react";
 import { FeatureMatrix } from "../components/FeatureMatrix";
-import { BONUS_TOKENS, FAQ, PILLARS, shortTokens, STEPS, TIERS, type TierId } from "../lib/catalog";
+import { BONUS_TOKENS, FAQ, PILLARS, shortTokens, STEPS, TIERS } from "../lib/catalog";
 import type { FxMode, FxStyle } from "../lib/pixelScene";
 import { href } from "../lib/router";
-import { Accordion, Button, ButtonLink, Card } from "../ui";
+import { Accordion, ButtonLink, Card } from "../ui";
 import { HomeHero } from "./home/HomeHero";
 
 interface Props {
-  apiBase: string | null;
   coreBase: string | null;
   scenery?: FxMode;
   sceneryStyle?: FxStyle;
@@ -16,9 +14,7 @@ interface Props {
   section?: string;
 }
 
-export function Home({ apiBase, coreBase, scenery = "off", sceneryStyle = "nature", section }: Props) {
-  const [tier, setTier] = useState<TierId>("free");
-
+export function Home({ coreBase, scenery = "off", sceneryStyle = "nature", section }: Props) {
   // Arriving with #/pricing (or an old #pricing link): scroll once the section exists.
   useEffect(() => {
     const hash = globalThis.location?.hash.slice(1);
@@ -90,22 +86,14 @@ export function Home({ apiBase, coreBase, scenery = "off", sceneryStyle = "natur
                 <li>✓ {shortTokens(t.monthlyTokens)} token ต่อเดือน (รีเซ็ตวันที่ 1)</li>
                 <li>✓ {shortTokens(t.burstTokens)} token ต่อ 5 ชั่วโมง</li>
               </ul>
-              <Button
-                variant={t.id === "paid" ? "primary" : "secondary"}
-                className="mt-6 w-full"
-                onClick={() => {
-                  setTier(t.id);
-                  document.getElementById("get-access")?.scrollIntoView({ behavior: "smooth" });
-                }}
-              >
+              {/* keys come from signing in with Google; the packages page has the sign-in button */}
+              <ButtonLink href={href("packages")} variant={t.id === "paid" ? "primary" : "secondary"} className="mt-6 w-full">
                 {t.cta}
-              </Button>
+              </ButtonLink>
             </Card>
           ))}
         </ul>
       </section>
-
-      <AccessForm apiBase={apiBase} tier={tier} onTierChange={setTier} />
 
       <section aria-labelledby="faq" className="mx-auto max-w-3xl px-4 py-16">
         <h2 id="faq" className="text-2xl">

@@ -8,8 +8,9 @@ import {
   type StoredAccount,
 } from "../lib/accounts";
 import { accountConfig, checkHealth, googleStartUrl, type NodeHealth, type SignInReturn } from "../lib/coreApi";
-import { clearKey, loadKey, saveKey } from "../lib/keyStore";
-import { href, isPlatformRoute, navigate, type Route } from "../lib/router";
+import { browserStores, clearKey, saveKey } from "../lib/keyStore";
+import { forgetVault } from "../lib/keyVault";
+import { href, isPlatformRoute, type Route } from "../lib/router";
 import { FOOTER_COLUMNS, NAV } from "../lib/siteNav";
 import { Badge, BrandMark, Button, ButtonLink, cx, Drawer, Modal } from "../ui";
 import { NodeStatus } from "./NodeStatus";
@@ -33,8 +34,6 @@ export interface Session {
   account: StoredAccount | null;
   /** The node says Google sign-in is switched on (accountConfig in coreApi). */
   googleReady: boolean;
-  /** Open the sign-in dialog (header button, home connect box). */
-  openSignIn: () => void;
   /** Show "โปรดรอสักครู่..." and go to Google; back at #/signin, then the Console or Workspace. */
   startGoogle: (back: SignInReturn) => void;
   /** The account was signed out by the core (401): forget it here. */
@@ -47,7 +46,6 @@ const SessionContext = createContext<Session>({
   signedIn: false,
   account: null,
   googleReady: false,
-  openSignIn: () => {},
   startGoogle: () => {},
   dropAccount: () => {},
 });
@@ -58,8 +56,10 @@ export const useSession = (): Session => useContext(SessionContext);
 /** Header, page, footer for every page except the Workspace (which owns the whole viewport). */
 export function SiteLayout({ route, coreBase, extra, footerExtra, children }: Props) {
   const [health, setHealth] = useState<NodeHealth | "checking">("checking");
-  const [signedIn, setSignedIn] = useState(() => loadKey() !== null);
+  // Signed in = a Google account on this browser with its Web Chat key. A key pasted into an
+  // older version of the site no longer counts and is forgotten (below).
   const [account, setAccount] = useState<StoredAccount | null>(() => activeAccount());
+  const [signedIn, setSignedIn] = useState(() => account?.webKey != null);
   const [googleReady, setGoogleReady] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [signIn, setSignIn] = useState(false);
@@ -67,7 +67,9 @@ export function SiteLayout({ route, coreBase, extra, footerExtra, children }: Pr
   const [menu, setMenu] = useState(false);
 
   // One public status check per visit (no key is sent), shared by the header and the dialog.
+  // Also drop the pasted-key list an older Console kept in this browser.
   useEffect(() => {
+    forgetVault(browserStores());
     let live = true;
     checkHealth(coreBase).then((h) => live && setHealth(h));
     accountConfig(coreBase).then((c) => live && setGoogleReady(c.kind === "ok" && c.value.google));
@@ -81,8 +83,10 @@ export function SiteLayout({ route, coreBase, extra, footerExtra, children }: Pr
   // biome-ignore lint/correctness/useExhaustiveDependencies: run on every route change
   useEffect(() => {
     setMenu(false);
-    setAccount(activeAccount());
-    setSignedIn(loadKey() !== null);
+    const now = activeAccount();
+    setAccount(now);
+    setSignedIn(now?.webKey != null);
+    if (!now) clearKey();
   }, [route]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: applyAccount only sets state
@@ -93,7 +97,6 @@ export function SiteLayout({ route, coreBase, extra, footerExtra, children }: Pr
       signedIn,
       account,
       googleReady,
-      openSignIn: () => setSignIn(true),
       startGoogle: (back) => {
         const url = googleStartUrl(coreBase, back);
         if (!url) return;
@@ -190,15 +193,6 @@ export function SiteLayout({ route, coreBase, extra, footerExtra, children }: Pr
                   เปิด Workspace
                 </ButtonLink>
               </>
-            ) : signedIn ? (
-              <>
-                <Button variant="secondary" size="sm" onClick={signOut} className="hidden sm:inline-flex">
-                  ออกจากระบบ
-                </Button>
-                <ButtonLink href={href("new")} size="sm">
-                  เปิด Workspace
-                </ButtonLink>
-              </>
             ) : (
               <Button size="sm" onClick={() => setSignIn(true)}>
                 เข้าสู่ระบบ
@@ -254,16 +248,8 @@ export function SiteLayout({ route, coreBase, extra, footerExtra, children }: Pr
       <SignInDialog
         open={signIn}
         onClose={() => setSignIn(false)}
-        coreBase={coreBase}
-        health={health}
         googleReady={googleReady}
         onGoogle={() => session.startGoogle(isPlatformRoute(route) ? "console" : "workspace")}
-        onSignedIn={(key, remember) => {
-          saveKey(key, remember);
-          setSignedIn(true);
-          setSignIn(false);
-          navigate("new");
-        }}
       />
 
       <AccountMenu

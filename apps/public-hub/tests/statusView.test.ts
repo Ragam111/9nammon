@@ -24,15 +24,6 @@ test("key states", () => {
   assert.equal(keyLine("none").tone, "muted");
 });
 
-test("access errors tell Access blocking apart from a dead node", async () => {
-  const { accessError } = await import("../src/lib/statusView.ts");
-  assert.match(accessError({ kind: "offline" }, "online"), /Cloudflare Access/);
-  assert.doesNotMatch(accessError({ kind: "offline" }, "offline"), /Cloudflare Access/);
-  assert.match(accessError({ kind: "error", status: 429 }, "online"), /ถี่เกินไป/);
-  assert.match(accessError({ kind: "error", status: 500 }, "online"), /500/);
-  assert.match(accessError({ kind: "invalid" }, "online"), thai);
-});
-
 test("chat errors are Thai and say when quota was not used", async () => {
   const { chatErrorText } = await import("../src/lib/statusView.ts");
   assert.equal(chatErrorText({ kind: "ok", reply: "", model: "", remaining: 1 }), null);

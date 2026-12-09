@@ -1,10 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { AccessPanel } from "../components/AccessPanel";
+import { GoogleSignInPanel } from "../components/GoogleSignInPanel";
+import { activeAccount, saveAccount, signOutAccount } from "../lib/accounts";
 import { type Attachment, withAttachments } from "../lib/attach";
 import { type ChatMessage, checkKey, contextNote, type Identity, sendChatStream } from "../lib/coreApi";
 import { clearHandoff, PROMPT_CHIPS, peekHandoff } from "../lib/handoff";
 import { append, type Conversation, loadHistory, newConversation, saveHistory, upsert } from "../lib/history";
-import { clearKey, loadKey, saveKey } from "../lib/keyStore";
+import { clearKey, saveKey } from "../lib/keyStore";
 import type { Quota } from "../lib/quota";
 import { href } from "../lib/router";
 import { chatErrorText } from "../lib/statusView";
@@ -39,11 +40,15 @@ interface Props {
   coreAppUrl: string;
 }
 
-/** The chat app: owns the whole viewport (AppLayout: sidebar + conversation). */
+/**
+ * The chat app: owns the whole viewport (AppLayout: sidebar + conversation).
+ * It chats with the Web Chat key of the Google account signed in on this browser
+ * (accounts.finishSignIn made it). Nobody signed in: the Google sign-in panel, no key box.
+ */
 export function Workspace({ coreBase, coreAppUrl }: Props) {
   const inputId = useId();
   const sidebarId = useId();
-  const [key, setKey] = useState<string | null>(() => loadKey()?.key ?? null);
+  const [key, setKey] = useState<string | null>(() => activeAccount()?.webKey ?? null);
   const [status, setStatus] = useState<Status>({ kind: "checking" });
   const [notice, setNotice] = useState("");
   const [history, setHistory] = useState<Conversation[]>(() => loadHistory());
@@ -63,7 +68,12 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
   const [quota, setQuota] = useState<Quota | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
-  // Re-check a stored key once per visit. Never redirects: a bad key shows the panel in place.
+  // No account: forget any key an older version of this site kept from a pasted Access Key.
+  useEffect(() => {
+    if (!key) clearKey();
+  }, [key]);
+
+  // Re-check the account's key once per visit. Never redirects: a dead key shows the panel in place.
   // biome-ignore lint/correctness/useExhaustiveDependencies: recheck is a deliberate re-run trigger
   useEffect(() => {
     if (!key) return;
@@ -75,9 +85,8 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
         setStatus({ kind: "connected", me: r.me });
         setQuota(r.me.quota);
       } else if (r.kind === "invalid") {
-        clearKey();
-        setKey(null);
-        setNotice("คีย์ที่บันทึกไว้ใช้ไม่ได้แล้ว วางคีย์ที่ใช้ได้อีกครั้ง");
+        dropWebKey();
+        setNotice("คีย์ Web Chat ของบัญชีนี้ใช้ไม่ได้แล้ว เข้าสู่ระบบด้วย Google อีกครั้งเพื่อรับคีย์ใหม่");
       } else if (r.kind === "offline") setStatus({ kind: "offline" });
       else if (r.kind === "unconfigured") setStatus({ kind: "error", message: "เว็บนี้ยังไม่ได้เชื่อมกับเครื่อง LCA" });
       else setStatus({ kind: "error", message: `เครื่องตอบกลับรหัส ${r.status}` });
@@ -104,26 +113,24 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
   );
   const empty = current.messages.length === 0;
 
-  if (!key) {
-    return (
-      <AccessPanel
-        coreBase={coreBase}
-        notice={notice}
-        onConnected={(k, remember, me) => {
-          saveKey(k, remember);
-          setNotice("");
-          setStatus({ kind: "connected", me });
-          setQuota(me.quota);
-          setKey(k);
-        }}
-      />
-    );
-  }
+  if (!key) return <GoogleSignInPanel coreBase={coreBase} back="workspace" notice={notice} />;
 
-  function disconnect() {
+  /** The account's Web Chat key was revoked or expired: stop using it on this browser. */
+  function dropWebKey() {
+    const account = activeAccount();
+    if (account) saveAccount({ ...account, webKey: null, webKeyId: null });
     clearKey();
     setKey(null);
+  }
+
+  /** Sign the active Google account out (revokes this browser's Web Chat key); another signed-in account takes over. */
+  async function disconnect() {
+    const account = activeAccount();
+    const next = account ? await signOutAccount(coreBase, account) : null;
+    if (next?.webKey) saveKey(next.webKey, true);
+    else clearKey();
     setNotice("");
+    setKey(next?.webKey ?? null);
   }
 
   function startNew() {
@@ -179,9 +186,8 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
       return;
     }
     if (result.kind === "invalid") {
-      clearKey();
-      setKey(null);
-      setNotice("เครื่องไม่รับคีย์นี้แล้ว วางคีย์ที่ใช้ได้อีกครั้ง");
+      dropWebKey();
+      setNotice("เครื่องไม่รับคีย์ Web Chat ของบัญชีนี้แล้ว เข้าสู่ระบบด้วย Google อีกครั้ง");
       return;
     }
     if (result.kind === "offline") setStatus({ kind: "offline" });

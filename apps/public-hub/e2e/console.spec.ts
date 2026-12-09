@@ -1,56 +1,21 @@
-import { BAD_KEY, expect, GOOD_KEY, test } from "./fixtures";
+import { expect, GOOD_KEY, signInWithGoogle, test } from "./fixtures";
 
 // C5: the developer console (overview, API keys, usage and credit).
 
-test("keys: add a key in a dialog, check status, use it, remove it with a confirm", async ({ page }) => {
+test("keys: signed out, the only way to a key is Google sign-in; no box to paste one", async ({ page }) => {
   await page.goto("/#/platform/keys");
   await expect(page.getByRole("heading", { name: "API Keys", level: 1 })).toBeVisible();
-  await expect(page.getByRole("button", { name: "สร้างคีย์ใหม่" })).toBeDisabled();
-
-  await page.getByRole("button", { name: "+ เพิ่มคีย์ที่มีอยู่" }).click();
-  const add = page.getByRole("dialog", { name: "เพิ่มคีย์ที่คุณได้รับ" });
-  await add.getByLabel("ชื่อ (ไม่บังคับ)").fill("laptop");
-  await add.getByLabel("Access Key").fill(BAD_KEY);
-  await add.getByRole("button", { name: "ตรวจและเพิ่ม" }).click();
-  await expect(add.getByText("เครื่องไม่ยอมรับคีย์นี้")).toBeVisible();
-  await add.getByLabel("Access Key").fill(GOOD_KEY);
-  await add.getByRole("button", { name: "ตรวจและเพิ่ม" }).click();
-  await expect(add).toBeHidden();
-
-  const row = page.getByRole("row", { name: /laptop/ });
-  await expect(row).toContainText("ยังไม่ได้ตรวจ");
-  await expect(row).not.toContainText(GOOD_KEY); // only the masked key is shown
-  await page.getByRole("button", { name: "ตรวจสถานะทุกคีย์" }).click();
-  await expect(row).toContainText("ใช้งานได้");
-
-  await row.getByRole("button", { name: "ลบคีย์ laptop" }).click();
-  const confirm = page.getByRole("dialog", { name: "ลบคีย์ออกจากเบราว์เซอร์นี้?" });
-  await confirm.getByRole("button", { name: "ยกเลิก" }).click();
-  await expect(row).toBeVisible();
-  await row.getByRole("button", { name: "ลบคีย์ laptop" }).click();
-  await confirm.getByRole("button", { name: "ลบ", exact: true }).click();
-  await expect(page.getByText("ยังไม่มีคีย์ในเบราว์เซอร์นี้")).toBeVisible();
+  await expect(page.getByRole("button", { name: "สร้างคีย์ใหม่" })).toBeDisabled(); // Google is off in this fake
+  await expect(page.getByRole("button", { name: "+ เพิ่มคีย์ที่มีอยู่" })).toHaveCount(0);
+  await expect(page.getByLabel("Access Key")).toHaveCount(0);
 });
 
-test("keys: 'use this key' opens the Workspace with it", async ({ page }) => {
-  await page.goto("/#/platform/keys");
-  await page.getByRole("button", { name: "+ เพิ่มคีย์ที่มีอยู่" }).click();
-  const add = page.getByRole("dialog", { name: "เพิ่มคีย์ที่คุณได้รับ" });
-  await add.getByLabel("ชื่อ (ไม่บังคับ)").fill("ci");
-  await add.getByLabel("Access Key").fill(GOOD_KEY);
-  await add.getByRole("button", { name: "ตรวจและเพิ่ม" }).click();
-  await page.getByRole("button", { name: "ใช้คีย์ ci" }).click();
-  await expect(page).toHaveURL(/#\/new$/);
-});
-
-test("usage: quota of the key in use, credit not live yet, terminal snippets without a key", async ({ page }) => {
-  await page.goto("/#/");
-  await page.evaluate((k) => sessionStorage.setItem("lca.accessKey", k), GOOD_KEY);
+test("usage: quota of the account's key, the account's credit, terminal snippets without a key", async ({ page, core }) => {
+  await signInWithGoogle(page, core);
   await page.goto("/#/platform/usage");
   await expect(page.getByRole("heading", { name: "การใช้งานและเครดิต" })).toBeVisible();
   await expect(page.getByRole("progressbar").first()).toBeVisible();
-  const credit = page.getByRole("region", { name: "ยอดเครดิต" });
-  await expect(credit).toContainText("ยังไม่เปิด");
+  await expect(page.getByRole("region", { name: "เครดิตของ e2e@example.com" })).toBeVisible();
 
   await page.getByText("ดูโควตา", { exact: true }).click();
   const code = page.locator("pre").filter({ hasText: "/api/quota" });
