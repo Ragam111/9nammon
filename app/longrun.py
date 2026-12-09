@@ -73,6 +73,9 @@ NOTHING = "(nothing relevant)"
 NOTE_OVERHEAD = 12                # "--- notes N ---" header and blank lines around one note
 MAX_CONSECUTIVE_FAILURES = 6      # systemic failed calls in a row (over 3+ items) that stop the job
 BREAKER_MIN_ITEMS = 3
+# JobConfig fields outside the fingerprint: a resume may change them.
+TUNABLE_FIELDS = frozenset({"timeout_s", "max_attempts", "ram_threshold", "down_max_wait_s",
+                            "max_consecutive_failures", "model", "port", "allow_fallback"})
 MAX_LINE_BYTES = 1 << 16          # one NDJSON line from Ollama is far smaller than this
 BINARY_SNIFF = 8192
 INSERT_BATCH = 2000               # plan rows per executemany / commit
@@ -119,12 +122,15 @@ class CallError(Exception):
     """Ollama answered, but not with a usable reply.
 
     ``systemic`` = the fault is in Ollama or the model, not in this input: HTTP 404 (model not
-    pulled), HTTP 5xx (runner crashed, out of memory), an error inside the stream, or a broken
-    connection. An empty or useless answer is not systemic."""
+    pulled, also ``model_missing``), HTTP 5xx (runner crashed, out of memory), or a broken
+    connection. An empty or useless answer is not systemic. An error inside the stream ("llama
+    runner process has terminated") can come from one bad input, so it is not marked systemic:
+    the runner counts it only when Ollama stops answering /api/version afterwards."""
 
-    def __init__(self, message: str, systemic: bool = False):
+    def __init__(self, message: str, systemic: bool = False, model_missing: bool = False):
         super().__init__(message)
-        self.systemic = systemic
+        self.systemic = systemic or model_missing
+        self.model_missing = model_missing
 
 
 class OllamaUnavailable(Exception):
@@ -209,7 +215,7 @@ class OllamaClient:
             if resp.status != 200:
                 detail = resp.read(300).decode("utf-8", "replace").strip()
                 raise CallError(f"HTTP {resp.status}: {detail[:200]}",
-                                systemic=resp.status == 404 or resp.status >= 500)
+                                systemic=resp.status >= 500, model_missing=resp.status == 404)
             parts: list[str] = []
             size = 0
             while True:
@@ -225,7 +231,7 @@ class OllamaClient:
                 if not isinstance(chunk, dict):
                     continue
                 if chunk.get("error"):
-                    raise CallError(f"Ollama error: {str(chunk['error'])[:200]}", systemic=True)
+                    raise CallError(f"Ollama error: {str(chunk['error'])[:200]}")
                 message = chunk.get("message")
                 piece = message.get("content") if isinstance(message, dict) else None
                 if isinstance(piece, str) and piece:
@@ -655,7 +661,8 @@ class Runner:
                  ram_check: Optional[Callable[[], bool]] = None,
                  sleep: Callable[[float], None] = time.sleep,
                  clock: Callable[[], float] = time.monotonic,
-                 echo: bool = True, retry_failed: bool = False):
+                 echo: bool = True, retry_failed: bool = False,
+                 overrides: Optional[dict] = None):
         self.retry_failed = retry_failed
         self._streak_calls = 0
         self._streak_items: set = set()
@@ -675,6 +682,10 @@ class Runner:
                 raise ValueError(
                     f"{self.job_dir} holds a different job (inputs, task, num_ctx or answer "
                     "size changed). Use a new --job-dir, or delete this one to start over.")
+        for key, value in (overrides or {}).items():
+            if key not in TUNABLE_FIELDS:
+                raise ValueError(f"{key} cannot change on an existing job")
+            setattr(cfg, key, value)
         cfg.validate()
         self.cfg = cfg
         self.client = client or OllamaClient(cfg.port)
@@ -904,8 +915,22 @@ class Runner:
         limit = self.cfg.max_consecutive_failures
         if (limit and self._streak_calls >= limit
                 and len(self._streak_items) >= BREAKER_MIN_ITEMS):
+            prev = set(json.loads(get_meta(self.conn, "breaker_items") or "[]"))
+            if healthy and not getattr(e, "model_missing", False) and prev & self._streak_items:
+                # The same parts failed again right after the last stop, and Ollama answers:
+                # they are bad input, not a broken Ollama. Stop giving their attempts back, or
+                # every re-run would stop on them forever.
+                set_meta(self.conn, "breaker_items", "[]")
+                self._commit(force=True)
+                self.log.info(f"[breaker] parts {sorted(prev & self._streak_items)} failed again "
+                              "after the last stop while Ollama answers: treating them as bad "
+                              "input")
+                self._streak_calls = 0
+                self._streak_items.clear()
+                return
             # Not the input's fault: give every item of this streak its attempts back.
             ids = sorted(self._streak_items)
+            set_meta(self.conn, "breaker_items", json.dumps(ids))
             self.conn.execute(
                 f"UPDATE items SET status = 'pending', attempts = 0 WHERE id IN "
                 f"({','.join('?' * len(ids))})", ids)

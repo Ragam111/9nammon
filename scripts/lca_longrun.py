@@ -30,13 +30,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import longrun  # noqa: E402
 
 
+# Settings outside the job fingerprint: (argument, JobConfig field, default). They may change
+# between runs; on a bare resume (no --input/--task) only the ones given on the command line do.
+TUNABLES = (
+    ("timeout", "timeout_s", 600.0),
+    ("max_attempts", "max_attempts", 3),
+    ("ram_threshold", "ram_threshold", 85.0),
+    ("max_down_wait", "down_max_wait_s", 3600.0),
+    ("max_consecutive_failures", "max_consecutive_failures", longrun.MAX_CONSECUTIVE_FAILURES),
+    ("model", "model", longrun.DEFAULT_MODEL),
+    ("port", "port", longrun.DEFAULT_PORT),
+)
+
+
+def _given_tunables(args) -> dict:
+    out = {field: getattr(args, arg) for arg, field, _ in TUNABLES
+           if getattr(args, arg) is not None}
+    if args.allow_fallback:
+        out["allow_fallback"] = True
+    return out
+
+
 def _config(args) -> longrun.JobConfig:
-    return longrun.JobConfig(
-        inputs=args.input, task=args.task, num_ctx=args.num_ctx,
-        answer_tokens=args.answer_tokens, model=args.model, allow_fallback=args.allow_fallback,
-        timeout_s=args.timeout, max_attempts=args.max_attempts, ram_threshold=args.ram_threshold,
-        down_max_wait_s=args.max_down_wait, max_consecutive_failures=args.max_consecutive_failures,
-        port=args.port)
+    settings = {field: default for _, field, default in TUNABLES}
+    settings.update(_given_tunables(args))
+    return longrun.JobConfig(inputs=args.input, task=args.task, num_ctx=args.num_ctx,
+                             answer_tokens=args.answer_tokens, **settings)
 
 
 def cmd_run(args) -> int:
@@ -78,9 +97,8 @@ def cmd_run(args) -> int:
         return 2
     if args.nice:
         print(f"[nice] {longrun.set_low_priority()}", file=sys.stderr)
-    runner = longrun.Runner(args.job_dir, cfg, retry_failed=args.retry_failed)
-    if cfg is None and args.allow_fallback:
-        runner.cfg.allow_fallback = True
+    runner = longrun.Runner(args.job_dir, cfg, retry_failed=args.retry_failed,
+                            overrides=_given_tunables(args) if cfg is None else None)
     try:
         report = runner.run()
     except KeyboardInterrupt:
@@ -139,21 +157,21 @@ def main(argv=None) -> int:
     run.add_argument("--num-ctx", type=int, default=4096, help="model context (default 4096)")
     run.add_argument("--answer-tokens", type=int, default=0,
                      help="max answer per call (default min(512, num_ctx/6))")
-    run.add_argument("--model", default=longrun.DEFAULT_MODEL)
+    run.add_argument("--model", default=None, help=f"default {longrun.DEFAULT_MODEL}")
     run.add_argument("--allow-fallback", action="store_true",
                      help=f"use {longrun.FALLBACK_MODEL} when RAM is short")
-    run.add_argument("--timeout", type=float, default=600.0, help="hard limit per call, seconds")
-    run.add_argument("--max-attempts", type=int, default=3)
-    run.add_argument("--ram-threshold", type=float, default=85.0,
+    run.add_argument("--timeout", type=float, default=None,
+                     help="hard limit per call, seconds (default 600)")
+    run.add_argument("--max-attempts", type=int, default=None, help="default 3")
+    run.add_argument("--ram-threshold", type=float, default=None,
                      help="pause while RAM use is at or above this percent")
-    run.add_argument("--max-down-wait", type=float, default=3600.0,
+    run.add_argument("--max-down-wait", type=float, default=None,
                      help="stop (resumable) after Ollama is down this many seconds")
-    run.add_argument("--max-consecutive-failures", type=int,
-                     default=longrun.MAX_CONSECUTIVE_FAILURES,
+    run.add_argument("--max-consecutive-failures", type=int, default=None,
                      help="stop (resumable) after this many failed calls in a row; 0 = never")
     run.add_argument("--retry-failed", action="store_true",
                      help="put failed parts back in the queue (merges above them are redone)")
-    run.add_argument("--port", type=int, default=longrun.DEFAULT_PORT,
+    run.add_argument("--port", type=int, default=None,
                      help="Ollama port on 127.0.0.1")
     run.add_argument("--nice", action="store_true", help="run this process at low priority")
     run.add_argument("--dry-run", action="store_true", help="show the plan; call no model")
