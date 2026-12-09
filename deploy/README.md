@@ -45,6 +45,27 @@ Templates only. Nothing here deploys itself, and nothing here holds a secret.
 
 The pod is updated separately with `bash scripts/deploy_core.sh`, which also builds and smoke-tests the image.
 
+## Local backend bundle (`backend.zip`)
+
+`scripts/build_backend_bundle.py` packs the core pod (`deploy/core`, `deploy/gateway`, what the
+core Dockerfile copies), the operator scripts and Agent HQ (`tools/agent-dashboard`) into one zip
+for copying onto the operator's PC. Local only: it is not built by CI or attached to releases.
+
+```bash
+python3 scripts/build_backend_bundle.py --dry-run     # file list, sizes, skipped files; writes nothing
+python3 scripts/build_backend_bundle.py               # dist/backend-<shortsha>.zip + its sha256
+python3 scripts/build_backend_bundle.py verify dist/backend-<shortsha>.zip
+```
+
+- Only `git ls-files` are candidates; uncommitted edits to bundled files are refused unless `--allow-dirty`.
+- `.env` (not `.env.example`), `*.db`, `*.sqlite*`, keys, `org.json`, `data/`, `state/`, logs, `.wslconfig`
+  and backups are always skipped and listed. `apps/` (Domain A) and `tests/` are not included.
+- The files go through `scripts/scan_secrets.py` first; any finding stops the build (file:line and rule only).
+- The zip holds `MANIFEST.json` (git sha, subject, sha256 and size per file) and `BUNDLE_README.md`
+  (Thai + English install steps). The same commit gives the same zip sha256.
+- `scripts/deploy_core.sh` needs a Git checkout; in an unzipped folder run its build, smoke-test and
+  `docker compose up -d` steps by hand, as `BUNDLE_README.md` shows.
+
 ## Health check
 
 `scripts/doctor.py` prints one checklist of this checkout and the core pod, with the next command for each problem. It is read-only (no restart, no pull, no file writes), needs only Python, and never prints a secret: `deploy/core/.env` is read only to see which names are set. Run it inside WSL for the Docker, Ollama and cron checks; from Windows those say `skip`.
