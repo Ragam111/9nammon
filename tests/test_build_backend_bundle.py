@@ -43,7 +43,7 @@ class BundleTest(unittest.TestCase):
         self.write("deploy/core/.env.example", "TUNNEL_TOKEN=\n")
         self.write("deploy/core/wslconfig.example", "[wsl2]\nmemory=5GB\n")
         self.write("README.md", "# readme\n")
-        self.write("apps/public-hub/index.html", "<html></html>\n")
+        self.write("apps/site/index.html", "<html></html>\n")  # stands in for Domain A
         self.write("tests/test_x.py", "pass\n")
         # The real builder and scanner, so the scan is the repo's own.
         shutil.copy(SCRIPT, self.repo / "scripts" / "build_backend_bundle.py")
