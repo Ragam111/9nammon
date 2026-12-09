@@ -2,7 +2,7 @@
 //
 // Tier limits mirror the values the core enforces today, so the page never promises more
 // than the product does:
-//   free -> org_store.TIER_DAILY_LIMIT["free"] = 100 requests a day
+//   free -> org_store.TIER_DAILY_LIMIT["free"] = 1000 requests a day (per bucket)
 //   paid, max -> TIER_DAILY_LIMIT = 0 (no daily cap); usage_store TIER_UNIT_PRICE = 0.10
 //   all  -> org_store.TIER_TOKEN_LIMITS: tokens per 5-hour window (burstTokens) and per week
 //           (weeklyTokens, resets every Wednesday at 15:00 Asia/Bangkok), each PER BUCKET

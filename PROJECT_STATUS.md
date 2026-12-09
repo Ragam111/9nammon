@@ -53,7 +53,7 @@ Upload `apps/public-hub/dist` to `httpdocs` (or let "Deploy public hub" build th
 
 ## Frontier architecture (docs/FRONTIER_ARCHITECTURE_PLAN.md, approved 2026-12-06)
 Decisions: Auth A (core session token), DB A (SQLite WAL), Asia/Bangkok, fresh quota windows on the switch day,
-Hybrid Dual-Window Quota (5 h burst + weekly Wed 15:00 + free 100 req/day).
+Hybrid Dual-Window Quota (5 h burst + weekly Wed 15:00 + free 100 req/day; since #303: 50M per bucket per week, 2M per 5 h, free 1000 req/day per bucket).
 
 | Phase | What | State |
 |---|---|---|
