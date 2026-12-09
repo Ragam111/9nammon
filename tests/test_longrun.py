@@ -768,10 +768,20 @@ class TestFollowup(LongrunBase):
 
         def serve():
             conn, _ = srv.accept()
-            conn.recv(65536)
+            # Read the whole request first: closing with unread bytes makes Windows send a
+            # reset, which the client rightly reports as a broken (systemic) connection.
+            data = b""
+            while b"\r\n\r\n" not in data:
+                data += conn.recv(65536)
+            head, _, body = data.partition(b"\r\n\r\n")
+            length = next((int(line.split(b":", 1)[1]) for line in head.split(b"\r\n")
+                           if line.lower().startswith(b"content-length:")), 0)
+            while len(body) < length:
+                body += conn.recv(65536)
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n"
                          b"Connection: close\r\n\r\n"
                          b'{"error":"llama runner process has terminated"}\n')
+            conn.shutdown(_socket.SHUT_WR)
             conn.close()
 
         threading.Thread(target=serve, daemon=True).start()
