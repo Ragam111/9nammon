@@ -28,8 +28,9 @@ What it does, per request:
    against the key's tier, and run one generation at a time
    (``LCA_CHAT_CONCURRENCY``, default 1). Quota is the Hybrid Dual-Window Quota
    (``org_store.TIER_TOKEN_LIMITS``): tokens per 5-hour window (opened by the key's
-   first request) and per calendar month (the 1st, 00:00 Asia/Bangkok), plus a daily request
-   cap on free. Keys of one Google account share one quota (``org_store._scope``). The estimate is reserved before the model runs, settled to the real
+   first request) and per week (resets Wednesday 15:00 Asia/Bangkok), plus a daily request
+   cap on free. A Google account has two buckets, Chat AI (web keys) and API (terminal, agent
+   keys), each shared by its keys (``org_store._scope``). The estimate is reserved before the model runs, settled to the real
    token count with the usage event, and released if the model fails, the node is
    busy, or the caller hung up. Chat replies, 429s and ``/api/whoami`` carry a
    ``quota`` object (used, limit, percent, resets_at); ``GET /api/quota`` returns the
@@ -137,7 +138,7 @@ DEV_ATTEMPTS = 20             # unauthenticated /api/dev/ calls per client per w
 DEV_USER_ATTEMPTS = 10        # failed enrol/sign-in tries per username per window
 DEV_RP_NAME = "Local Code Assistant"
 # quota_reserve blocked_by -> the 429 error code ("daily_quota_used" is the pre-F3 code, kept)
-QUOTA_ERRORS = {"burst": "quota_burst", "monthly": "quota_monthly", "daily_requests": "daily_quota_used"}
+QUOTA_ERRORS = {"burst": "quota_burst", "weekly": "quota_weekly", "daily_requests": "daily_quota_used"}
 DEFAULT_CORS_ORIGINS = "https://lcacode.com,https://www.lcacode.com"
 CORS_ALLOW_HEADERS = "Authorization, X-LCA-Access-Key, Content-Type"
 CHAT_SYSTEM_PROMPT = ("You are Local Code Assistant, a concise coding assistant. Answer in the user's "
@@ -705,7 +706,7 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             return ident
 
         def _reserve_quota(self, ident: dict, messages: list, params: dict):
-            """L3: hold the estimate in the 5-hour and monthly windows (+1 daily request on free) in
+            """L3: hold the estimate in the 5-hour and weekly windows (+1 daily request on free) in
             one transaction. Returns (reservation, quota), or None after answering 429/503."""
             held = org_store.quota_reserve(gw.project_root, ident["key_id"],
                                            _token_estimate(messages, params["num_ctx"], params["max_tokens"]),

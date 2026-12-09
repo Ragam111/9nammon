@@ -22,7 +22,7 @@ const SURFACES: readonly { title: string; body: string; route: Route; cta: strin
   },
   {
     title: "แพ็กเกจและ token",
-    body: "ฟรี 20M, 50M หรือ 1000M token ต่อเดือน ดูยอดที่ใช้และโบนัสที่เหลือ",
+    body: "เริ่มต้นฟรี API key 50M + Chat AI 50M token ต่อสัปดาห์ ดูยอดที่ใช้และโบนัสที่เหลือ",
     route: "packages",
     cta: "ดูแพ็กเกจ",
   },
