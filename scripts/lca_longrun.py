@@ -12,9 +12,9 @@
 
 Results: <job-dir>/report.md, report.json, levels/level_N.md, longrun.log.
 Engine: app/longrun.py. Ollama on 127.0.0.1 only. Exit codes: 0 finished (failed chunks are
-listed in the report), 2 bad arguments, 3 stopped because Ollama stayed down or many calls in a
-row failed (resumable), 4 no final answer yet (a merge failed, or every part failed; re-run),
-130 interrupted.
+listed in the report), 2 bad arguments, 3 stopped because Ollama stayed down, the model is not in
+Ollama (HTTP 404), or many calls in a row failed (resumable), 4 no final answer yet (a merge
+failed, or every part failed; re-run), 130 interrupted.
 """
 
 from __future__ import annotations
@@ -172,7 +172,7 @@ def main(argv=None) -> int:
     run.add_argument("--retry-failed", action="store_true",
                      help="put failed parts back in the queue (merges above them are redone)")
     run.add_argument("--port", type=int, default=None,
-                     help="Ollama port on 127.0.0.1")
+                     help="Ollama port on 127.0.0.1 (1-65535)")
     run.add_argument("--nice", action="store_true", help="run this process at low priority")
     run.add_argument("--dry-run", action="store_true", help="show the plan; call no model")
     st = sub.add_parser("status", help="progress, ETA and failures of a job")
