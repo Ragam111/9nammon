@@ -40,6 +40,7 @@ import os
 import socket
 import sqlite3
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -70,6 +71,7 @@ LEVELS_DIR = "levels"
 
 NOTHING = "(nothing relevant)"
 NOTE_OVERHEAD = 12                # "--- notes N ---" header and blank lines around one note
+MAX_CONSECUTIVE_FAILURES = 6      # failed calls in a row (over 2+ items) that stop the job
 MAX_LINE_BYTES = 1 << 16          # one NDJSON line from Ollama is far smaller than this
 BINARY_SNIFF = 8192
 INSERT_BATCH = 2000               # plan rows per executemany / commit
@@ -120,6 +122,10 @@ class OllamaUnavailable(Exception):
     """Ollama stayed down longer than the runner is allowed to wait."""
 
 
+class CircuitOpen(Exception):
+    """Many calls in a row failed: something is wrong with Ollama or the model, not the input."""
+
+
 class JobBusy(Exception):
     """Another runner holds this job directory."""
 
@@ -162,12 +168,34 @@ class OllamaClient:
         )).encode("utf-8")
         max_chars = max(2000, int(num_predict) * 8)
         conn = http.client.HTTPConnection(self.host, self.port, timeout=min(10.0, float(timeout_s)))
+        # A socket timeout only bounds each recv: a server that sends one byte at a time would
+        # never trip it. The watchdog shuts the socket at the deadline, whatever is being read.
+        # The socket is kept here: http.client drops conn.sock when a response will close the
+        # connection, while the response keeps reading from it.
+        fired = threading.Event()
+        held: dict = {}
+
+        def expire():
+            fired.set()
+            sock = held.get("sock")
+            if sock is not None:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+        watchdog = threading.Timer(float(timeout_s), expire)
+        watchdog.daemon = True
+        watchdog.start()
         try:
             try:
                 conn.request("POST", "/api/chat", body, {"Content-Type": "application/json"})
             except ConnectionRefusedError as e:
                 raise OllamaDown(str(e)) from e
-            self._arm(conn, deadline)
+            held["sock"] = conn.sock
+            if fired.is_set():           # the deadline passed while connecting
+                raise CallTimeout("deadline passed")
+            self._arm(held["sock"], deadline)
             resp = conn.getresponse()
             if resp.status != 200:
                 detail = resp.read(300).decode("utf-8", "replace").strip()
@@ -175,7 +203,7 @@ class OllamaClient:
             parts: list[str] = []
             size = 0
             while True:
-                self._arm(conn, deadline)
+                self._arm(held["sock"], deadline)
                 line = resp.readline(MAX_LINE_BYTES)
                 if not line:
                     raise CallError("Ollama closed the stream before the answer ended")
@@ -198,18 +226,26 @@ class OllamaClient:
             raise CallTimeout(f"no complete answer within {timeout_s:g} s") from e
         except ConnectionRefusedError as e:
             raise OllamaDown(str(e)) from e
-        except (OSError, http.client.HTTPException) as e:
+        except (OSError, http.client.HTTPException, CallError) as e:
+            if fired.is_set():
+                raise CallTimeout(f"no complete answer within {timeout_s:g} s") from e
+            if isinstance(e, CallError):
+                raise
             raise CallError(f"{type(e).__name__}: {e}") from e
         finally:
+            watchdog.cancel()
             conn.close()
 
     @staticmethod
-    def _arm(conn: http.client.HTTPConnection, deadline: float) -> None:
+    def _arm(sock, deadline: float) -> None:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise CallTimeout("deadline passed")
-        if conn.sock is not None:
-            conn.sock.settimeout(remaining)
+        if sock is not None:
+            try:
+                sock.settimeout(remaining)
+            except OSError:
+                pass                     # already shut by the watchdog; the read will fail
 
 
 # --------------------------------------------------------------------------- helpers
@@ -223,11 +259,17 @@ def estimate_bytes(line: bytes) -> int:
 
 
 def _cut_to_tokens(text: str, max_tokens: int) -> str:
+    """``text`` shortened (head and tail kept) until ``estimate_tokens`` is <= ``max_tokens``."""
     if estimate_tokens(text) <= max_tokens:
         return text
-    keep = max(200, max_tokens * 2)       # 2 chars per token: safe for ASCII and Thai alike
-    head = keep * 2 // 3
-    return f"{text[:head]}\n…[cut]…\n{text[-(keep - head):]}"
+    marker = "\n…[cut]…\n"
+    keep = max(0, (max_tokens - estimate_tokens(marker)) * 2)   # 2 chars per token covers Thai
+    while True:
+        head = keep * 2 // 3
+        out = f"{text[:head]}{marker}{text[len(text) - (keep - head):] if keep > head else ''}"
+        if estimate_tokens(out) <= max_tokens or keep == 0:
+            return out
+        keep = keep * 9 // 10
 
 
 def _is_nothing(text) -> bool:
@@ -347,6 +389,7 @@ class JobConfig:
     ram_pause_s: float = 15.0
     fallback_after_s: float = 120.0
     down_max_wait_s: float = 3600.0
+    max_consecutive_failures: int = MAX_CONSECUTIVE_FAILURES   # 0 = never stop early
     port: int = DEFAULT_PORT
     extra: dict = field(default_factory=dict)
 
@@ -601,7 +644,11 @@ class Runner:
                  ram_check: Optional[Callable[[], bool]] = None,
                  sleep: Callable[[float], None] = time.sleep,
                  clock: Callable[[], float] = time.monotonic,
-                 echo: bool = True):
+                 echo: bool = True, retry_failed: bool = False):
+        self.retry_failed = retry_failed
+        self._streak_calls = 0
+        self._streak_items: set = set()
+        self.stop_note = ""
         self.job_dir = Path(job_dir).expanduser().resolve()
         self.job_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.job_dir / STATE_DB
@@ -670,9 +717,18 @@ class Runner:
             summary = plan(self.conn, self.cfg, exclude=self.job_dir, log=self.log.info)
             self.log.info(f"[plan] {summary['files']} files -> {summary['chunks']} chunks, "
                           f"~{summary['est_tokens']:,} tokens")
-        reset = self.conn.execute("UPDATE items SET status = 'pending' WHERE status = 'running'")
+        # An interrupted call did not finish: give its attempt back, as Ctrl-C does.
+        reset = self.conn.execute("UPDATE items SET status = 'pending', "
+                                  "attempts = MAX(0, attempts - 1) WHERE status = 'running'")
         if reset.rowcount:
             self.log.info(f"[resume] {reset.rowcount} interrupted item(s) back to pending")
+        if self.retry_failed:
+            self._reset_failed()
+        # A failed merge holds the notes of many chunks: always try it again on a new run.
+        merges = self.conn.execute("UPDATE items SET status = 'pending', attempts = 0 "
+                                   "WHERE level > 0 AND status = 'failed'")
+        if merges.rowcount:
+            self.log.info(f"[resume] retrying {merges.rowcount} failed merge(s)")
         self.conn.commit()
         self._choose_start_model()
         try:
@@ -692,12 +748,26 @@ class Runner:
             self.log.info("[stop] interrupted; run the same command again to continue")
             self.write_reports(complete=False)
             raise
-        except OllamaUnavailable:
+        except (OllamaUnavailable, CircuitOpen) as e:
             self._commit(force=True)
+            self.stop_note = f"{e}. Fix that, then run the same command again."
+            self.log.info(f"[stop] {self.stop_note}")
             self.write_reports(complete=False)
             raise
         self._commit(force=True)
         return self.write_reports(complete=True)
+
+    def _reset_failed(self) -> None:
+        """--retry-failed: failed items back to pending. Merge levels built on top of them are
+        dropped (they lack those notes) and rebuilt; map answers are kept."""
+        low = self.conn.execute("SELECT MIN(level) FROM items WHERE status = 'failed'").fetchone()[0]
+        if low is None:
+            return
+        self.conn.execute("DELETE FROM items WHERE level > ?", (low,))
+        self.conn.execute("DELETE FROM meta WHERE k IN ('final_text', 'final_level', 'final_done')")
+        n = self.conn.execute("UPDATE items SET status = 'pending', attempts = 0, error = NULL "
+                              "WHERE status = 'failed'").rowcount
+        self.log.info(f"[retry-failed] {n} failed item(s) at level {low} back to pending")
 
     def _choose_start_model(self) -> None:
         if not self.cfg.allow_fallback or self.model != DEFAULT_MODEL:
@@ -751,7 +821,8 @@ class Runner:
         self._wait_for_ram()
         self.conn.execute("UPDATE items SET status = 'running', attempts = attempts + 1, "
                           "updated = ? WHERE id = ?", (time.time(), item_id))
-        self._commit()
+        # Committed before the call so no write transaction stays open while the model works.
+        self._commit(force=True)
         attempts = row["attempts"] + 1
         t0 = time.monotonic()
         try:
@@ -764,9 +835,22 @@ class Runner:
             self.conn.execute("UPDATE items SET status = 'pending', attempts = attempts - 1 "
                               "WHERE id = ?", (item_id,))
             self._wait_until_up()
+            self.sleep(1.0)              # refused yet "healthy": never spin on the port
             return
         except (CallTimeout, CallError) as e:
             seconds = time.monotonic() - t0
+            self._streak_calls += 1
+            self._streak_items.add(item_id)
+            limit = self.cfg.max_consecutive_failures
+            if limit and self._streak_calls >= limit and len(self._streak_items) >= 2:
+                # Not the input's fault: give every item of this streak its attempts back.
+                ids = sorted(self._streak_items)
+                self.conn.execute(
+                    f"UPDATE items SET status = 'pending', attempts = 0 WHERE id IN "
+                    f"({','.join('?' * len(ids))})", ids)
+                self._commit(force=True)
+                raise CircuitOpen(f"{self._streak_calls} model calls in a row failed "
+                                  f"(last: {e})") from e
             if attempts >= self.cfg.max_attempts:
                 self._finish(item_id, "failed", error=str(e), seconds=seconds)
                 self.log.info(f"[fail] {self._label(row)} after {attempts} attempt(s): {e}")
@@ -781,6 +865,8 @@ class Runner:
             if isinstance(e, CallTimeout) and not self.client.healthy():
                 self._wait_until_up()
             return
+        self._streak_calls = 0
+        self._streak_items.clear()
         seconds = time.monotonic() - t0
         self._finish(item_id, "done", output=text.strip(), seconds=seconds, usage=usage)
         self.log.info(f"[done] {self._label(row)} in {seconds:.1f} s; {self.progress_line()}")
@@ -836,24 +922,38 @@ class Runner:
             "SELECT seq, output FROM items WHERE level = ? AND seq BETWEEN ? AND ? "
             "AND status = 'done' ORDER BY seq", (row["level"] - 1, row["in_lo"], row["in_hi"]))
             if not _is_nothing(r["output"])]
-        budget = self._reduce_budget()
-        notes = [(i, _cut_to_tokens(t, budget // 2)) for i, t in notes]
+        cap = self._note_cap()
+        notes = [(i, _cut_to_tokens(t, cap)) for i, t in notes]
         final = self._count(row["level"]) == 1
         return reduce_messages(self.cfg.task, row["in_lo"] + 1, row["in_hi"] + 1, notes, final)
 
     def _reduce_budget(self) -> int:
         return self.cfg.num_ctx - self.cfg.answer_tokens - reduce_overhead(self.cfg.task)
 
+    def _note_cap(self) -> int:
+        """Largest note in a merge prompt: any two capped notes always fit one prompt, so every
+        merge level holds at most half (rounded up) the notes of the level below."""
+        return self._reduce_budget() // 2 - NOTE_OVERHEAD
+
     def _advance_level(self) -> bool:
-        """Group the finished top level into the next one. False = the job is complete."""
+        """Group the finished top level into the next one. False = stop (final, or blocked)."""
         if get_meta(self.conn, "final_done") == "1":
             return False
         top = self.conn.execute("SELECT MAX(level) FROM items").fetchone()[0]
         if top is None:
             self._set_final(None, "No readable input was found.")
             return False
+        failed = self._count(top, "failed")
+        if top > 0 and failed:
+            # A failed merge would drop the notes of every chunk under it: never go on (or call
+            # anything final) without it. The next run retries it.
+            self.stop_note = (f"{failed} merge(s) at level {top} failed; run the same command "
+                              "again to retry them")
+            self.log.info(f"[stop] {self.stop_note}")
+            return False
         # Streamed from SQLite: only seq numbers stay in memory, never all the notes at once.
         budget = self._reduce_budget()
+        cap = self._note_cap()
         groups: list[list] = []
         used = useful = 0
         first_text = None
@@ -865,7 +965,7 @@ class Runner:
             useful += 1
             if first_text is None:
                 first_text = r["output"]
-            t = min(estimate_tokens(r["output"]), budget // 2) + NOTE_OVERHEAD
+            t = min(estimate_tokens(r["output"]), cap) + NOTE_OVERHEAD     # <= budget // 2
             if groups and used + t <= budget:
                 groups[-1].append(r["seq"])
                 used += t
@@ -873,13 +973,19 @@ class Runner:
                 groups.append([r["seq"]])
                 used = t
         if not useful:
-            done = self._count(top, "done")
-            self._set_final(None, f"{NOTHING} (all parts answered so)" if done
-                            else "Every part failed; see the failures below.")
+            if self._count(top, "done"):
+                self._set_final(None, f"{NOTHING} (all parts answered so)")
+            else:
+                self.stop_note = ("every part failed, so there is no answer; fix the cause and run "
+                                  "again with --retry-failed")
+                self.log.info(f"[stop] {self.stop_note}")
             return False
         if useful == 1:
             self._set_final(top, first_text)
             return False
+        if len(groups) >= useful:        # cannot happen with the cap above; never loop anyway
+            flat = [seq for g in groups for seq in g]
+            groups = [flat[i:i + 2] for i in range(0, len(flat), 2)]
         level = top + 1
         rows = []
         for seq, g in enumerate(groups):
@@ -911,6 +1017,7 @@ class Runner:
         report = status_dict(self.conn)
         report.update({
             "complete": complete and get_meta(self.conn, "final_done") == "1",
+            "stop_note": self.stop_note,
             "job_dir": str(self.job_dir),
             "task": self.cfg.task,
             "inputs": self.cfg.inputs,
@@ -1001,6 +1108,8 @@ def status_dict(conn: sqlite3.Connection) -> dict:
 def render_markdown(report: dict) -> str:
     lines = ["# Long-run report", ""]
     lines.append(f"- Status: {'complete' if report['complete'] else 'not finished (re-run to continue)'}")
+    if report.get("stop_note"):
+        lines.append(f"- Stopped: {report['stop_note']}")
     lines.append(f"- Task: {report['task']}")
     lines.append("- Inputs: " + ", ".join(f"`{p}`" for p in report["inputs"]))
     plan_ = report.get("plan") or {}

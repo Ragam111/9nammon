@@ -193,10 +193,15 @@ python3 scripts/lca_longrun.py status --job-dir ~/lr/bugs
 - **Resume.** Each finished chunk is committed straight away, so after Ctrl+C, a crash or a killed process, a re-run skips it. After a power cut, SQLite (WAL) can lose the last few commits, so those few chunks run again. The file itself is not damaged.
 - **Safety.** One model call runs at a time, and each call has a hard limit (`--timeout`, default 600 s). A failed call is retried with backoff, up to `--max-attempts` times (default 3). A chunk that still fails is marked failed and listed in the report, and the job goes on.
   - If Ollama is down, the job waits and uses no attempts. It stops after `--max-down-wait` seconds (default 3600) and can be resumed.
+  - If 6 calls in a row fail across two or more chunks (for example, the model is not pulled or Ollama runs out of memory), the job stops with exit code 3 (`--max-consecutive-failures`). Those chunks get their attempts back, and running the same command continues.
+  - If a merge fails, the job stops without a final answer (exit code 4), so no chunk's notes are lost. Running the same command retries the merge.
+  - `--retry-failed` puts failed chunks back in the queue. The merges above them are redone; the map answers are kept.
   - While RAM use is at or above `--ram-threshold` (default 85%), the job pauses.
   - `--allow-fallback` lets the job use `qwen2.5-coder:0.5b` when RAM stays short for 2 minutes, or when 1.5b does not fit at the start.
   - `--nice` lowers the priority of the runner only. To keep Windows responsive, also run `core_governor.py watch`. A governor pause of up to 120 s stays well inside the 600 s call limit.
 - **Inputs.** The job skips the same files as the chat context: `.git`, `node_modules`, `.env`, keys, `*.db`, `*.log` and your `.lcaignore`. It also skips binary and empty files. To include a log, name the file itself with `--input`.
+  - The default ignore list also skips `data/`, `config.json`, `connections.json`, `secrets.bin`, `org.json`, certificates and `id_rsa*`. To read those, copy what you need to another folder first. Never point a job at secrets.
+  - The job plans the input once, on its first run. A file added after that is not read. A file that changes or is deleted after that makes its chunks fail ("changed after planning"). To read the new state of the input, start a new `--job-dir`.
 
 **What to expect.** The time below comes from `estimate_plan` in `app/longrun.py`. That function assumes 1.5b prefills 31 tok/s and generates 10 tok/s on the i3. The generation speed comes from the gateway's own figure. The prefill speed was never measured for 1.5b: it is the measured 0.5b speed (93.9 tok/s, `docs/BENCHMARK_RESULTS.md`) divided by 3. Treat the totals as rough. `status` switches to the measured speed after the first calls.
 

@@ -12,7 +12,9 @@
 
 Results: <job-dir>/report.md, report.json, levels/level_N.md, longrun.log.
 Engine: app/longrun.py. Ollama on 127.0.0.1 only. Exit codes: 0 finished (failed chunks are
-listed in the report), 2 bad arguments, 3 Ollama stayed down (resumable), 130 interrupted.
+listed in the report), 2 bad arguments, 3 stopped because Ollama stayed down or many calls in a
+row failed (resumable), 4 no final answer yet (a merge failed, or every part failed; re-run),
+130 interrupted.
 """
 
 from __future__ import annotations
@@ -33,7 +35,8 @@ def _config(args) -> longrun.JobConfig:
         inputs=args.input, task=args.task, num_ctx=args.num_ctx,
         answer_tokens=args.answer_tokens, model=args.model, allow_fallback=args.allow_fallback,
         timeout_s=args.timeout, max_attempts=args.max_attempts, ram_threshold=args.ram_threshold,
-        down_max_wait_s=args.max_down_wait, port=args.port)
+        down_max_wait_s=args.max_down_wait, max_consecutive_failures=args.max_consecutive_failures,
+        port=args.port)
 
 
 def cmd_run(args) -> int:
@@ -75,7 +78,7 @@ def cmd_run(args) -> int:
         return 2
     if args.nice:
         print(f"[nice] {longrun.set_low_priority()}", file=sys.stderr)
-    runner = longrun.Runner(args.job_dir, cfg)
+    runner = longrun.Runner(args.job_dir, cfg, retry_failed=args.retry_failed)
     if cfg is None and args.allow_fallback:
         runner.cfg.allow_fallback = True
     try:
@@ -83,11 +86,15 @@ def cmd_run(args) -> int:
     except KeyboardInterrupt:
         print("\nstopped; run the same command again to continue", file=sys.stderr)
         return 130
-    except longrun.OllamaUnavailable as e:
-        print(f"{e}. Start Ollama, then run the same command again.", file=sys.stderr)
+    except (longrun.OllamaUnavailable, longrun.CircuitOpen) as e:
+        print(f"{e}. Fix that (is Ollama running, is the model pulled?), then run the same "
+              "command again.", file=sys.stderr)
         return 3
     finally:
         runner.close()
+    if not report["complete"]:
+        print(f"not finished: {report['stop_note']}", file=sys.stderr)
+        return 4
     print(f"done: {Path(args.job_dir).expanduser() / longrun.REPORT_MD}")
     if report["failures"]:
         print(f"{len(report['failures'])} part(s) failed; listed in the report")
@@ -141,6 +148,11 @@ def main(argv=None) -> int:
                      help="pause while RAM use is at or above this percent")
     run.add_argument("--max-down-wait", type=float, default=3600.0,
                      help="stop (resumable) after Ollama is down this many seconds")
+    run.add_argument("--max-consecutive-failures", type=int,
+                     default=longrun.MAX_CONSECUTIVE_FAILURES,
+                     help="stop (resumable) after this many failed calls in a row; 0 = never")
+    run.add_argument("--retry-failed", action="store_true",
+                     help="put failed parts back in the queue (merges above them are redone)")
     run.add_argument("--port", type=int, default=longrun.DEFAULT_PORT,
                      help="Ollama port on 127.0.0.1")
     run.add_argument("--nice", action="store_true", help="run this process at low priority")

@@ -487,5 +487,187 @@ class TestMemory(LongrunBase):
         self.assertLess(rss_mb, 120, f"peak RSS {rss_mb:.0f} MB for a {mb} MiB input")
 
 
+class ScriptedClient:
+    """In-process model: ``answer(messages)`` returns text or raises a longrun exception."""
+
+    def __init__(self, answer, healthy=True):
+        self.answer = answer
+        self.is_healthy = healthy
+        self.calls: list = []
+
+    def healthy(self):
+        return self.is_healthy
+
+    def chat(self, model, messages, num_ctx, num_predict, timeout_s):
+        self.calls.append(messages)
+        return self.answer(messages), {}
+
+
+class TestReviewFixes(LongrunBase):
+    """Regressions from the PR #308 review (B1-B3, N1, N2, N5)."""
+
+    def small_tree(self, files):
+        self.src.mkdir(parents=True)
+        for i in range(files):
+            (self.src / f"f{i}.py").write_text("x = 1\n" * 50, encoding="utf-8")
+
+    def test_b1_merge_levels_always_shrink_with_long_notes(self):
+        self.small_tree(4)
+        note = "ก" * 3500                                      # ~1750 estimated tokens
+        client = ScriptedClient(lambda m: note)
+        runner = self.runner(self.cfg(num_ctx=4096), client=client)
+        original = runner._advance_level
+        count = {"n": 0}
+
+        def guarded():
+            count["n"] += 1
+            if count["n"] > 20:
+                raise AssertionError("merge levels do not converge")
+            return original()
+
+        runner._advance_level = guarded
+        report = runner.run()
+        self.assertTrue(report["complete"])
+        sizes = [lv["total"] for lv in report["levels"]]
+        self.assertEqual(sizes[-1], 1)
+        for a, b in zip(sizes, sizes[1:]):
+            self.assertLess(b, a, sizes)
+        for messages in client.calls:
+            est = longrun._messages_tokens(messages)
+            self.assertLessEqual(est + runner.cfg.answer_tokens, 4096)
+
+    def test_b2_deadline_is_hard_even_when_bytes_trickle(self):
+        import socket as _socket
+        srv = _socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+
+        def serve():
+            conn, _ = srv.accept()
+            conn.recv(65536)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n\r\n")
+            for b in b'{"message":{"content":"' + b"x" * 1000:
+                if stop.is_set():
+                    break
+                try:
+                    conn.sendall(bytes([b]))
+                except OSError:
+                    break
+                time.sleep(0.2)
+            conn.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        client = longrun.OllamaClient(srv.getsockname()[1])
+        result = {}
+
+        def call():
+            try:
+                client.chat(longrun.DEFAULT_MODEL, [{"role": "user", "content": "hi"}], 2048, 64, 1.0)
+            except Exception as e:  # noqa: BLE001
+                result["error"] = e
+
+        t = threading.Thread(target=call, daemon=True)
+        t0 = time.monotonic()
+        t.start()
+        t.join(6)
+        self.assertFalse(t.is_alive(), "chat() ran past its deadline")
+        self.assertIsInstance(result.get("error"), longrun.CallTimeout)
+        self.assertLess(time.monotonic() - t0, 3)
+
+    def test_b3_failed_final_merge_is_not_final_and_retries_next_run(self):
+        self.small_tree(3)
+        state = {"fail": True}
+
+        def answer(messages):
+            if "Write the final answer" in messages[-1]["content"] and state["fail"]:
+                raise longrun.CallTimeout("final merge timed out")
+            return "- real finding in f.py line 1"
+
+        r = self.runner(self.cfg(num_ctx=4096), client=ScriptedClient(answer))
+        report = r.run()
+        r.close()
+        self.assertFalse(report["complete"])
+        self.assertIsNone(report["final_answer"])
+        state["fail"] = False
+        report = self.runner(self.cfg(num_ctx=4096), client=ScriptedClient(answer)).run()
+        self.assertTrue(report["complete"])
+        self.assertEqual(report["final_answer"], "- real finding in f.py line 1")
+        self.assertEqual(report["failures"], [])
+
+    def test_b3_all_map_failures_are_not_final(self):
+        self.small_tree(2)
+
+        def answer(messages):
+            raise longrun.CallError("HTTP 500")
+
+        r = self.runner(self.cfg(max_attempts=1), client=ScriptedClient(answer))
+        report = r.run()
+        self.assertFalse(report["complete"])
+        self.assertIsNone(longrun.get_meta(r.conn, "final_done"))
+
+    def test_n1_circuit_breaker_stops_resumable_and_loses_no_chunk(self):
+        self.small_tree(4)
+
+        def answer(messages):
+            raise longrun.CallError("HTTP 404: model not found")
+
+        client = ScriptedClient(answer)
+        r = self.runner(client=client)
+        with self.assertRaises(longrun.CircuitOpen):
+            r.run()
+        self.assertEqual(len(client.calls), 6)
+        rows = r.conn.execute("SELECT status, attempts FROM items").fetchall()
+        self.assertTrue(all(row["status"] == "pending" and row["attempts"] == 0 for row in rows))
+
+    def test_n1_retry_failed_resets_failed_items(self):
+        self.small_tree(3)
+        state = {"bad": True}
+
+        def answer(messages):
+            if state["bad"] and "f1.py" in messages[-1]["content"]:
+                raise longrun.CallError("HTTP 500")
+            return "- finding"
+
+        r = self.runner(self.cfg(max_attempts=1), client=ScriptedClient(answer))
+        report = r.run()
+        r.close()
+        self.assertEqual(len(report["failures"]), 1)
+        state["bad"] = False
+        r = longrun.Runner(self.job, None, client=ScriptedClient(answer), ram_check=lambda: False,
+                           sleep=lambda s: None, echo=False, retry_failed=True)
+        self.addCleanup(r.close)
+        report = r.run()
+        self.assertTrue(report["complete"])
+        self.assertEqual(report["failures"], [])
+        self.assertEqual(report["levels"][0]["done"], 3)
+
+    def test_n2_resume_gives_back_the_attempt_of_an_interrupted_item(self):
+        self.small_tree(1)
+        r = self.runner(self.cfg(), client=ScriptedClient(lambda m: "- x"))
+        longrun.plan(r.conn, r.cfg)
+        r.conn.execute("UPDATE items SET status = 'running', attempts = 1")
+        r.conn.commit()
+        r.run()
+        row = r.conn.execute("SELECT attempts FROM items WHERE level = 0").fetchone()
+        self.assertEqual(row["attempts"], 1)
+
+    def test_n5_refused_but_healthy_does_not_spin(self):
+        self.small_tree(1)
+        state = {"n": 0}
+
+        def answer(messages):
+            state["n"] += 1
+            if state["n"] <= 2:
+                raise longrun.OllamaDown("refused")
+            return "- x"
+
+        clock = FakeClock()
+        self.runner(clock=clock, client=ScriptedClient(answer)).run()
+        self.assertGreaterEqual(clock.sleeps.count(1.0), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
