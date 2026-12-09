@@ -227,8 +227,18 @@ class PackTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_case_variant_and_license_lookalikes_not_copied(self):
+    def test_case_variant_not_copied(self):
+        probe = self.src / "tokenizer_config.json"
+        if (self.src / "TOKENIZER_CONFIG.json").exists() and probe.exists():
+            self.skipTest("case-insensitive file system: a case variant cannot sit beside the real file")
         write_json(self.src / "TOKENIZER_CONFIG.json", {"x": 1})
+        log = Quiet()
+        res = ck.pack(self.src, self.out, apply=False, with_gguf=False, log=log)
+        self.assertNotIn("TOKENIZER_CONFIG.json", res["files"])
+        self.assertIn("TOKENIZER_CONFIG.json", res["skipped"])
+        self.assertIn("skip  TOKENIZER_CONFIG.json: case variant", log.text)
+
+    def test_license_lookalikes_not_copied(self):
         for name in ("license_key.txt", "LICENSE.env", "License-secrets.txt", "client_secret.txt", "prod.env"):
             (self.src / name).write_text("PRIVATE", encoding="utf-8")
         (self.src / "LICENSE").unlink()
@@ -236,11 +246,9 @@ class PackTests(unittest.TestCase):
         log = Quiet()
         res = ck.pack(self.src, self.out, apply=False, with_gguf=False, log=log)
         self.assertIn("License.md", res["files"])
-        for name in ("TOKENIZER_CONFIG.json", "license_key.txt", "LICENSE.env", "License-secrets.txt",
-                     "client_secret.txt", "prod.env"):
+        for name in ("license_key.txt", "LICENSE.env", "License-secrets.txt", "client_secret.txt", "prod.env"):
             self.assertNotIn(name, res["files"])
             self.assertIn(name, res["skipped"])
-        self.assertIn("skip  TOKENIZER_CONFIG.json: case variant", log.text)
 
     def test_dry_run_writes_nothing(self):
         log = Quiet()
