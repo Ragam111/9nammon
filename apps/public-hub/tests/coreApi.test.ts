@@ -101,6 +101,19 @@ test("sendChat posts messages and maps errors", async () => {
     retryAfter: 10,
   });
   assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(503, { error: "draining" })), { kind: "restarting", retryAfter: 10 });
+  // a huge retry_after is clamped to 300 s; a tiny positive one still rounds up to at least 1 s
+  assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(503, { error: "draining", retry_after: 99999999 })), {
+    kind: "restarting",
+    retryAfter: 300,
+  });
+  assert.deepEqual(await checkKey(BASE, KEY, fakeFetch(503, { error: "draining", retry_after: 99999999 })), {
+    kind: "restarting",
+    retryAfter: 300,
+  });
+  assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(503, { error: "draining", retry_after: 0.2 })), {
+    kind: "restarting",
+    retryAfter: 1,
+  });
   assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(429, { error: "rate_limited", retry_after: 3 })), {
     kind: "rateLimited",
     retryAfter: 3,

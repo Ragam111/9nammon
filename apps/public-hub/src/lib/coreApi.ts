@@ -308,11 +308,15 @@ function chatOk(body: Record<string, unknown>, streamed?: string): ChatResult {
  * Seconds to wait before retrying. The body's `retry_after` is authoritative: the gateway's CORS
  * response does not expose `Retry-After` (only Content-Type), so a cross-origin page usually
  * cannot read the header. The header is only a fallback for same-origin callers and tests.
+ * Clamped to RETRY_AFTER_MAX_S so a bogus value cannot park the UI for hours.
  */
+const RETRY_AFTER_MAX_S = 300;
+
 function retryAfterOf(res: { headers?: Headers }, body: Record<string, unknown>, fallback: number): number {
-  if (typeof body.retry_after === "number" && body.retry_after > 0) return Math.ceil(body.retry_after);
+  if (typeof body.retry_after === "number" && body.retry_after > 0)
+    return Math.min(Math.ceil(body.retry_after), RETRY_AFTER_MAX_S);
   const h = Number(res.headers?.get("Retry-After"));
-  return Number.isFinite(h) && h > 0 ? Math.ceil(h) : fallback;
+  return Number.isFinite(h) && h > 0 ? Math.min(Math.ceil(h), RETRY_AFTER_MAX_S) : fallback;
 }
 
 function chatFailure(res: { status: number; headers?: Headers }, body: Record<string, unknown>): ChatResult {
