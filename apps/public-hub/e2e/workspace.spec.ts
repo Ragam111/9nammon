@@ -148,8 +148,20 @@ test.describe("node restarting", () => {
     await expect(page.getByRole("alert")).toContainText("กำลังรีสตาร์ต");
     await expect(page.getByRole("alert")).toContainText("รอ 10 วินาที");
     await expect(page.getByText("เครื่องออฟไลน์")).toHaveCount(0);
+    await expect(page.getByText("กำลังรีสตาร์ต…", { exact: true })).toBeVisible();
     await expect(input(page)).toHaveValue("hello?");
   });
+});
+
+test("node restarting at the key check: badge says so, then rechecks after retry_after", async ({ page, core }) => {
+  await signInWithGoogle(page);
+  core.whoamiDraining = 1;
+  const before = core.whoamiCalls ?? 0;
+  await page.goto("/#/new");
+  await expect(page.getByText("กำลังรีสตาร์ต…", { exact: true })).toBeVisible();
+  await expect(page.getByText("เครื่องออฟไลน์")).toHaveCount(0);
+  await expect(page.getByText("เชื่อมต่อแล้ว · free")).toBeVisible({ timeout: 10_000 });
+  expect((core.whoamiCalls ?? 0) - before).toBeGreaterThanOrEqual(2);
 });
 
 test("sidebar: search filters chats; desktop toggle is remembered", async ({ page }, info) => {

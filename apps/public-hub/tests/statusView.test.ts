@@ -31,6 +31,7 @@ test("chat errors are Thai and say when quota was not used", async () => {
   assert.match(chatErrorText({ kind: "busy" }) ?? "", /ไม่นับโควตา/);
   assert.match(chatErrorText({ kind: "restarting", retryAfter: 10 }) ?? "", /กำลังรีสตาร์ต.*รอ 10 วินาที/);
   assert.equal(healthLine("restarting", true).label, "กำลังรีสตาร์ต…");
+  assert.equal(keyLine({ kind: "restarting", retryAfter: 10 }).label, "กำลังรีสตาร์ต…");
   assert.match(chatErrorText({ kind: "rateLimited", retryAfter: 4 }) ?? "", /รอ 4 วินาที/);
   assert.match(chatErrorText({ kind: "quota", quota: null }) ?? "", thai);
   assert.match(chatErrorText({ kind: "modelNotAllowed", models: ["a"] }) ?? "", /\(a\)/);

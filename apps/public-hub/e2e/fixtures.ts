@@ -12,6 +12,10 @@ export interface FakeCore {
   health: "ok" | "degraded" | "down" | "draining";
   /** How /api/chat answers: an echo reply, quota used up, or the node unreachable. */
   chat?: "ok" | "quota" | "down" | "draining";
+  /** /api/whoami answers 503 `draining` (retry_after 2) this many more times, then as usual. */
+  whoamiDraining?: number;
+  /** How many /api/whoami requests the page made, for assertions. */
+  whoamiCalls?: number;
   /** Every chat request body the page sent, for assertions. */
   sent?: unknown[];
   /** F5b: Google sign-in switched on at the node. */
@@ -117,6 +121,11 @@ export async function fakeNetwork(page: Page, core: FakeCore = { health: "ok" })
     }
     if (url.pathname.startsWith("/api/account/")) return fakeAccount(route, url, core, cors);
     if (url.pathname === "/api/whoami") {
+      core.whoamiCalls = (core.whoamiCalls ?? 0) + 1;
+      if (core.whoamiDraining && core.whoamiDraining > 0) {
+        core.whoamiDraining -= 1;
+        return route.fulfill({ status: 503, headers: cors, body: JSON.stringify({ error: "draining", retry_after: 2 }) });
+      }
       const auth = route.request().headers().authorization ?? "";
       const accountKey = [...(core.accounts?.keys.values() ?? [])].flat().some((k) => auth === `Bearer ${k.secret}`);
       if (auth !== `Bearer ${GOOD_KEY}` && !accountKey) return route.fulfill({ status: 401, headers: cors, body: "{}" });

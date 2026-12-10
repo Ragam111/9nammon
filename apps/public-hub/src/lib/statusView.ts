@@ -63,6 +63,12 @@ export function keyLine(k: KeyCheck | "checking" | "none"): StatusLine {
     }
     case "invalid":
       return { tone: "bad", label: "คีย์ใช้ไม่ได้", detail: "เครื่องไม่ยอมรับคีย์นี้ เข้าสู่ระบบด้วย Google อีกครั้งเพื่อรับคีย์ใหม่" };
+    case "restarting":
+      return {
+        tone: "warn",
+        label: "กำลังรีสตาร์ต…",
+        detail: `เครื่อง LCA กำลังรีสตาร์ต (Restarting…) ลองใหม่ในอีก ${k.retryAfter} วินาที`,
+      };
     case "offline":
       return { tone: "bad", label: "ตรวจคีย์ไม่ได้", detail: "ติดต่อเครื่อง LCA ไม่ได้ในตอนนี้" };
     case "unconfigured":

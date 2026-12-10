@@ -79,6 +79,12 @@ test("checkKey maps statuses to inline states", async () => {
   assert.deepEqual(await checkKey(BASE, KEY, fakeFetch(530, {})), { kind: "offline" });
   assert.deepEqual(await checkKey(BASE, KEY, down), { kind: "offline" });
   assert.deepEqual(await checkKey(BASE, KEY, fakeFetch(500, {})), { kind: "error", status: 500 });
+  assert.deepEqual(await checkKey(BASE, KEY, fakeFetch(503, { error: "draining", retry_after: 7 })), {
+    kind: "restarting",
+    retryAfter: 7,
+  });
+  assert.deepEqual(await checkKey(BASE, KEY, fakeFetch(503, { error: "draining" })), { kind: "restarting", retryAfter: 10 });
+  assert.deepEqual(await checkKey(BASE, KEY, fakeFetch(503, { error: "busy" })), { kind: "offline" });
 });
 
 test("sendChat posts messages and maps errors", async () => {

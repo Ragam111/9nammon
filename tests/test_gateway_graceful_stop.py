@@ -186,9 +186,10 @@ class InProcessDrainTests(unittest.TestCase):
                                         {**self.bearer, "Origin": "https://lcacode.com"})
         self.assertEqual((status, json.loads(body)["error"]), (503, "draining"))
         self.assertEqual(headers.get("Access-Control-Allow-Origin"), "https://lcacode.com")
-        status, _, _ = request(self.port, "OPTIONS", "/api/chat",
-                               headers={**origin, "Origin": "https://evil.example"})
+        status, headers, _ = request(self.port, "OPTIONS", "/api/chat",
+                                     headers={**origin, "Origin": "https://evil.example"})
         self.assertEqual(status, 403)   # the allowlist still applies
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
 
     def _keepalive(self) -> socket.socket:
         """A raw connection that made one keep-alive request and read its whole response."""

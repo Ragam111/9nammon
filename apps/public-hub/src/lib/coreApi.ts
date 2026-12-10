@@ -37,6 +37,8 @@ export type KeyCheck =
   | { kind: "unconfigured" }
   | { kind: "connected"; me: Identity }
   | { kind: "invalid" }
+  /** The gateway is draining before a restart (503 `draining`); check again after `retryAfter` s. */
+  | { kind: "restarting"; retryAfter: number }
   | { kind: "offline" }
   | { kind: "error"; status: number };
 
@@ -215,6 +217,10 @@ export async function checkKey(
     return { kind: "offline" };
   }
   if (res.status === 401 || res.status === 403) return { kind: "invalid" };
+  if (res.status === 503) {
+    const drain = await json(res);
+    if (drain.error === "draining") return { kind: "restarting", retryAfter: retryAfterOf(res, drain, 10) };
+  }
   if (res.status === 502 || res.status === 503 || res.status === 504 || res.status === 530) return { kind: "offline" };
   if (!res.ok) return { kind: "error", status: res.status };
   const body = await json(res);
@@ -298,6 +304,11 @@ function chatOk(body: Record<string, unknown>, streamed?: string): ChatResult {
   };
 }
 
+/**
+ * Seconds to wait before retrying. The body's `retry_after` is authoritative: the gateway's CORS
+ * response does not expose `Retry-After` (only Content-Type), so a cross-origin page usually
+ * cannot read the header. The header is only a fallback for same-origin callers and tests.
+ */
 function retryAfterOf(res: { headers?: Headers }, body: Record<string, unknown>, fallback: number): number {
   if (typeof body.retry_after === "number" && body.retry_after > 0) return Math.ceil(body.retry_after);
   const h = Number(res.headers?.get("Retry-After"));
