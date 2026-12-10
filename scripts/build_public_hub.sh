@@ -95,7 +95,7 @@ EOF
 echo "==> checking the output holds static files only"
 bad="$(find "$OUT" -type f ! -name '.htaccess' \
   ! \( -name '*.html' -o -name '*.js' -o -name '*.css' -o -name '*.svg' -o -name '*.png' -o -name '*.ico' \
-       -o -name '*.webp' -o -name '*.woff2' -o -name '*.txt' -o -name '*.webmanifest' -o -name '*.map' \) || true)"
+       -o -name '*.webp' -o -name '*.woff2' -o -name '*.woff' -o -name '*.txt' -o -name '*.webmanifest' -o -name '*.map' \) || true)"
 if [ -n "$bad" ]; then
   echo "refusing: non-static files in $OUT:" >&2
   echo "$bad" >&2
