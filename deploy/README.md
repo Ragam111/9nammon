@@ -182,11 +182,22 @@ python3 scripts/core_governor.py watch             # leave it running; Ctrl+C un
   | tunnel | 0.25 CPU | 1 |
 
   Core 0 stays free for Windows, WSL and the Docker daemon.
-- **Pausing.** Every 5 s it reads the 1-minute load average and the CPU busy share.
-  - It runs `docker pause` on Ollama (the CPU stops; memory is kept) when either number stays high for 3 samples. "High" means load above 4 or more than 90% busy.
+- **Pausing.** Every 5 s it reads the 1-minute load average and the CPU busy share. It subtracts Ollama's own CPU (from `docker stats`) from the busy share, so Ollama's own work never pauses Ollama. Only load from other programs does.
+  - It runs `docker pause` on Ollama (the CPU stops; memory is kept) after 3 hot samples in a row. "Hot" means everything except Ollama is more than 90% busy, or the load is above 4 while everything except Ollama is more than 60% busy. Load alone does not count, because the load average cannot be split per container.
   - It unpauses when load drops below 2.4 and busy below 60%, or after 120 s at most, followed by a 30 s cool-down.
   - It never pauses core or the tunnel, so `/healthz` keeps answering.
-- **Overrides.** Change the thresholds with `--high-load`, `--low-load`, `--high-busy`, `--low-busy`, `--sustain` and `--max-pause`. Change a cap with `--limit lca-core-ollama-1=1@3`. `reset` removes the caps.
+  - It never pauses Ollama in these cases:
+
+    | When | Why |
+    |---|---|
+    | Docker health is `starting` or `unhealthy`, or the state cannot be read | A paused container cannot run its healthcheck (`ollama list`), and `docker compose exec` fails with "container is paused". When the governor is unsure, it does not pause. |
+    | It started less than 300 s ago (`--start-grace`) | Starting up and loading a model is Ollama's own load. |
+    | An `ollama pull` or `ollama create` runs in it, or `docker top` fails | A frozen pull stalls the download. `docker top` works while the container is paused, so no `exec` is needed. |
+    | Someone else paused it | The governor leaves it alone and logs this once. It only unpauses what it paused itself. |
+
+    The log says `not pausing lca-core-ollama-1: <reason>` once for each new reason.
+  - Limits on Docker Desktop + WSL2: the container cgroups are in Docker's own WSL distro, not in Ubuntu, so the governor uses `docker stats --no-stream` instead. Its CPU% is divided by the CPU count, which is the same in both distros because they share one WSL2 VM. `docker stats` samples about 1 s, and the busy share covers the whole 5 s, so the split is approximate. The governor calls `docker stats` only when the host is more than 60% busy. If `docker stats` fails, the governor assumes Ollama uses its full cap (1.5 CPUs), which leans toward not pausing.
+- **Overrides.** Change the thresholds with `--high-load`, `--low-load`, `--high-busy`, `--low-busy`, `--sustain`, `--max-pause` and `--start-grace`. Change a cap with `--limit lca-core-ollama-1=1@3`. `reset` removes the caps.
 - **Running one heavy command throttled.** For example:
 
   ```bash
