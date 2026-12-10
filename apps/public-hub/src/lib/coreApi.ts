@@ -324,7 +324,8 @@ function chatFailure(res: { status: number; headers?: Headers }, body: Record<st
   if (res.status === 402 && body.error === "insufficient_credit")
     return { kind: "credit", credit: parseCredit(body.credit), priceSatangPer1k: int(body.price_satang_per_1k) ?? 0 };
   if (res.status === 429 && body.error === "rate_limited") {
-    const after = typeof body.retry_after === "number" && body.retry_after > 0 ? Math.ceil(body.retry_after) : 5;
+    const after =
+      typeof body.retry_after === "number" && body.retry_after > 0 ? Math.min(Math.ceil(body.retry_after), RETRY_AFTER_MAX_S) : 5;
     return { kind: "rateLimited", retryAfter: after };
   }
   if (res.status === 429) return { kind: "quota", quota: parseQuota(body.quota) };
