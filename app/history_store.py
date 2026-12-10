@@ -19,10 +19,16 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
+
+try:
+    from app.db import skip_close_checkpoint
+except ImportError:  # imported as history_store with app/ itself on sys.path
+    from db import skip_close_checkpoint  # type: ignore
 
 HISTORY_DB_NAME = "history.db"
 VALID_LEVELS = {"debug", "info", "warning", "error", "critical"}
@@ -44,9 +50,39 @@ def _session(project_root: Path):
         conn.close()
 
 
+# Same reason as stats_store: the schema statements and rollback-journal commits created and
+# deleted a history.db-journal file per call, and on the Windows runner a new file in %TEMP% can
+# stall for seconds. Schema once per file per process; WAL keeps one -wal file (no checkpoint on
+# close), so a call after the first creates no file.
+_READY: set[str] = set()
+_READY_LOCK = threading.Lock()
+
+
+def init(project_root: Path) -> None:
+    """Create history.db and its schema now (server start), not inside a request."""
+    _connect(project_root).close()
+
+
 def _connect(project_root: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(str(project_root / HISTORY_DB_NAME), timeout=5.0)
-    conn.row_factory = sqlite3.Row
+    db = Path(project_root) / HISTORY_DB_NAME
+    conn = sqlite3.connect(str(db), timeout=5.0)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        skip_close_checkpoint(conn)
+        if str(db) not in _READY or not db.exists():
+            with _READY_LOCK:
+                _create_schema(conn)
+                conn.commit()
+                _READY.add(str(db))
+    except BaseException:
+        conn.close()  # never leave a handle open: it locks history.db on Windows until GC
+        raise
+    return conn
+
+
+def _create_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         """CREATE TABLE IF NOT EXISTS snapshots (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -67,7 +103,6 @@ def _connect(project_root: Path) -> sqlite3.Connection:
             message TEXT NOT NULL
         )"""
     )
-    return conn
 
 
 # ---------- snapshots ----------
