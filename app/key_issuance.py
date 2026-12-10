@@ -5,7 +5,8 @@ The subscription service POSTs a JSON body and an HMAC-SHA256 signature:
     X-LCA-Signature: sha256=<hex of HMAC(LCA_ISSUANCE_SECRET, raw body)>
     {"email": "a@b.co", "tier": "free" | "paid", "ts": <unix seconds>, "nonce": "<16+ chars>"}
 
-``issue_signed`` checks the secret, signature, freshness (300 s) and nonce, then
+``issue_signed`` checks the secret, signature, freshness (300 s) and nonce (remembered in
+memory and in the org store, so a restart does not reopen the replay window), then
 creates a USER account for the email if needed and issues an ``org_store`` key.
 The raw key is returned once in the result for the service to deliver; it is never
 logged. Pure stdlib, no socket.
@@ -21,9 +22,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -68,6 +71,10 @@ def _nonce_fresh(nonce: str, now: float) -> bool:
         return True
 
 
+def _reject_constant(name: str):
+    raise ValueError(f"{name} is not allowed")
+
+
 def _header(headers: Mapping[str, str], name: str) -> str | None:
     lowered = name.lower()
     for k, v in (headers or {}).items():
@@ -97,15 +104,17 @@ def issue_signed(
         return _err(401, "bad_signature")
 
     try:
-        payload = json.loads(raw_body)
-    except ValueError:
+        # NaN / Infinity are not JSON; a NaN ts would pass the freshness check below
+        payload = json.loads(raw_body, parse_constant=_reject_constant)
+    except (ValueError, UnicodeDecodeError, RecursionError):
         return _err(400, "bad_json")
     if not isinstance(payload, dict):
         return _err(400, "bad_json")
 
     ts = payload.get("ts")
     now = clock()
-    if not isinstance(ts, (int, float)) or isinstance(ts, bool) or abs(now - ts) > MAX_SKEW_S:
+    if (not isinstance(ts, (int, float)) or isinstance(ts, bool) or not math.isfinite(ts)
+            or not abs(now - ts) <= MAX_SKEW_S):
         return _err(401, "stale_request")
     nonce = payload.get("nonce")
     if not isinstance(nonce, str) or not _NONCE.match(nonce):
@@ -124,6 +133,13 @@ def issue_signed(
     root = Path(project_root)
     if org_store.bootstrap_needed(root):
         return _err(409, "core_not_bootstrapped")
+    try:
+        # Durable: a nonce stays claimed for 2 * MAX_SKEW_S, longer than any ts can stay fresh.
+        fresh = org_store.claim_once(root, "issuance:" + nonce, int(now * 1000), 2 * MAX_SKEW_S * 1000)
+    except (OSError, sqlite3.Error, ValueError):
+        return _err(503, "store_unavailable")
+    if not fresh:
+        return _err(409, "replayed_request")
 
     users = {u["username"]: u for u in org_store.list_users(root)}
     existing = users.get(email)

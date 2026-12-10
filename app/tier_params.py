@@ -14,6 +14,7 @@ __all__ = ["ALLOWED_PARAMS", "TIER_LIMITS", "validate_params"]
 TIER_LIMITS = {
     "free": {"max_tokens": 2048, "num_ctx": 8192},
     "paid": {"max_tokens": 8192, "num_ctx": 32768},
+    "max": {"max_tokens": 8192, "num_ctx": 32768},   # org_store.VALID_TIERS has "max" too
 }
 
 ALLOWED_PARAMS = ("temperature", "top_p", "max_tokens", "num_ctx", "stop")
