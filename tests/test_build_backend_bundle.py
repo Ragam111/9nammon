@@ -243,6 +243,24 @@ class VerifyMalformedTest(unittest.TestCase):
         self.assertIn(b"BadZipFile", self._fails_cleanly(junk).stderr)
         self._fails_cleanly(os.path.join(self.tmp.name, "nope.zip"))
 
+    def test_corrupt_deflate(self):
+        data = os.urandom(64) * 64  # compressible, so the deflate stream is real
+        m = {"files": [{"path": "a.bin", "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}]}
+        path = os.path.join(self.tmp.name, "corrupt.zip")
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("MANIFEST.json", json.dumps(m))
+            zf.writestr("a.bin", data)
+        with zipfile.ZipFile(path) as zf:
+            info = zf.getinfo("a.bin")
+        with open(path, "rb") as fh:
+            raw = bytearray(fh.read())
+        start = info.header_offset + 30 + len(info.filename.encode()) + len(info.extra)
+        for i in range(start, start + info.compress_size):
+            raw[i] ^= 0xA5
+        with open(path, "wb") as fh:
+            fh.write(bytes(raw))
+        self._fails_cleanly(path)
+
     def test_unsafe_zip_entry_rejected(self):
         data = b"x"
         m = {"files": [{"path": "a.txt", "size": 1, "sha256": hashlib.sha256(data).hexdigest()}]}

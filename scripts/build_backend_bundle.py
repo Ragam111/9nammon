@@ -32,6 +32,7 @@ import json
 import subprocess
 import sys
 import zipfile
+import zlib
 from pathlib import Path, PurePosixPath
 
 HERE = Path(__file__).resolve().parent
@@ -260,8 +261,8 @@ No secrets inside: you create `deploy/core/.env` yourself.
       the sha256 in step a matched:
 
       ```bash
-      unzip -p "$ZIP" scripts/build_backend_bundle.py > /tmp/verify_bundle.py
-      python3 -I /tmp/verify_bundle.py verify "$ZIP"
+      unzip -p "$ZIP" scripts/build_backend_bundle.py > /tmp/verify_bundle.py && \\
+        python3 -I /tmp/verify_bundle.py verify "$ZIP"
       ```
 
    Only if both pass, unzip into WSL (not /mnt/c, builds are faster in the WSL filesystem):
@@ -433,7 +434,7 @@ def _unsafe_path(p: str) -> bool:
 def verify(zip_path: str) -> int:
     try:
         return _verify(zip_path)
-    except (zipfile.BadZipFile, OSError) as e:
+    except (zipfile.BadZipFile, OSError, zlib.error, EOFError, NotImplementedError) as e:
         print(f"FAIL: cannot read {zip_path}: {e.__class__.__name__}", file=sys.stderr)
         return 1
 
