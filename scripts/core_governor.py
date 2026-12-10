@@ -494,9 +494,11 @@ class Docker:
         return self._run("pause", name)[0] == 0
 
     def unpause(self, name: str) -> bool:
-        """True when it is unpaused now, including "is not paused" (someone else already did it)."""
+        """True when it is not paused any more: unpaused now, "is not paused" (someone else already
+        did it), or "no such container/object" (it is gone, so there is nothing left to unpause)."""
         code, out = self._run("unpause", name)
-        return code == 0 or "is not paused" in out.lower()
+        low = out.lower()
+        return code == 0 or any(m in low for m in ("is not paused", "no such container", "no such object"))
 
 
 def clamp_cpuset(spec: str) -> str:
@@ -650,6 +652,8 @@ def watch(policy: Policy, docker: Docker, limits: dict, pausable: tuple[str, ...
                 else:
                     st.paused = False  # nothing was paused: stay hot and look again next sample
             elif action == "resume":
+                # by_id only matters with several pausable containers (--pause): a recovered entry that is
+                # still stuck when another container is paused and resumed. With one, it is skipped above.
                 done = [n for n in sorted(paused_by_me) if docker.unpause(paused_by_me[n] if n in by_id else n)]
                 log(f"RESUME {', '.join(done) or '(nothing)'}: load {load:.2f}, busy {busy}%")
                 for name in done:

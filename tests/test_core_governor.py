@@ -104,6 +104,7 @@ class FakeDocker(gov.Docker):
         self.health, self.started, self.paused, self.top, self.cpu = health, started, paused, top, cpu
         self.timeouts = {}
         self.unpause_ok = True
+        self.unpause_error = "Error response from daemon"   # what a failing unpause says
         self.unpause_fail_times = 0   # the next N unpauses fail
         self.unpause_fail = set()     # targets whose unpause always fails
         self.paused_ids = set()       # targets that inspect reports as paused (besides self.paused)
@@ -116,7 +117,7 @@ class FakeDocker(gov.Docker):
                 self.unpause_fail_times -= 1
                 return 1, "Error response from daemon: timeout"
             if not self.unpause_ok or args[1] in self.unpause_fail:
-                return 1, "Error response from daemon"
+                return 1, self.unpause_error
         if args[0] == "ps":
             return 0, "\n".join(f"{n} {i}" for n, i in self._running.items())
         if args[0] == "inspect":
@@ -612,10 +613,26 @@ class PausedRecordTests(WatchHarness, unittest.TestCase):
         self.assertIn("not pausing lca-core-ollama-1: health is starting", out)
         self.assertEqual(gov.read_paused(self.path), {"old-ollama": "z9"})
 
+    def test_unpause_of_a_gone_container_drops_it_and_pauses_again_later(self):
+        d = FakeDocker(self.RUNNING)
+        d.unpause_ok = False
+        d.unpause_error = "Error response from daemon: No such container: abc"
+        seen = []
+        busy = [0, 95, 10, 95, 95]             # pause, cool (resume: the container is gone), hot again
+        _, out = self.run_watch(d, busy=busy, load=1.0, rounds=4, step=100, paused_file=self.path,
+                                on_round=lambda i, _: seen.append(gov.read_paused(self.path)))
+        self.assertEqual(seen[1], {})                                       # dropped from the record
+        self.assertNotIn("could not unpause", out)
+        self.assertEqual(len([c for c in d.calls if c[0] == "pause"]), 2)   # the next hot period pauses
+        self.assertEqual(out.count("PAUSE lca-core-ollama-1"), 2)
+
     def test_unpause_of_a_container_that_is_not_paused_counts_as_done(self):
         d = gov.Docker(runner=lambda cmd, **kw: subprocess.CompletedProcess(
             cmd, 1, "", "Error response from daemon: Container a1 is not paused"))
         self.assertTrue(d.unpause("a1"))
+        for gone in ("Error response from daemon: No such container: abc", "Error: No such object: abc"):
+            d = gov.Docker(runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", gone))
+            self.assertTrue(d.unpause("abc"), gone)
         d = gov.Docker(runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "timeout"))
         self.assertFalse(d.unpause("a1"))
 
