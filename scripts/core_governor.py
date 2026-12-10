@@ -23,29 +23,37 @@ What `watch` does:
    Windows/WSL and the Docker daemon. compose.yml is not changed: the caps last until the
    container is recreated, and `watch` re-applies them when it sees a new container.
 2. Every few seconds reads the 1-minute load average and the CPU busy share from /proc, and
-   subtracts the pausable containers' own CPU (`docker stats`) from the busy share, so Ollama's
-   own work never makes the governor pause Ollama. The host counts as hot when the busy share of
-   everything else stays above --high-busy, or the load stays above --high-load while everything
-   else is also above --low-busy (the load average cannot be split per container, so load alone
-   no longer counts). After --sustain hot samples it `docker pause`s Ollama (the freezer cgroup:
-   no CPU, memory kept). It resumes Ollama when the load is back under the low mark, or after
-   --max-pause seconds at most so a chat never waits forever.
+   takes the pausable containers' own CPU (`docker stats`) out of it, so Ollama's own work never
+   makes the governor pause Ollama. "Others busy" is the busy share of the CPU time Ollama does
+   not use: (busy - ollama) / (100 - ollama), so with Ollama at its cap the others can still
+   reach 100%. The host counts as hot when others busy stays above --high-busy, or the load stays
+   above --high-load while others busy is also above --low-busy (the load average cannot be split
+   per container, so load alone no longer counts). After --sustain hot samples it `docker
+   pause`s Ollama (the freezer cgroup: no CPU, memory kept). It resumes Ollama when the load is
+   back under the low mark, or after --max-pause seconds (default 45, well inside the gateway's
+   95 s model timeout) at most so a chat never waits long. After every resume there is a
+   --cooldown (default 45 s) before the next pause.
    CPU attribution: with Docker Desktop + WSL2 the containers' cgroups live in Docker's own
    distro, not in this one, so `docker stats --no-stream` (CPUPerc, % of one CPU) is the
    reachable source; it is divided by this distro's CPU count (both distros share the WSL2 VM).
    It is asked only when the busy share could count as hot. It samples about 1 s, the busy share
    a whole interval, so the split is approximate. If it fails, the pausable containers are
-   assumed to use their full caps (that errs toward not pausing).
+   assumed to use their full caps (that errs toward not pausing). Docker probes time out after
+   10 s, and a container that was not safe to pause is not probed again for up to 30 s.
 3. Never pauses core or the tunnel: core must keep answering /healthz. Never pauses a pausable
    container (Ollama) while:
-   - its Docker health is `starting` or `unhealthy`, or its state cannot be read (while paused
-     the healthcheck `ollama list` cannot run and Docker marks it unhealthy; when unsure, don't);
+   - its Docker health is `starting` or `unhealthy`, or its state cannot be read (such a
+     container is already short of CPU, e.g. `ollama list` running past its 10 s healthcheck
+     timeout during a model load; while paused, `docker compose exec` fails; when unsure, don't);
    - it started less than --start-grace seconds ago (default 300: loading a model is its own load);
-   - an `ollama pull` / `ollama create` runs in it (`docker top`, which works while paused; no exec;
-     if `docker top` fails, it does not pause);
+   - an `ollama pull` / `ollama create` CLI runs in it (`docker top`, which works while paused; no
+     exec; if `docker top` fails, it does not pause). A pull through the API (/api/pull) or the
+     implicit pull of `ollama run` is not seen;
    - someone else paused it (left alone, logged once; only what `watch` paused is unpaused).
    A container with no healthcheck at all counts as healthy once its grace has passed.
-4. On Ctrl+C or SIGTERM it unpauses everything it paused.
+4. On Ctrl+C or SIGTERM it unpauses everything it paused. It also records what it paused in
+   core-governor.paused next to the lock file; after a SIGKILL or a WSL shutdown, the next
+   `watch` unpauses those containers (if they are still paused) before anything else.
 5. Only one `watch` runs at a time: it holds an flock on
    ${XDG_STATE_HOME:-~/.local/state}/lca/core-governor.lock (the file holds its pid). A second
    `watch` (cron @reboot plus the scheduled task, or a manual one) says so and exits 0. The
@@ -94,6 +102,8 @@ NEVER_PAUSE = ("lca-core-core-1", "lca-core-tunnel-1")
 
 LOG_MAX_BYTES = 1024 * 1024   # --log rotates at this size and keeps one old copy (FILE.1)
 MAX_BACKOFF_S = 60.0          # longest wait between tries while Docker does not answer
+PROBE_TIMEOUT_S = 10.0        # docker inspect/top/stats: read-only probes give up sooner
+REPROBE_S = 30.0              # a container that was not safe to pause is probed again after this
 
 
 class RotatingLog:
@@ -137,6 +147,48 @@ def default_lock_path() -> str:
     """Same path as scripts/doctor.py governor_lock_path() (tested)."""
     base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
     return os.path.join(base, "lca", "core-governor.lock")
+
+
+def paused_record_path(lock_path: str) -> str:
+    """The file next to the lock where `watch` records the containers it paused."""
+    return os.path.join(os.path.dirname(lock_path), "core-governor.paused")
+
+
+def write_paused(path: str | None, paused: dict[str, str]) -> None:
+    """Record name -> container id of what this watch paused (empty dict removes the file)."""
+    if not path:
+        return
+    try:
+        if not paused:
+            if os.path.exists(path):
+                os.remove(path)
+            return
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(f"{cid} {name}\n" for name, cid in sorted(paused.items()))
+        os.replace(tmp, path)
+    except OSError as exc:
+        log(f"cannot write {path}: {exc}")
+
+
+def read_paused(path: str | None) -> dict[str, str]:
+    """name -> container id from a record left by an earlier watch; {} when there is none."""
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return {}
+    out = {}
+    for line in lines:
+        cid, _, name = line.strip().partition(" ")
+        if cid:
+            out[name or cid] = cid
+    return out
 
 
 def acquire_lock(path: str) -> int | None:
@@ -216,8 +268,8 @@ class Policy:
     high_busy: float = 90.0                    # or above this CPU busy %
     low_busy: float = 60.0
     sustain: int = 3                           # consecutive hot samples before pausing
-    max_pause_s: float = 120.0                 # resume after this long whatever the load
-    cooldown_s: float = 30.0                   # after a forced resume, do not pause again for this long
+    max_pause_s: float = 45.0                  # resume after this long whatever the load (chat deadline 95 s)
+    cooldown_s: float = 45.0                   # after any resume, do not pause again for this long
     load_needs_busy: bool = False              # load is hot only with busy above low_busy too (watch sets it)
     start_grace_s: float = 300.0               # watch: never pause a container younger than this
 
@@ -247,10 +299,7 @@ def decide(policy: Policy, st: State, load: float, busy: float, now: float) -> s
     hot = load_hot or busy > policy.high_busy
     cool = load < policy.low_load and busy < policy.low_busy
     if st.paused:
-        if cool:
-            st.paused, st.hot = False, 0
-            return "resume"
-        if now - st.paused_at >= policy.max_pause_s:
+        if cool or now - st.paused_at >= policy.max_pause_s:
             st.paused, st.hot = False, 0
             st.cooldown_until = now + policy.cooldown_s
             return "resume"
@@ -286,37 +335,58 @@ def pulling(procs: str) -> bool:
     return bool(_PULLING.search(procs))
 
 
-def pause_blocker(info: dict | None, procs: str | None, now: float, start_grace: float) -> str:
-    """Why a pausable container must not be paused now ("" = safe). Unknown counts as unsafe.
+def pause_blocker(info: dict | None, procs: str | None, now: float, start_grace: float) -> tuple[str, str]:
+    """(key, message) saying why a pausable container must not be paused now; ("", "") = safe.
 
-    info: Docker.pause_state() (health "none" = no healthcheck configured); procs: Docker.processes();
-    now: wall-clock Unix time.
+    The key is stable while the cause lasts (log it once); the message may add detail such as the
+    age. Unknown counts as unsafe. info: Docker.pause_state() (health "none" = no healthcheck
+    configured); procs: Docker.processes(); now: wall-clock Unix time.
     """
     if info is None:
-        return "state unknown (docker inspect failed)"
+        return "state unknown", "state unknown (docker inspect failed)"
     if info.get("paused"):
-        return "paused by someone else; leaving it alone"
+        return "paused by someone else", "paused by someone else; leaving it alone"
     health = info.get("health")
     if health in ("starting", "unhealthy"):
-        return f"health is {health}"
+        return f"health {health}", f"health is {health}"
     if health not in ("healthy", "none"):
-        return "health unknown"
+        return "health unknown", f"health unknown ({health})"
     started = info.get("started")
     if started is None:
-        return "start time unknown"
+        return "start time unknown", "start time unknown"
     age = now - started
     if age < start_grace:
-        return f"started {max(age, 0):.0f}s ago (grace {start_grace:.0f}s)"
+        key = f"starting (grace {start_grace:.0f}s)"
+        return key, f"{key}: started {max(age, 0):.0f}s ago"
     if procs is None:
-        return "process list unknown (docker top failed)"
+        return "process list unknown", "process list unknown (docker top failed)"
     if pulling(procs):
-        return "an ollama pull/create is running"
-    return ""
+        return "pulling", "an ollama pull/create is running"
+    return "", ""
+
+
+def reprobe_after(info: dict | None, now: float, start_grace: float, cap: float = 30.0) -> float:
+    """Seconds to wait before probing a blocked container again: min(cap, the grace left)."""
+    started = (info or {}).get("started")
+    if started is not None:
+        left = start_grace - (now - started)
+        if 0 < left < cap:
+            return left
+    return cap
 
 
 def busy_excluding(busy: float, own: float | None, fallback: float) -> float:
-    """Host busy % minus the pausable containers' own share; minus `fallback` (their caps) when unknown."""
-    return max(0.0, round(busy - (fallback if own is None else own), 1))
+    """Busy % of the CPU time the pausable containers do not use: (busy - own) / (100 - own).
+
+    own: their share of the host (`fallback`, their caps, when unknown). Normalising keeps the
+    scale 0-100, so with Ollama at a 2-of-4 CPU cap the others can still read 100% busy.
+    """
+    own = fallback if own is None else own
+    other = max(0.0, busy - own)
+    room = 100.0 - own
+    if room <= 0:
+        return round(other, 1)
+    return round(min(100.0, 100.0 * other / room), 1)
 
 
 # ---------------------------------------------------------------- docker helpers
@@ -327,13 +397,13 @@ class Docker:
         self.ok = True
         self.error = ""
 
-    def _run(self, *args: str, change: bool = True) -> tuple[int, str]:
+    def _run(self, *args: str, change: bool = True, timeout: float = 30) -> tuple[int, str]:
         cmd = ["docker", *args]
         if change and self.dry_run:
             log("dry-run: " + " ".join(cmd))
             return 0, ""
         try:
-            p = self.runner(cmd, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+            p = self.runner(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return 1, type(exc).__name__
         return p.returncode, (p.stdout or "").strip() or (p.stderr or "").strip()
@@ -357,7 +427,7 @@ class Docker:
         health is the healthcheck status, or "none" when the container has no healthcheck.
         started is State.StartedAt as Unix time (None when missing or unparsable).
         """
-        code, out = self._run("inspect", "--format", "{{json .State}}", name, change=False)
+        code, out = self._run("inspect", "--format", "{{json .State}}", name, change=False, timeout=PROBE_TIMEOUT_S)
         if code != 0:
             return None
         try:
@@ -373,14 +443,15 @@ class Docker:
 
     def processes(self, name: str) -> str | None:
         """`docker top` output (works on a paused container, unlike exec); None on failure."""
-        code, out = self._run("top", name, change=False)
+        code, out = self._run("top", name, change=False, timeout=PROBE_TIMEOUT_S)
         return out if code == 0 else None
 
     def cpu_share(self, names: list[str]) -> float | None:
         """These containers' CPU summed, as % of the whole host (CPUPerc / NCPU); None on any failure."""
         if not names:
             return 0.0
-        code, out = self._run("stats", "--no-stream", "--format", "{{.Name}} {{.CPUPerc}}", *names, change=False)
+        code, out = self._run("stats", "--no-stream", "--format", "{{.Name}} {{.CPUPerc}}", *names, change=False,
+                              timeout=PROBE_TIMEOUT_S)
         if code != 0:
             return None
         found: dict[str, float] = {}
@@ -451,14 +522,16 @@ def backoff(interval: float, failures: int, cap: float = MAX_BACKOFF_S) -> float
 
 def watch(policy: Policy, docker: Docker, limits: dict, pausable: tuple[str, ...], interval: float,
           once: bool = False, sampler: BusySampler | None = None, clock=time.monotonic, sleep=time.sleep,
-          wall=time.time) -> int:
+          wall=time.time, paused_file: str | None = None) -> int:
     # The load average cannot be split per container: here it counts only beside busy-without-pausables.
     policy = dataclasses.replace(policy, load_needs_busy=True)
     sampler = sampler or BusySampler()
     st = State()
     capped: dict[str, str] = {}
-    paused_by_me: set[str] = set()
-    blocked: dict[str, str] = {}   # last reason logged per container, so each reason is logged once
+    paused_by_me: dict[str, str] = {}   # name -> container id, also kept in paused_file
+    blocked: dict[str, str] = {}        # last reason key logged per container, so each is logged once
+    probe_at: dict[str, float] = {}     # clock() before which a blocked container is not probed again
+    recovered = paused_file is None
     stop = {"now": False}
 
     def on_signal(signum, _frame):
@@ -492,31 +565,49 @@ def watch(policy: Policy, docker: Docker, limits: dict, pausable: tuple[str, ...
                 log(f"docker answers again after {failures} failed tries; re-applying caps")
                 failures = 0
                 capped.clear()  # the daemon may have restarted: cheap and idempotent to cap again
+            if not recovered:
+                # A watch killed while it held a pause (SIGKILL, WSL shutdown) left its record here.
+                for name, cid in sorted(read_paused(paused_file).items()):
+                    info = docker.pause_state(cid)
+                    if info and info.get("paused") and docker.unpause(cid):
+                        log(f"unpaused {name} ({cid}): paused by an earlier watch that did not exit cleanly")
+                write_paused(paused_file, {})
+                recovered = True
             for name, (cpus, cpuset) in limits.items():
                 cid = running.get(name)
                 if cid and capped.get(name) != cid and docker.limit(name, cpus, cpuset):
                     capped[name] = cid
                     log(f"capped {name}: {cpus} CPU on cores {clamp_cpuset(cpuset)}")
             load, busy = load1(), sampler.sample()
+            now = clock()
+            live = [n for n in pausable if n in running]
+            if not st.paused and live and all(now < probe_at.get(n, now) for n in live):
+                # every pausable container was just found unsafe: no stats/inspect/top until it is due
+                if once:
+                    break
+                sleep(interval)
+                continue
             other = busy
             if not st.paused and busy > policy.low_busy:  # only then can it count as hot: ask docker stats
-                live = [n for n in pausable if n in running]
                 caps = sum(limits.get(n, (NCPU, ""))[0] for n in live) * 100.0 / NCPU
                 other = busy_excluding(busy, docker.cpu_share(live), caps)
-            action = decide(policy, st, load, other, clock())
+            action = decide(policy, st, load, other, now)
             if action == "pause":
-                for name in pausable:
-                    if name not in running:
+                for name in live:
+                    if now < probe_at.get(name, now):
                         continue
-                    why = pause_blocker(docker.pause_state(name), docker.processes(name), wall(),
-                                        policy.start_grace_s)
-                    if why:
-                        if blocked.get(name) != why:
+                    info = docker.pause_state(name)
+                    key, why = pause_blocker(info, docker.processes(name), wall(), policy.start_grace_s)
+                    if key:
+                        if blocked.get(name) != key:
                             log(f"not pausing {name}: {why}")
-                        blocked[name] = why
+                        blocked[name] = key
+                        probe_at[name] = now + reprobe_after(info, wall(), policy.start_grace_s, REPROBE_S)
                     elif docker.pause(name):
-                        paused_by_me.add(name)
+                        paused_by_me[name] = running[name]
+                        write_paused(paused_file, paused_by_me)
                         blocked.pop(name, None)
+                        probe_at.pop(name, None)
                 if paused_by_me:
                     log(f"PAUSE {', '.join(sorted(paused_by_me))}: load {load:.2f}, busy {busy}% "
                         f"({other}% without {', '.join(pausable)})")
@@ -527,6 +618,7 @@ def watch(policy: Policy, docker: Docker, limits: dict, pausable: tuple[str, ...
                     docker.unpause(name)
                 log(f"RESUME {', '.join(sorted(paused_by_me)) or '(nothing)'}: load {load:.2f}, busy {busy}%")
                 paused_by_me.clear()
+                write_paused(paused_file, paused_by_me)
             if once:
                 break
             sleep(interval)
@@ -534,6 +626,8 @@ def watch(policy: Policy, docker: Docker, limits: dict, pausable: tuple[str, ...
         for name in sorted(paused_by_me):
             docker.unpause(name)
             log(f"unpaused {name} on exit")
+        if paused_by_me:
+            write_paused(paused_file, {})
     return 0
 
 
@@ -617,8 +711,8 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--high-busy", type=float, default=defaults.high_busy, help="CPU busy %% that counts as hot")
         sp.add_argument("--low-busy", type=float, default=defaults.low_busy, help="CPU busy %% that counts as cool")
         sp.add_argument("--sustain", type=int, default=defaults.sustain, help="hot samples in a row before pausing")
-        sp.add_argument("--max-pause", type=float, default=defaults.max_pause_s, help="seconds a pause may last")
-        sp.add_argument("--cooldown", type=float, default=defaults.cooldown_s, help="no new pause for this long after a forced resume")
+        sp.add_argument("--max-pause", type=float, default=defaults.max_pause_s, help="seconds a pause may last (default %(default)s; a chat waits 95 s at most)")
+        sp.add_argument("--cooldown", type=float, default=defaults.cooldown_s, help="no new pause for this long after any resume (default %(default)s)")
         sp.add_argument("--interval", type=float, default=5.0, help="seconds between samples")
         if name == "watch":
             sp.add_argument("--start-grace", type=float, default=defaults.start_grace_s,
@@ -672,7 +766,8 @@ def main(argv: list[str] | None = None) -> int:
                 if fd == -1:
                     log("no fcntl here: running without the single-instance lock")
             try:
-                return watch(policy, Docker(a.dry_run), limits, pausable, a.interval, a.once)
+                return watch(policy, Docker(a.dry_run), limits, pausable, a.interval, a.once,
+                             paused_file=None if a.dry_run else paused_record_path(lock))
             finally:
                 if fd >= 0:
                     os.close(fd)  # releases the lock (the kernel also does this when the process dies)

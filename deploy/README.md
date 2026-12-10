@@ -182,22 +182,24 @@ python3 scripts/core_governor.py watch             # leave it running; Ctrl+C un
   | tunnel | 0.25 CPU | 1 |
 
   Core 0 stays free for Windows, WSL and the Docker daemon.
-- **Pausing.** Every 5 s it reads the 1-minute load average and the CPU busy share. It subtracts Ollama's own CPU (from `docker stats`) from the busy share, so Ollama's own work never pauses Ollama. Only load from other programs does.
-  - It runs `docker pause` on Ollama (the CPU stops; memory is kept) after 3 hot samples in a row. "Hot" means everything except Ollama is more than 90% busy, or the load is above 4 while everything except Ollama is more than 60% busy. Load alone does not count, because the load average cannot be split per container.
-  - It unpauses when load drops below 2.4 and busy below 60%, or after 120 s at most, followed by a 30 s cool-down.
+- **Pausing.** Every 5 s it reads the 1-minute load average and the CPU busy share. It takes Ollama's own CPU (from `docker stats`) out of the busy share, so Ollama's own work never pauses Ollama. Only load from other programs does.
+  - "Others busy" is how busy the CPU time that Ollama does not use is: (busy − Ollama) / (100 − Ollama). With Ollama at its cap (1.5 of 4 CPUs), the other programs can still reach 100%.
+  - It runs `docker pause` on Ollama (the CPU stops; memory is kept) after 3 hot samples in a row. "Hot" means others busy is above 90%, or the load is above 4 while others busy is above 60%. Load alone does not count, because the load average cannot be split per container.
+  - It unpauses when load drops below 2.4 and busy below 60%, or after 45 s at most. Either way, a 45 s cool-down follows before the next pause. 45 s stays well inside the gateway's 95 s model timeout.
   - It never pauses core or the tunnel, so `/healthz` keeps answering.
   - It never pauses Ollama in these cases:
 
     | When | Why |
     |---|---|
-    | Docker health is `starting` or `unhealthy`, or the state cannot be read | A paused container cannot run its healthcheck (`ollama list`), and `docker compose exec` fails with "container is paused". When the governor is unsure, it does not pause. |
+    | Docker health is `starting` or `unhealthy`, or the state cannot be read | Such a container is already short of CPU: during a model load, `ollama list` can run past its 10 s healthcheck timeout. While it is paused, `docker compose exec` fails with "container is paused". When the governor is unsure, it does not pause. |
     | It started less than 300 s ago (`--start-grace`) | Starting up and loading a model is Ollama's own load. |
-    | An `ollama pull` or `ollama create` runs in it, or `docker top` fails | A frozen pull stalls the download. `docker top` works while the container is paused, so no `exec` is needed. |
+    | An `ollama pull` or `ollama create` runs in it, or `docker top` fails | A frozen pull stalls the download. `docker top` works while the container is paused, so no `exec` is needed. The governor sees only the `ollama pull` / `ollama create` commands. It does not see a pull started through the API (`/api/pull`) or the automatic pull of `ollama run`. |
     | Someone else paused it | The governor leaves it alone and logs this once. It only unpauses what it paused itself. |
 
-    The log says `not pausing lca-core-ollama-1: <reason>` once for each new reason.
+    The log says `not pausing lca-core-ollama-1: <reason>` once for each new reason. A container that was not safe to pause is checked again after 30 s, or sooner when its start grace runs out. The checks (`docker inspect`, `top`, `stats`) give up after 10 s.
+  - It records what it paused in `${XDG_STATE_HOME:-~/.local/state}/lca/core-governor.paused`, next to the lock. If the governor is killed while Ollama is paused (SIGKILL, WSL shutdown), the next `watch` unpauses Ollama first, but only if Ollama is still paused, and logs `paused by an earlier watch`.
   - Limits on Docker Desktop + WSL2: the container cgroups are in Docker's own WSL distro, not in Ubuntu, so the governor uses `docker stats --no-stream` instead. Its CPU% is divided by the CPU count, which is the same in both distros because they share one WSL2 VM. `docker stats` samples about 1 s, and the busy share covers the whole 5 s, so the split is approximate. The governor calls `docker stats` only when the host is more than 60% busy. If `docker stats` fails, the governor assumes Ollama uses its full cap (1.5 CPUs), which leans toward not pausing.
-- **Overrides.** Change the thresholds with `--high-load`, `--low-load`, `--high-busy`, `--low-busy`, `--sustain`, `--max-pause` and `--start-grace`. Change a cap with `--limit lca-core-ollama-1=1@3`. `reset` removes the caps.
+- **Overrides.** Change the thresholds with `--high-load`, `--low-load`, `--high-busy`, `--low-busy`, `--sustain`, `--max-pause`, `--cooldown` and `--start-grace`. Change a cap with `--limit lca-core-ollama-1=1@3`. `reset` removes the caps.
 - **Running one heavy command throttled.** For example:
 
   ```bash
@@ -205,7 +207,7 @@ python3 scripts/core_governor.py watch             # leave it running; Ctrl+C un
   ```
 
   The command runs at nice 19 on cores 1–3 and is stopped (SIGSTOP) while the host is hot. This works only for processes on this machine. Work inside a container, such as `docker build` or `docker compose exec ollama ollama pull`, is guarded by `watch`. The governor refuses to pull any model other than `qwen2.5-coder:1.5b` or `0.5b`.
-- **Effect on chat.** With Ollama capped at 1.5 CPUs, replies are a little slower. A pause longer than the gateway's model timeout (95 s) ends that chat with a normal error.
+- **Effect on chat.** With Ollama capped at 1.5 CPUs, replies are a little slower. A pause slows a reply by 45 s at most. If you raise `--max-pause` above the gateway's model timeout (95 s), a long pause ends that chat with a normal error.
 
 #### Start the governor at boot
 
@@ -302,7 +304,7 @@ python3 scripts/lca_longrun.py status --job-dir ~/lr/bugs
   - `--retry-failed` puts failed chunks back in the queue. The merges above them are redone; the map answers are kept.
   - While RAM use is at or above `--ram-threshold` (default 85%), the job pauses.
   - `--allow-fallback` lets the job use `qwen2.5-coder:0.5b` when RAM stays short for 2 minutes, or when 1.5b does not fit at the start.
-  - `--nice` lowers the priority of the runner only. To keep Windows responsive, also run `core_governor.py watch`. A governor pause of up to 120 s stays well inside the 600 s call limit.
+  - `--nice` lowers the priority of the runner only. To keep Windows responsive, also run `core_governor.py watch`. A governor pause of up to 45 s stays well inside the 600 s call limit.
 - **Inputs.** The job skips the same files as the chat context: `.git`, `node_modules`, `.env`, keys, `*.db`, `*.log` and your `.lcaignore`. It also skips binary and empty files. To include a log, name the file itself with `--input`.
   - The default ignore list also skips `data/`, `config.json`, `connections.json`, `secrets.bin`, `org.json`, certificates and `id_rsa*`. To read those, copy what you need to another folder first. Never point a job at secrets.
   - The job plans the input once, on its first run. A file added after that is not read. A file that changes or is deleted after that makes its chunks fail ("changed after planning"). To read the new state of the input, start a new `--job-dir`.
