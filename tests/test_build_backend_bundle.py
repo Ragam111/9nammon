@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -185,6 +186,54 @@ class RulesTest(unittest.TestCase):
         for p in ("deploy/core/.env.example", "x.env.example", "deploy/core/wslconfig.example",
                   "app/secret_store.py", "scripts/scan_secrets.py", "app/backup.py"):
             self.assertIsNone(bb.excluded_reason(p), p)
+
+    def test_excluded_reason_hardened(self):
+        for p in ("app/Data/x.txt", "app/STATE/y.json", "a/__PYCACHE__/m.py", "Backups/x",
+                  "prod.ENV", "x.env.local", "deploy/core/.Env.prod", ".envrc", "a/.NPMRC",
+                  ".netrc", ".pypirc", "Credentials.json", "app/credentials-prod.json"):
+            self.assertIsNotNone(bb.excluded_reason(p), p)
+        for p in ("x.env.prod.example", "deploy/core/.ENV.EXAMPLE", "app/credentials.py",
+                  "app/database.py", "app/statement.py"):
+            self.assertIsNone(bb.excluded_reason(p), p)
+
+
+class VerifyMalformedTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _zip(self, manifest_bytes, extra):
+        path = os.path.join(self.tmp.name, "m.zip")
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("MANIFEST.json", manifest_bytes)
+            for n, b in extra.items():
+                zf.writestr(n, b)
+        return path
+
+    def test_malformed_manifest_clean_fail(self):
+        cases = [b"not json{", b"\xff\xfe", b"[]", b"{}", b'{"files": 3}', b'{"files": [1]}',
+                 b'{"files": [{"size": 1, "sha256": "x"}]}', b'{"files": [{"path": "a"}]}',
+                 b'{"files": [{"path": "a", "size": "1", "sha256": "x"}]}',
+                 b'{"files": [{"path": "a", "size": 1, "sha256": 5}]}']
+        for raw in cases:
+            path = self._zip(raw, {"a": b"x"})
+            r = subprocess.run([sys.executable, str(SCRIPT), "verify", path], capture_output=True)
+            self.assertNotEqual(r.returncode, 0, raw)
+            self.assertIn(b"FAIL", r.stderr, raw)
+            self.assertNotIn(b"Traceback", r.stderr, raw)
+
+    def test_subject_on_cp1252_console(self):
+        data = b"hi\n"
+        m = {"git_sha": "abcdef0123", "git_subject": "\u0e17\u0e14\u0e2a\u0e2d\u0e1a \u2014 ok",
+             "files": [{"path": "a.txt", "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}]}
+        path = self._zip(json.dumps(m).encode("utf-8"), {"a.txt": data})
+        env = dict(os.environ, PYTHONIOENCODING="cp1252")
+        r = subprocess.run([sys.executable, str(SCRIPT), "verify", path], capture_output=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(b"verify: OK", r.stdout)
+        self.assertNotIn(b"Traceback", r.stderr)
 
 
 if __name__ == "__main__":
