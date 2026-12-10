@@ -5,10 +5,10 @@ import { CHAT_TIMEOUT_MS, checkHealth, checkKey, coreApiBase, looksLikeAccessKey
 const KEY = `lca_f_${"A".repeat(40)}`;
 const BASE = "https://core.lcacode.com";
 
-const fakeFetch = (status: number, body: unknown, seen: Request[] = []) =>
+const fakeFetch = (status: number, body: unknown, seen: Request[] = [], headers: Record<string, string> = {}) =>
   (async (input: RequestInfo | URL, init?: RequestInit) => {
     seen.push(input instanceof Request ? input : new Request(input, init));
-    return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
   }) as typeof fetch;
 
 const down = (async () => {
@@ -101,9 +101,40 @@ test("sendChat posts messages and maps errors", async () => {
     retryAfter: 10,
   });
   assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(503, { error: "draining" })), { kind: "restarting", retryAfter: 10 });
+  // a huge retry_after is clamped to 300 s; a tiny positive one still rounds up to at least 1 s
+  assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(503, { error: "draining", retry_after: 99999999 })), {
+    kind: "restarting",
+    retryAfter: 300,
+  });
+  assert.deepEqual(await checkKey(BASE, KEY, fakeFetch(503, { error: "draining", retry_after: 99999999 })), {
+    kind: "restarting",
+    retryAfter: 300,
+  });
+  assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(503, { error: "draining", retry_after: 0.2 })), {
+    kind: "restarting",
+    retryAfter: 1,
+  });
   assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(429, { error: "rate_limited", retry_after: 3 })), {
     kind: "rateLimited",
     retryAfter: 3,
+  });
+  // header-only Retry-After (same-origin fallback) is clamped too; a non-finite one falls back
+  assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(503, { error: "draining" }, [], { "Retry-After": "99999" })), {
+    kind: "restarting",
+    retryAfter: 300,
+  });
+  assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(503, { error: "draining" }, [], { "Retry-After": "Infinity" })), {
+    kind: "restarting",
+    retryAfter: 10,
+  });
+  // the 429 rate_limited path has the same 300 s cap (JSON has no Infinity: it arrives as null -> 5)
+  assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(429, { error: "rate_limited", retry_after: 1e12 })), {
+    kind: "rateLimited",
+    retryAfter: 300,
+  });
+  assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(429, { error: "rate_limited", retry_after: Infinity })), {
+    kind: "rateLimited",
+    retryAfter: 5,
   });
   assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(502, { error: "model_unavailable", model: "q" })), {
     kind: "model",

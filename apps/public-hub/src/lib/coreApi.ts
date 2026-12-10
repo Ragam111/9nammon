@@ -308,11 +308,15 @@ function chatOk(body: Record<string, unknown>, streamed?: string): ChatResult {
  * Seconds to wait before retrying. The body's `retry_after` is authoritative: the gateway's CORS
  * response does not expose `Retry-After` (only Content-Type), so a cross-origin page usually
  * cannot read the header. The header is only a fallback for same-origin callers and tests.
+ * Clamped to RETRY_AFTER_MAX_S so a bogus value cannot park the UI for hours.
  */
+const RETRY_AFTER_MAX_S = 300;
+
 function retryAfterOf(res: { headers?: Headers }, body: Record<string, unknown>, fallback: number): number {
-  if (typeof body.retry_after === "number" && body.retry_after > 0) return Math.ceil(body.retry_after);
+  if (typeof body.retry_after === "number" && body.retry_after > 0)
+    return Math.min(Math.ceil(body.retry_after), RETRY_AFTER_MAX_S);
   const h = Number(res.headers?.get("Retry-After"));
-  return Number.isFinite(h) && h > 0 ? Math.ceil(h) : fallback;
+  return Number.isFinite(h) && h > 0 ? Math.min(Math.ceil(h), RETRY_AFTER_MAX_S) : fallback;
 }
 
 function chatFailure(res: { status: number; headers?: Headers }, body: Record<string, unknown>): ChatResult {
@@ -320,7 +324,8 @@ function chatFailure(res: { status: number; headers?: Headers }, body: Record<st
   if (res.status === 402 && body.error === "insufficient_credit")
     return { kind: "credit", credit: parseCredit(body.credit), priceSatangPer1k: int(body.price_satang_per_1k) ?? 0 };
   if (res.status === 429 && body.error === "rate_limited") {
-    const after = typeof body.retry_after === "number" && body.retry_after > 0 ? Math.ceil(body.retry_after) : 5;
+    const after =
+      typeof body.retry_after === "number" && body.retry_after > 0 ? Math.min(Math.ceil(body.retry_after), RETRY_AFTER_MAX_S) : 5;
     return { kind: "rateLimited", retryAfter: after };
   }
   if (res.status === 429) return { kind: "quota", quota: parseQuota(body.quota) };
