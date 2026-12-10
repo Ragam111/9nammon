@@ -25,8 +25,9 @@ What `watch` does:
 2. Every few seconds reads the 1-minute load average and the CPU busy share from /proc, and
    takes the pausable containers' own CPU (`docker stats`) out of it, so Ollama's own work never
    makes the governor pause Ollama. "Others busy" is the busy share of the CPU time Ollama does
-   not use: (busy - ollama) / (100 - ollama), so with Ollama at its cap the others can still
-   reach 100%. The host counts as hot when others busy stays above --high-busy, or the load stays
+   not use: (busy - ollama) / (100 - min(ollama, its cap)), so with Ollama at its cap the others
+   can still reach 100%, and an uncapped Ollama (failed `docker update`) cannot inflate them;
+   others under one CPU never count as hot. The host counts as hot when others busy stays above --high-busy, or the load stays
    above --high-load while others busy is also above --low-busy (the load average cannot be split
    per container, so load alone no longer counts). After --sustain hot samples it `docker
    pause`s Ollama (the freezer cgroup: no CPU, memory kept). It resumes Ollama when the load is
@@ -375,16 +376,19 @@ def reprobe_after(info: dict | None, now: float, start_grace: float, cap: float 
     return cap
 
 
-def busy_excluding(busy: float, own: float | None, fallback: float) -> float:
-    """Busy % of the CPU time the pausable containers do not use: (busy - own) / (100 - own).
+def busy_excluding(busy: float, own: float | None, cap: float, min_other: float | None = None) -> float:
+    """Busy % of the CPU time left to everything else: (busy - own) / (100 - min(own, cap)).
 
-    own: their share of the host (`fallback`, their caps, when unknown). Normalising keeps the
-    scale 0-100, so with Ollama at a 2-of-4 CPU cap the others can still read 100% busy.
+    own: the pausable containers' measured share of the host (their cap share when unknown);
+    cap: their cap share. Normalising keeps the scale 0-100, so with Ollama at a 2-of-4 CPU cap
+    the others can still read 100% busy. The room is never smaller than 100 - cap, so an uncapped
+    Ollama (a failed `docker update`, or --limit ...=4@0-3) cannot make a sliver of other work
+    read as 100%. Others below min_other (default one CPU) are returned unscaled, never hot.
     """
-    own = fallback if own is None else own
+    own = cap if own is None else own
     other = max(0.0, busy - own)
-    room = 100.0 - own
-    if room <= 0:
+    room = 100.0 - min(own, cap)
+    if room <= 0 or other < (100.0 / NCPU if min_other is None else min_other):
         return round(other, 1)
     return round(min(100.0, 100.0 * other / room), 1)
 
@@ -567,11 +571,18 @@ def watch(policy: Policy, docker: Docker, limits: dict, pausable: tuple[str, ...
                 capped.clear()  # the daemon may have restarted: cheap and idempotent to cap again
             if not recovered:
                 # A watch killed while it held a pause (SIGKILL, WSL shutdown) left its record here.
+                keep: dict[str, str] = {}
                 for name, cid in sorted(read_paused(paused_file).items()):
                     info = docker.pause_state(cid)
-                    if info and info.get("paused") and docker.unpause(cid):
-                        log(f"unpaused {name} ({cid}): paused by an earlier watch that did not exit cleanly")
-                write_paused(paused_file, {})
+                    if info is None:
+                        keep[name] = cid      # cannot tell: try again at the next start
+                    elif info.get("paused"):
+                        if docker.unpause(cid):
+                            log(f"unpaused {name} ({cid}): paused by an earlier watch that did not exit cleanly")
+                        else:
+                            keep[name] = cid
+                            log(f"could not unpause {name} ({cid}), left paused by an earlier watch")
+                write_paused(paused_file, keep)
                 recovered = True
             for name, (cpus, cpuset) in limits.items():
                 cid = running.get(name)
@@ -583,6 +594,8 @@ def watch(policy: Policy, docker: Docker, limits: dict, pausable: tuple[str, ...
             live = [n for n in pausable if n in running]
             if not st.paused and live and all(now < probe_at.get(n, now) for n in live):
                 # every pausable container was just found unsafe: no stats/inspect/top until it is due
+                if busy <= policy.low_busy:
+                    st.hot = 0        # a cool sample breaks the run, so --sustain still holds later
                 if once:
                     break
                 sleep(interval)
@@ -593,6 +606,7 @@ def watch(policy: Policy, docker: Docker, limits: dict, pausable: tuple[str, ...
                 other = busy_excluding(busy, docker.cpu_share(live), caps)
             action = decide(policy, st, load, other, now)
             if action == "pause":
+                paused_now = []
                 for name in live:
                     if now < probe_at.get(name, now):
                         continue
@@ -604,30 +618,36 @@ def watch(policy: Policy, docker: Docker, limits: dict, pausable: tuple[str, ...
                         blocked[name] = key
                         probe_at[name] = now + reprobe_after(info, wall(), policy.start_grace_s, REPROBE_S)
                     elif docker.pause(name):
+                        paused_now.append(name)
                         paused_by_me[name] = running[name]
                         write_paused(paused_file, paused_by_me)
                         blocked.pop(name, None)
                         probe_at.pop(name, None)
-                if paused_by_me:
-                    log(f"PAUSE {', '.join(sorted(paused_by_me))}: load {load:.2f}, busy {busy}% "
+                if paused_now:
+                    log(f"PAUSE {', '.join(sorted(paused_now))}: load {load:.2f}, busy {busy}% "
                         f"({other}% without {', '.join(pausable)})")
                 else:
                     st.paused = False  # nothing was paused: stay hot and look again next sample
             elif action == "resume":
+                done = [n for n in sorted(paused_by_me) if docker.unpause(n)]
+                log(f"RESUME {', '.join(done) or '(nothing)'}: load {load:.2f}, busy {busy}%")
+                for name in done:
+                    del paused_by_me[name]
                 for name in sorted(paused_by_me):
-                    docker.unpause(name)
-                log(f"RESUME {', '.join(sorted(paused_by_me)) or '(nothing)'}: load {load:.2f}, busy {busy}%")
-                paused_by_me.clear()
+                    log(f"could not unpause {name}; will try again at the next resume or on exit")
                 write_paused(paused_file, paused_by_me)
             if once:
                 break
             sleep(interval)
     finally:
-        for name in sorted(paused_by_me):
-            docker.unpause(name)
-            log(f"unpaused {name} on exit")
         if paused_by_me:
-            write_paused(paused_file, {})
+            for name in sorted(paused_by_me):
+                if docker.unpause(name):
+                    log(f"unpaused {name} on exit")
+                    del paused_by_me[name]
+                else:
+                    log(f"could not unpause {name} on exit; the next watch will try again")
+            write_paused(paused_file, paused_by_me)
     return 0
 
 

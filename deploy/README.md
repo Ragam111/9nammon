@@ -183,7 +183,7 @@ python3 scripts/core_governor.py watch             # leave it running; Ctrl+C un
 
   Core 0 stays free for Windows, WSL and the Docker daemon.
 - **Pausing.** Every 5 s it reads the 1-minute load average and the CPU busy share. It takes Ollama's own CPU (from `docker stats`) out of the busy share, so Ollama's own work never pauses Ollama. Only load from other programs does.
-  - "Others busy" is how busy the CPU time that Ollama does not use is: (busy − Ollama) / (100 − Ollama). With Ollama at its cap (1.5 of 4 CPUs), the other programs can still reach 100%.
+  - "Others busy" is how busy the CPU time that Ollama does not use is: (busy − Ollama) / (100 − the smaller of Ollama and its cap). With Ollama at its cap (1.5 of 4 CPUs), the other programs can still reach 100%. If Ollama runs over its cap (for example after a failed `docker update`), a little other work still reads as little. Less than one CPU of other work never counts as hot.
   - It runs `docker pause` on Ollama (the CPU stops; memory is kept) after 3 hot samples in a row. "Hot" means others busy is above 90%, or the load is above 4 while others busy is above 60%. Load alone does not count, because the load average cannot be split per container.
   - It unpauses when load drops below 2.4 and busy below 60%, or after 45 s at most. Either way, a 45 s cool-down follows before the next pause. 45 s stays well inside the gateway's 95 s model timeout.
   - It never pauses core or the tunnel, so `/healthz` keeps answering.

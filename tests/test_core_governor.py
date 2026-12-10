@@ -77,6 +77,19 @@ def hot_sampler(pct):
     return gov.BusySampler(reader=reader)
 
 
+def seq_sampler(values):
+    """A BusySampler that reads each busy % in turn (the last one repeats)."""
+    vals, state = list(values), {"n": 0, "busy": 0}
+
+    def reader():
+        pct = vals[min(state["n"], len(vals) - 1)]
+        state["n"] += 1
+        state["busy"] += pct
+        return state["busy"], 100 * state["n"]
+
+    return gov.BusySampler(reader=reader)
+
+
 OLD_START = "2020-01-01T00:00:00.123456789Z"   # long past any start grace
 TOP_IDLE = "UID PID PPID C STIME TTY TIME CMD\nroot 101 90 0 08:00 ? 00:00:09 /bin/ollama serve"
 
@@ -90,10 +103,13 @@ class FakeDocker(gov.Docker):
         self._running = running
         self.health, self.started, self.paused, self.top, self.cpu = health, started, paused, top, cpu
         self.timeouts = {}
+        self.unpause_ok = True
 
     def _run(self, *args, change=True, timeout=30):
         self.calls.append(args)
         self.timeouts[args[0]] = timeout
+        if args[0] == "unpause" and not self.unpause_ok:
+            return 1, "Error response from daemon"
         if args[0] == "ps":
             return 0, "\n".join(f"{n} {i}" for n, i in self._running.items())
         if args[0] == "inspect":
@@ -218,12 +234,19 @@ class LoadAttributionTests(unittest.TestCase):
 
     def test_busy_excluding_is_normalised_to_the_cpu_ollama_leaves(self):
         self.assertEqual(gov.busy_excluding(100.0, 50.0, 50.0), 100.0)  # Ollama at a 2-of-4 cap, rest full
-        self.assertEqual(gov.busy_excluding(60.0, 50.0, 50.0), 20.0)    # Ollama at its cap, rest mostly idle
+        self.assertEqual(gov.busy_excluding(70.0, 50.0, 50.0, 0), 40.0)  # Ollama at its cap, rest 40% busy
+        self.assertEqual(gov.busy_excluding(60.0, 50.0, 50.0, 25), 10.0)  # under one CPU of others: unscaled
         self.assertEqual(gov.busy_excluding(95.0, 37.5, 37.5), 92.0)
         self.assertEqual(gov.busy_excluding(95.0, None, 50.0), 90.0)    # unknown: assume the full caps
         self.assertEqual(gov.busy_excluding(10.0, 30.0, 0), 0.0)
         self.assertEqual(gov.busy_excluding(95.0, 0.0, 37.5), 95.0)     # Ollama idle: plain busy share
         self.assertEqual(gov.busy_excluding(100.0, 100.0, 100.0), 0.0)  # no room left: nothing to normalise
+
+    def test_uncapped_ollama_cannot_inflate_the_others(self):
+        # docker update failed (or --limit ...=4@0-3): Ollama uses far more than its cap
+        self.assertEqual(gov.busy_excluding(100.0, 95.0, 37.5, 0), 8.0)   # room stays 100 - 37.5
+        self.assertEqual(gov.busy_excluding(100.0, 95.0, 100.0, 25), 5.0)  # cap 4 of 4: the one-CPU floor
+        self.assertEqual(gov.busy_excluding(97.0, 40.0, 37.5), 91.2)      # a little over the cap: others real
 
     def test_cpu_share_parses_docker_stats(self):
         with mock.patch.object(gov, "NCPU", 4):
@@ -325,7 +348,7 @@ class WatchHarness:
     RUNNING = {"lca-core-ollama-1": "a1", "lca-core-core-1": "b1", "lca-core-tunnel-1": "c1"}
 
     def run_watch(self, d, busy=95, load=9.0, rounds=4, wall=None, step=1, limits=None, paused_file=None,
-                  on_round=None):
+                  on_round=None, sustain=1):
         n = {"i": 0}
 
         def sleep(_):
@@ -337,14 +360,15 @@ class WatchHarness:
 
         out = io.StringIO()
         ticks = iter(range(0, 100000, step))
+        sampler = hot_sampler(busy) if not isinstance(busy, list) else seq_sampler(busy)
         with (
             mock.patch.object(gov, "NCPU", 4),
             mock.patch.object(gov, "load1", return_value=load),
             mock.patch("sys.stdout", out),
             self.assertRaises(KeyboardInterrupt),
         ):
-            gov.watch(policy(sustain=1), d, limits or gov.DEFAULT_LIMITS, gov.PAUSABLE, 0,
-                      sampler=hot_sampler(busy), clock=lambda: next(ticks), sleep=sleep,
+            gov.watch(policy(sustain=sustain), d, limits or gov.DEFAULT_LIMITS, gov.PAUSABLE, 0,
+                      sampler=sampler, clock=lambda: next(ticks), sleep=sleep,
                       wall=wall or time.time, paused_file=paused_file)
         return [c for c in d.calls if c[0] == "pause"], out.getvalue()
 
@@ -370,6 +394,12 @@ class WatchGateTests(WatchHarness, unittest.TestCase):
         self.assertEqual(self.run_watch(d, busy=100, load=9.0, limits=limits)[0], [("pause", "lca-core-ollama-1")])
         d = FakeDocker(self.RUNNING, cpu="200.00%")     # others only 10% of the host = 20% of their room
         self.assertEqual(self.run_watch(d, busy=60, load=9.0, limits=limits)[0], [])
+
+    def test_uncapped_ollama_does_not_pause_itself(self):
+        d = FakeDocker(self.RUNNING, cpu="380.00%")    # 95% of 4 CPUs: its cap was never applied
+        self.assertEqual(self.run_watch(d, busy=100, load=9.0)[0], [])
+        d = FakeDocker(self.RUNNING, cpu="160.00%")    # 40%, others (97 - 40) / 62.5 = 91%: hot
+        self.assertEqual(self.run_watch(d, busy=97, load=9.0)[0], [("pause", "lca-core-ollama-1")])
 
     def test_unknown_stats_assume_full_caps(self):
         d = FakeDocker(self.RUNNING, cpu=None)           # (70 - 37.5) / 62.5 = 52%: not hot
@@ -401,6 +431,24 @@ class WatchGateTests(WatchHarness, unittest.TestCase):
         pauses, out = self.run_watch(d, rounds=3, step=31, on_round=on_round)
         self.assertIn("not pausing lca-core-ollama-1: health is starting", out)
         self.assertEqual(pauses, [("pause", "lca-core-ollama-1")])
+
+    def test_skipped_cool_samples_reset_the_hot_run(self):
+        # sustain 3: three hot samples, pause blocked (starting), re-probe due 30 s later; meanwhile
+        # cool samples (skipped probes) must break the run, so one hot sample alone cannot pause.
+        busy = [0, 95, 95, 95, 10, 10, 95, 95, 95]     # the first sample only primes the sampler
+        def make():
+            d = FakeDocker(self.RUNNING, health="starting")
+            return d
+
+        def heal(i, docker):
+            if i == 3:
+                docker.health = "healthy"
+
+        d = make()
+        self.assertEqual(self.run_watch(d, busy=busy, rounds=7, step=10, sustain=3, on_round=heal)[0], [])
+        d = make()
+        self.assertEqual(self.run_watch(d, busy=busy, rounds=9, step=10, sustain=3, on_round=heal)[0],
+                         [("pause", "lca-core-ollama-1")])
 
     def test_no_pause_while_starting_unhealthy_or_unknown(self):
         for health in ("starting", "unhealthy", "ERR", "weird"):
@@ -472,6 +520,39 @@ class PausedRecordTests(WatchHarness, unittest.TestCase):
         self.assertIn(("unpause", "a1"), d.calls)
         self.assertIn("paused by an earlier watch", out)
         self.assertFalse(os.path.exists(self.path))
+
+    def test_failed_unpause_on_exit_keeps_the_record(self):
+        d = FakeDocker(self.RUNNING)
+        d.unpause_ok = False
+        _, out = self.run_watch(d, rounds=2, paused_file=self.path)
+        self.assertEqual(gov.read_paused(self.path), {"lca-core-ollama-1": "a1"})
+        self.assertNotIn("unpaused lca-core-ollama-1 on exit", out)
+        self.assertIn("could not unpause lca-core-ollama-1 on exit", out)
+
+    def test_failed_unpause_on_resume_keeps_it_for_the_next_try(self):
+        d = FakeDocker(self.RUNNING)
+        d.unpause_ok = False
+
+        def on_round(i, docker):
+            if i == 2:
+                docker.unpause_ok = True     # works again by the exit
+
+        busy = [0, 95, 10, 10]                # pause, then cool: resume fails once
+        _, out = self.run_watch(d, busy=busy, load=1.0, rounds=3, paused_file=self.path, on_round=on_round)
+        self.assertIn("could not unpause lca-core-ollama-1; will try again", out)
+        self.assertIn("unpaused lca-core-ollama-1 on exit", out)
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_startup_keeps_what_it_could_not_check_or_unpause(self):
+        gov.write_paused(self.path, {"lca-core-ollama-1": "a1"})
+        d = FakeDocker(self.RUNNING, health="ERR")       # docker inspect fails
+        self.run_watch(d, rounds=1, busy=0, paused_file=self.path)
+        self.assertEqual(gov.read_paused(self.path), {"lca-core-ollama-1": "a1"})
+        d = FakeDocker(self.RUNNING, paused=True)
+        d.unpause_ok = False
+        _, out = self.run_watch(d, rounds=1, busy=0, paused_file=self.path)
+        self.assertEqual(gov.read_paused(self.path), {"lca-core-ollama-1": "a1"})
+        self.assertIn("could not unpause lca-core-ollama-1 (a1)", out)
 
     def test_startup_leaves_a_container_that_is_no_longer_paused(self):
         gov.write_paused(self.path, {"lca-core-ollama-1": "a1"})
