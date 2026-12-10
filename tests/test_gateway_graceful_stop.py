@@ -13,6 +13,7 @@ import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -172,6 +173,103 @@ class InProcessDrainTests(unittest.TestCase):
         self.serving.join(10)
         self.assertTrue(stop.drained)
         self.assertLess(time.monotonic() - start, 3)
+
+    def test_cors_preflight_is_answered_while_draining(self):
+        stop = app.GracefulStop(self.gw, self.server, drain_s=20)
+        self.start_chat()   # keeps the drain open while we ask
+        stop()
+        origin = {"Origin": "https://lcacode.com", "Access-Control-Request-Method": "POST"}
+        status, headers, _ = request(self.port, "OPTIONS", "/api/chat", headers=origin)
+        self.assertEqual(status, 204)
+        self.assertEqual(headers.get("Access-Control-Allow-Origin"), "https://lcacode.com")
+        status, headers, body = request(self.port, "POST", "/api/chat", json.dumps(CHAT),
+                                        {**self.bearer, "Origin": "https://lcacode.com"})
+        self.assertEqual((status, json.loads(body)["error"]), (503, "draining"))
+        self.assertEqual(headers.get("Access-Control-Allow-Origin"), "https://lcacode.com")
+        status, _, _ = request(self.port, "OPTIONS", "/api/chat",
+                               headers={**origin, "Origin": "https://evil.example"})
+        self.assertEqual(status, 403)   # the allowlist still applies
+
+    def _keepalive(self) -> socket.socket:
+        """A raw connection that made one keep-alive request and read its whole response."""
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        sock.sendall(f"GET /healthz HTTP/1.1\r\nHost: localhost:{self.port}\r\n\r\n".encode())
+        head, body = read_response(sock)
+        self.assertIn(b" 200 ", head.split(b"\r\n", 1)[0])
+        self.assertNotIn(b"connection: close", head.lower())
+        return sock
+
+    def test_idle_keepalive_connection_does_not_delay_exit(self):
+        sock = self._keepalive()
+        try:
+            stop = app.GracefulStop(self.gw, self.server, drain_s=60)
+            start = time.monotonic()
+            stop()
+            stop.thread.join(10)
+            self.serving.join(10)
+            self.assertFalse(self.serving.is_alive())
+            self.assertTrue(stop.drained)
+            self.assertLess(time.monotonic() - start, 3)
+        finally:
+            close_quietly(sock)
+
+    def test_keepalive_request_during_drain_gets_503_and_close(self):
+        sock = self._keepalive()
+        try:
+            self.start_chat()   # holds the drain open
+            stop = app.GracefulStop(self.gw, self.server, drain_s=20)
+            stop()
+            sock.sendall(f"GET /api/whoami HTTP/1.1\r\nHost: localhost:{self.port}\r\n"
+                         f"Authorization: {self.bearer['Authorization']}\r\n\r\n".encode())
+            head, body = read_response(sock)
+            self.assertIn(b" 503 ", head.split(b"\r\n", 1)[0])
+            self.assertIn(b"connection: close", head.lower())
+            self.assertEqual(json.loads(body)["error"], "draining")
+            self.assertEqual(read_until_eof(sock), b"", "the gateway must close the connection")
+        finally:
+            close_quietly(sock)
+
+
+def read_response(sock: socket.socket) -> tuple[bytes, bytes]:
+    """Read one HTTP response with a Content-Length body; returns (head, body)."""
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = sock.recv(4096)
+        if not chunk:
+            raise AssertionError(f"connection closed mid-head: {buf!r}")
+        buf += chunk
+    head, rest = buf.split(b"\r\n\r\n", 1)
+    m = re.search(rb"(?im)^content-length:\s*(\d+)", head)
+    need = int(m.group(1)) if m else 0
+    while len(rest) < need:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        rest += chunk
+    return head, rest[:need]
+
+
+def read_until_eof(sock: socket.socket) -> bytes:
+    data = b""
+    while True:
+        try:
+            chunk = sock.recv(4096)
+        except ConnectionResetError:   # Windows may reset instead of FIN; still closed
+            return data
+        if not chunk:
+            return data
+        data += chunk
+
+
+def close_quietly(sock: socket.socket) -> None:
+    """Half-close first and drain, so Windows does not turn the close into an RST."""
+    try:
+        sock.shutdown(socket.SHUT_WR)
+        sock.settimeout(2)
+        read_until_eof(sock)
+    except OSError:
+        pass
+    sock.close()
 
 
 RUNNER = textwrap.dedent("""
