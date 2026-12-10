@@ -18,6 +18,7 @@ case "$*" in
   "compose ps -q core") [ "$STATE" = missing ] || echo abc123 ;;
   "compose config --services") printf 'core\\ntunnel\\nollama\\n' ;;
   inspect*) echo "$STATE" ;;
+  "compose exec -T core"*) [ -n "$HEALTHZ" ] && echo "$HEALTHZ" || exit 1 ;;
   exec*) [ "$TUNNEL" = ready ] ;;
 esac
 """
@@ -26,7 +27,7 @@ esac
 @unittest.skipIf(os.name == "nt", "watchdog_core.sh is a Linux/WSL cron script (bash, flock, POSIX PATH)")
 @unittest.skipUnless(shutil.which("bash") and shutil.which("flock"), "needs bash and flock")
 class WatchdogTests(unittest.TestCase):
-    def run_once(self, state, tunnel="ready", *args):
+    def run_once(self, state, tunnel="ready", *args, healthz=""):
         with tempfile.TemporaryDirectory() as d:
             bin_dir = Path(d) / "bin"
             bin_dir.mkdir()
@@ -36,7 +37,8 @@ class WatchdogTests(unittest.TestCase):
             calls = Path(d) / "calls"
             calls.touch()
             env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "CALLS": str(calls),
-                   "STATE": state, "TUNNEL": tunnel, "XDG_RUNTIME_DIR": d}
+                   "STATE": state, "TUNNEL": tunnel, "XDG_RUNTIME_DIR": d,
+                   "HEALTHZ": healthz}
             out = subprocess.run(["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True,
                                  timeout=30)
             return out, calls.read_text().splitlines()
@@ -56,6 +58,37 @@ class WatchdogTests(unittest.TestCase):
             "compose restart core",
             "compose up -d --no-deps --force-recreate tunnel ollama",
         ])
+
+    def test_draining_core_is_not_restarted(self):
+        out, calls = self.run_once("running unhealthy", healthz="draining")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.repairs(calls), [])
+        self.assertIn("draining", out.stdout)
+        self.assertTrue(any(c.startswith("compose exec -T core python -c") for c in calls))
+
+    def test_unhealthy_core_with_a_failing_body_still_restarts(self):
+        _, calls = self.run_once("running unhealthy", healthz="fail")
+        self.assertEqual(self.repairs(calls)[0], "compose restart core")
+
+    def test_only_an_exact_draining_status_skips_the_restart(self):
+        _, calls = self.run_once("running unhealthy", healthz="not-draining")
+        self.assertEqual(self.repairs(calls)[0], "compose restart core")
+
+    def test_probe_script_prints_only_the_status_word(self):
+        import re
+        import subprocess as sp
+        import sys
+        src = SCRIPT.read_text(encoding="utf-8")
+        py = re.search(r"HEALTHZ_PY='(.*?)'\n", src, re.S).group(1)
+        self.assertIn("timeout 20 docker compose exec -T core", src)
+        self.assertIn('timeout 20 docker exec "$CORE"', src)
+        # Run the probe against a stub urlopen that returns a 503 draining body, then garbage.
+        for body, want in ((b'{"status": "draining", "in_flight": 1}', "draining"), (b"<html>", "")):
+            stub = ("import urllib.request, urllib.error, io\n"
+                    f"def boom(*a, **k): raise urllib.error.HTTPError('u', 503, 'x', {{}}, io.BytesIO({body!r}))\n"
+                    "urllib.request.urlopen = boom\n")
+            out = sp.run([sys.executable, "-c", stub + py], capture_output=True, text=True, timeout=30)
+            self.assertEqual(out.stdout.strip(), want, out.stderr)
 
     def test_disconnected_tunnel_is_recreated(self):
         _, calls = self.run_once("running healthy", "down")

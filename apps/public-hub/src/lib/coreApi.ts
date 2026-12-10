@@ -30,12 +30,15 @@ export interface ModelInfo {
 }
 
 /** What the public badge shows before (and without) a key. */
-export type NodeHealth = "online" | "degraded" | "offline" | "unknown";
+/** "restarting": the gateway is draining before a restart (503 `{"status": "draining"}`), back soon. */
+export type NodeHealth = "online" | "degraded" | "restarting" | "offline" | "unknown";
 
 export type KeyCheck =
   | { kind: "unconfigured" }
   | { kind: "connected"; me: Identity }
   | { kind: "invalid" }
+  /** The gateway is draining before a restart (503 `draining`); check again after `retryAfter` s. */
+  | { kind: "restarting"; retryAfter: number }
   | { kind: "offline" }
   | { kind: "error"; status: number };
 
@@ -99,6 +102,8 @@ export type ChatResult =
   | { kind: "quota"; quota: Quota | null }
   | { kind: "rateLimited"; retryAfter: number }
   | { kind: "busy" }
+  /** The gateway is draining before a restart (503 `draining`); retry after `retryAfter` seconds. */
+  | { kind: "restarting"; retryAfter: number }
   | { kind: "model"; model: string }
   | { kind: "modelNotAllowed"; models: string[] }
   | { kind: "rejected"; message: string }
@@ -212,6 +217,10 @@ export async function checkKey(
     return { kind: "offline" };
   }
   if (res.status === 401 || res.status === 403) return { kind: "invalid" };
+  if (res.status === 503) {
+    const drain = await json(res);
+    if (drain.error === "draining") return { kind: "restarting", retryAfter: retryAfterOf(res, drain, 10) };
+  }
   if (res.status === 502 || res.status === 503 || res.status === 504 || res.status === 530) return { kind: "offline" };
   if (!res.ok) return { kind: "error", status: res.status };
   const body = await json(res);
@@ -250,6 +259,7 @@ export async function checkHealth(
   if (res.ok && body.status === "ok") return "online";
   if (res.ok && body.status === "degraded") return "degraded";
   if (res.status === 503 && body.status === "fail") return "degraded";
+  if (res.status === 503 && body.status === "draining") return "restarting";
   if (res.status >= 500) return "offline";
   return "unknown"; // an older gateway without the route (redirect, 401, 404)
 }
@@ -294,7 +304,18 @@ function chatOk(body: Record<string, unknown>, streamed?: string): ChatResult {
   };
 }
 
-function chatFailure(res: { status: number }, body: Record<string, unknown>): ChatResult {
+/**
+ * Seconds to wait before retrying. The body's `retry_after` is authoritative: the gateway's CORS
+ * response does not expose `Retry-After` (only Content-Type), so a cross-origin page usually
+ * cannot read the header. The header is only a fallback for same-origin callers and tests.
+ */
+function retryAfterOf(res: { headers?: Headers }, body: Record<string, unknown>, fallback: number): number {
+  if (typeof body.retry_after === "number" && body.retry_after > 0) return Math.ceil(body.retry_after);
+  const h = Number(res.headers?.get("Retry-After"));
+  return Number.isFinite(h) && h > 0 ? Math.ceil(h) : fallback;
+}
+
+function chatFailure(res: { status: number; headers?: Headers }, body: Record<string, unknown>): ChatResult {
   if (res.status === 401 || res.status === 403) return { kind: "invalid" };
   if (res.status === 402 && body.error === "insufficient_credit")
     return { kind: "credit", credit: parseCredit(body.credit), priceSatangPer1k: int(body.price_satang_per_1k) ?? 0 };
@@ -304,6 +325,7 @@ function chatFailure(res: { status: number }, body: Record<string, unknown>): Ch
   }
   if (res.status === 429) return { kind: "quota", quota: parseQuota(body.quota) };
   if (res.status === 503 && body.error === "busy") return { kind: "busy" };
+  if (res.status === 503 && body.error === "draining") return { kind: "restarting", retryAfter: retryAfterOf(res, body, 10) };
   if (res.status === 502 && body.error === "model_unavailable") return { kind: "model", model: str(body.model) ?? "" };
   if (res.status === 400 && body.error === "model_not_allowed") {
     const models = Array.isArray(body.models) ? body.models.filter((m): m is string => typeof m === "string") : [];

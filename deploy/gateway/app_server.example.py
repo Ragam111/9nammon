@@ -1413,11 +1413,13 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             query = {k: v[-1] for k, v in urllib.parse.parse_qs(parts.query).items()}
             method = self.command
             self._cors = self._cors_headers(path)
+            # A CORS preflight is answered as usual while draining, so the browser can read the
+            # 503 ``draining`` on the real request instead of reporting a CORS failure.
+            if method == "OPTIONS" and path.startswith("/api/") and self._cross_origin():
+                return self._preflight(path)
             if gw.draining.is_set() and path not in (HEALTH_PATH, PUBLIC_HEALTH_PATH):
                 return self._json(503, {"error": "draining", "retry_after": DRAIN_RETRY_AFTER_S},
                                   {"Retry-After": str(DRAIN_RETRY_AFTER_S)})
-            if method == "OPTIONS" and path.startswith("/api/") and self._cross_origin():
-                return self._preflight(path)
             if self._cross_origin() and path.startswith("/api/") and not self._cors:
                 return self._send(403, b"origin not allowed")
             sid, sess = self._session()

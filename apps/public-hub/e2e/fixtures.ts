@@ -8,9 +8,14 @@ export const GOOD_KEY = `lca_f_${"e".repeat(40)}`;
 export const BAD_KEY = `lca_f_${"x".repeat(40)}`;
 
 export interface FakeCore {
-  health: "ok" | "degraded" | "down";
+  /** "draining": the gateway is stopping for a restart and answers 503 `{"status": "draining"}`. */
+  health: "ok" | "degraded" | "down" | "draining";
   /** How /api/chat answers: an echo reply, quota used up, or the node unreachable. */
-  chat?: "ok" | "quota" | "down";
+  chat?: "ok" | "quota" | "down" | "draining";
+  /** /api/whoami answers 503 `draining` (retry_after 2) this many more times, then as usual. */
+  whoamiDraining?: number;
+  /** How many /api/whoami requests the page made, for assertions. */
+  whoamiCalls?: number;
   /** Every chat request body the page sent, for assertions. */
   sent?: unknown[];
   /** F5b: Google sign-in switched on at the node. */
@@ -97,6 +102,8 @@ export async function fakeNetwork(page: Page, core: FakeCore = { health: "ok" })
     if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: { ...cors, "access-control-allow-headers": "*" } });
     if (url.pathname === "/api/health") {
       if (core.health === "down") return route.abort("connectionrefused");
+      if (core.health === "draining")
+        return route.fulfill({ status: 503, headers: cors, body: JSON.stringify({ status: "draining" }) });
       return route.fulfill({ status: 200, headers: cors, body: JSON.stringify({ status: core.health }) });
     }
     if (url.pathname === "/auth/google/start") {
@@ -114,6 +121,11 @@ export async function fakeNetwork(page: Page, core: FakeCore = { health: "ok" })
     }
     if (url.pathname.startsWith("/api/account/")) return fakeAccount(route, url, core, cors);
     if (url.pathname === "/api/whoami") {
+      core.whoamiCalls = (core.whoamiCalls ?? 0) + 1;
+      if (core.whoamiDraining && core.whoamiDraining > 0) {
+        core.whoamiDraining -= 1;
+        return route.fulfill({ status: 503, headers: cors, body: JSON.stringify({ error: "draining", retry_after: 2 }) });
+      }
       const auth = route.request().headers().authorization ?? "";
       const accountKey = [...(core.accounts?.keys.values() ?? [])].flat().some((k) => auth === `Bearer ${k.secret}`);
       if (auth !== `Bearer ${GOOD_KEY}` && !accountKey) return route.fulfill({ status: 401, headers: cors, body: "{}" });
@@ -157,6 +169,12 @@ export async function fakeNetwork(page: Page, core: FakeCore = { health: "ok" })
       }
       core.sent?.push(body);
       if (core.chat === "down") return route.abort("connectionrefused");
+      if (core.chat === "draining")
+        return route.fulfill({
+          status: 503,
+          headers: { ...cors, "Retry-After": "10" },
+          body: JSON.stringify({ error: "draining", retry_after: 10 }),
+        });
       if (core.chat === "quota")
         return route.fulfill({
           status: 429,
