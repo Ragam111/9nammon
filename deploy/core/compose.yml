@@ -67,7 +67,14 @@ services:
     network_mode: service:core
     # The image is distroless (no shell), so it has no healthcheck here: core's /healthz
     # probes 127.0.0.1:20241/ready in the shared namespace and the watchdog recreates the tunnel.
-    command: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:20241", "run"]
+    # `docker compose stop`/`down` stop the tunnel first (it depends on core), then core. On
+    # SIGTERM cloudflared stops taking new requests and lets running ones (remote chat streams)
+    # finish for --grace-period; stop_grace_period keeps Docker from SIGKILLing it after the
+    # default 10 s. 30s is cloudflared's default, set explicitly so it stays under the 40s.
+    # A deploy (`up -d` recreate) or the watchdog's `restart core` does not stop the tunnel
+    # first (depends_on has no restart: true): core drains while the old tunnel stays up.
+    command: ["tunnel", "--no-autoupdate", "--grace-period", "30s", "--metrics", "127.0.0.1:20241", "run"]
+    stop_grace_period: 40s
     environment:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN in deploy/core/.env (Zero Trust > Tunnels > your tunnel > Docker)}
     read_only: true

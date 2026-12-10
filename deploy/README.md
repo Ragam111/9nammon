@@ -469,6 +469,12 @@ chat finish for up to 100 s, flushes the audit log and exits 0 (`LCA_STOP_DRAIN_
 the 100 s for a gateway run outside compose; compose does not pass it through).
 `stop_grace_period: 110s` on core makes Docker wait that long before SIGKILL, so a stop or restart
 can now take up to ~2 minutes when a chat is running. Ctrl+C twice ends the drain at once.
-The tunnel keeps Docker's default 10 s grace: when compose stops it before core (it depends on
-core), chats going through it can still be cut there.
+The tunnel runs with `--grace-period 30s` (cloudflared's default, set explicitly) and
+`stop_grace_period: 40s`: on SIGTERM it stops taking new requests and lets remote chats going
+through it finish for up to 30 s instead of being killed after Docker's default 10 s.
+`docker compose stop`/`down` stop the tunnel first (up to 40 s), then core (up to 110 s), so
+~2.5 minutes in the worst case. On a deploy (`up -d` recreating core) or the watchdog's
+`restart core`, compose does not stop the tunnel first (`depends_on` has no `restart: true`):
+core drains while the old tunnel stays up, so remote requests in flight still finish, then the
+tunnel is recreated. A watchdog tunnel recreate can now take up to ~40 s instead of ~10 s.
 `LCA_OLLAMA_KEEP_ALIVE` (e.g. `2h`) in `core/.env` is sent with each chat to keep the model loaded.
