@@ -94,6 +94,9 @@ class CoreComposeTests(unittest.TestCase):
         cmd = re.search(r"^    command:\s*(\[.*\])\s*$", tunnel, re.M).group(1)
         self.assertIn('"--grace-period", "30s"', cmd)
         self.assertLess(cmd.index('"--grace-period"'), cmd.index('"run"'), "a tunnel-level flag")
+        stop_s = int(re.search(r"(?m)^    stop_grace_period:\s*(\d+)s\s*$", tunnel).group(1))
+        grace_s = int(re.search(r'"--grace-period", "(\d+)s"', cmd).group(1))
+        self.assertLess(grace_s, stop_s, "cloudflared must finish draining before Docker's SIGKILL")
         self.assertRegex(self.dockerfile, r'(?m)^CMD \["python", "app_server.py"',
                          "exec-form CMD: python is PID 1 and gets SIGTERM")
         example = (CORE / ".env.example").read_text(encoding="utf-8")
