@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -185,6 +186,97 @@ class RulesTest(unittest.TestCase):
         for p in ("deploy/core/.env.example", "x.env.example", "deploy/core/wslconfig.example",
                   "app/secret_store.py", "scripts/scan_secrets.py", "app/backup.py"):
             self.assertIsNone(bb.excluded_reason(p), p)
+
+    def test_excluded_reason_hardened(self):
+        for p in ("app/Data/x.txt", "app/STATE/y.json", "a/__PYCACHE__/m.py", "Backups/x",
+                  "prod.ENV", "x.env.local", "deploy/core/.Env.prod", ".envrc", "a/.NPMRC",
+                  ".netrc", ".pypirc", "Credentials.json", "app/credentials-prod.json"):
+            self.assertIsNotNone(bb.excluded_reason(p), p)
+        self.assertIsNotNone(bb.excluded_reason("x.env.prod.example"))
+        for p in ("deploy/core/.ENV.EXAMPLE", "app/credentials.py",
+                  "app/database.py", "app/statement.py"):
+            self.assertIsNone(bb.excluded_reason(p), p)
+
+
+class VerifyMalformedTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _zip(self, manifest_bytes, extra):
+        path = os.path.join(self.tmp.name, "m.zip")
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("MANIFEST.json", manifest_bytes)
+            for n, b in extra.items():
+                zf.writestr(n, b)
+        return path
+
+    def test_malformed_manifest_clean_fail(self):
+        cases = [b"not json{", b"\xff\xfe", b"[]", b"{}", b'{"files": 3}', b'{"files": [1]}',
+                 b'{"files": [{"size": 1, "sha256": "x"}]}', b'{"files": [{"path": "a"}]}',
+                 b'{"files": [{"path": "a", "size": "1", "sha256": "x"}]}',
+                 b'{"files": [{"path": "a", "size": 1, "sha256": 5}]}',
+                 b"[" * 100000,
+                 b'{"files": [{"path": "a", "size": 1, "sha256": "x"}, {"path": "a", "size": 1, "sha256": "x"}]}',
+                 b'{"files": [{"path": "../a", "size": 1, "sha256": "x"}]}',
+                 b'{"files": [{"path": "/etc/a", "size": 1, "sha256": "x"}]}']
+        for raw in cases:
+            path = self._zip(raw, {"a": b"x"})
+            r = subprocess.run([sys.executable, str(SCRIPT), "verify", path], capture_output=True)
+            self.assertNotEqual(r.returncode, 0, raw)
+            self.assertIn(b"FAIL", r.stderr, raw)
+            self.assertNotIn(b"Traceback", r.stderr, raw)
+
+    def _fails_cleanly(self, path):
+        r = subprocess.run([sys.executable, str(SCRIPT), "verify", path], capture_output=True)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn(b"FAIL", r.stderr)
+        self.assertNotIn(b"Traceback", r.stderr)
+        return r
+
+    def test_not_a_zip_and_missing_file(self):
+        junk = os.path.join(self.tmp.name, "junk.zip")
+        with open(junk, "wb") as fh:
+            fh.write(b"this is not a zip")
+        self.assertIn(b"BadZipFile", self._fails_cleanly(junk).stderr)
+        self._fails_cleanly(os.path.join(self.tmp.name, "nope.zip"))
+
+    def test_corrupt_deflate(self):
+        data = os.urandom(64) * 64  # compressible, so the deflate stream is real
+        m = {"files": [{"path": "a.bin", "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}]}
+        path = os.path.join(self.tmp.name, "corrupt.zip")
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("MANIFEST.json", json.dumps(m))
+            zf.writestr("a.bin", data)
+        with zipfile.ZipFile(path) as zf:
+            info = zf.getinfo("a.bin")
+        with open(path, "rb") as fh:
+            raw = bytearray(fh.read())
+        start = info.header_offset + 30 + len(info.filename.encode()) + len(info.extra)
+        for i in range(start, start + info.compress_size):
+            raw[i] ^= 0xA5
+        with open(path, "wb") as fh:
+            fh.write(bytes(raw))
+        self._fails_cleanly(path)
+
+    def test_unsafe_zip_entry_rejected(self):
+        data = b"x"
+        m = {"files": [{"path": "a.txt", "size": 1, "sha256": hashlib.sha256(data).hexdigest()}]}
+        path = self._zip(json.dumps(m).encode("utf-8"), {"a.txt": data, "../evil.txt": data})
+        self.assertIn(b"unsafe path", self._fails_cleanly(path).stderr)
+
+    def test_subject_on_cp1252_console(self):
+        data = b"hi\n"
+        m = {"git_sha": "abcdef0123", "git_subject": "\u0e17\u0e14\u0e2a\u0e2d\u0e1a \u2014 ok",
+             "files": [{"path": "a.txt", "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}]}
+        path = self._zip(json.dumps(m).encode("utf-8"), {"a.txt": data})
+        env = dict(os.environ, PYTHONIOENCODING="cp1252")
+        r = subprocess.run([sys.executable, str(SCRIPT), "verify", path], capture_output=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(b"verify: OK", r.stdout)
+        self.assertNotIn(b"Traceback", r.stderr)
 
 
 if __name__ == "__main__":
