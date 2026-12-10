@@ -93,7 +93,7 @@ def excluded_reason(rel: str) -> str | None:
             return "backups/"
     if low.endswith(".pyc"):
         return "*.pyc"
-    is_example = low.endswith(".example")  # .env.example, x.env.prod.example ...
+    is_example = low.endswith(".env.example")  # also matches .env.example itself
     if not is_example and (low.endswith(".env") or ".env." in low):
         return ".env file"
     if low in (".envrc", ".npmrc", ".netrc", ".pypirc"):
@@ -239,20 +239,36 @@ No secrets inside: you create `deploy/core/.env` yourself.
 
 ## English
 
-1. Check the zip BEFORE unzipping it. Compare its sha256 with the `sha256` line printed when
-   the bundle was built, then run `verify` (with this script from a trusted checkout, or
-   extract only it first: `unzip -p backend-{short}.zip scripts/build_backend_bundle.py > verify_bundle.py`):
+1. Check the zip BEFORE unzipping it.
 
-   ```bash
-   sha256sum /mnt/c/Users/<you>/Downloads/backend-{short}.zip
-   python3 scripts/build_backend_bundle.py verify /mnt/c/Users/<you>/Downloads/backend-{short}.zip
-   ```
+   a. Authenticity: compare its sha256 with the `sha256` line printed when the bundle was
+      built. If they differ, STOP: do not unzip or run anything from this zip.
 
-   Only if both match, unzip into WSL (not /mnt/c, builds are faster in the WSL filesystem):
+      ```bash
+      ZIP=/mnt/c/Users/<you>/Downloads/backend-{short}.zip
+      sha256sum "$ZIP"
+      ```
+
+   b. Integrity, only after the sha256 matched: run `verify`. Prefer the script from a trusted
+      Git checkout:
+
+      ```bash
+      python3 ~/9nammon-git/scripts/build_backend_bundle.py verify "$ZIP"
+      ```
+
+      Without a checkout, take the script out of the zip. That copy is trusted only because
+      the sha256 in step a matched:
+
+      ```bash
+      unzip -p "$ZIP" scripts/build_backend_bundle.py > /tmp/verify_bundle.py
+      python3 -I /tmp/verify_bundle.py verify "$ZIP"
+      ```
+
+   Only if both pass, unzip into WSL (not /mnt/c, builds are faster in the WSL filesystem):
 
    ```bash
    mkdir -p ~/lca-backend && cd ~/lca-backend
-   unzip /mnt/c/Users/<you>/Downloads/backend-{short}.zip
+   unzip "$ZIP"
    ```
 
 2. Secrets: `cp deploy/core/.env.example deploy/core/.env`, then fill in the values
@@ -262,7 +278,7 @@ No secrets inside: you create `deploy/core/.env` yourself.
    Note: deploy_core.sh is pull-based and needs a Git checkout (it runs `git fetch` and a
    fast-forward). In a plain unzipped folder it stops at its Git check. Then run its steps
    by hand. There is no automatic rollback on this path; tag the current image first so you
-   can go back by hand (`docker tag lca-core:previous lca-core:local && docker compose up -d`):
+   can go back by hand (`docker tag lca-core:previous lca-core:local && docker compose up -d --no-build`):
 
    ```bash
    cd ~/lca-backend/deploy/core
@@ -279,13 +295,19 @@ No secrets inside: you create `deploy/core/.env` yourself.
 
 ## ภาษาไทย
 
-1. ตรวจไฟล์ก่อนแตก zip: เทียบ `sha256sum <path>/backend-{short}.zip` กับบรรทัด `sha256` ที่แสดงตอน build
-   แล้วรัน `python3 scripts/build_backend_bundle.py verify <path>/backend-{short}.zip` ผ่านทั้งคู่จึงแตกไฟล์ใน WSL:
-   `mkdir -p ~/lca-backend && cd ~/lca-backend && unzip <path>/backend-{short}.zip`
+1. ตรวจไฟล์ก่อนแตก zip (`ZIP=/mnt/c/Users/<you>/Downloads/backend-{short}.zip`):
+   ก. ความถูกต้องของที่มา: เทียบ `sha256sum "$ZIP"` กับบรรทัด `sha256` ที่แสดงตอน build ถ้าไม่ตรงให้หยุด
+      ห้ามแตกไฟล์หรือรันอะไรจาก zip นี้
+   ข. ตรวจความครบถ้วน (หลัง sha256 ตรงแล้วเท่านั้น): ถ้ามี Git checkout ที่เชื่อถือได้ให้รัน
+      `python3 ~/9nammon-git/scripts/build_backend_bundle.py verify "$ZIP"`
+      ถ้าไม่มี: `unzip -p "$ZIP" scripts/build_backend_bundle.py > /tmp/verify_bundle.py && python3 -I /tmp/verify_bundle.py verify "$ZIP"`
+      (สคริปต์ชุดนี้เชื่อถือได้เพราะ sha256 ในข้อ ก ตรงเท่านั้น)
+   ผ่านทั้งสองข้อแล้วจึงแตกไฟล์ใน WSL: `mkdir -p ~/lca-backend && cd ~/lca-backend && unzip "$ZIP"`
 2. `cp deploy/core/.env.example deploy/core/.env` แล้วกรอกค่าลับเอง (เช่น TUNNEL_TOKEN) ห้ามส่งไฟล์นี้ให้ใคร
 3. ติดตั้ง pod: `bash scripts/deploy_core.sh` — สคริปต์นี้ต้องใช้ Git checkout ถ้าเป็นโฟลเดอร์ที่แตกจาก zip
    ให้รันขั้นตอนข้างบน (docker tag lca-core:local lca-core:previous ถ้ามี image เดิม, docker compose build core,
-   smoke test, docker compose up -d) เอง — ทางนี้ไม่มี rollback อัตโนมัติ
+   smoke test, docker compose up -d) เอง — ทางนี้ไม่มี rollback อัตโนมัติ ถ้าต้องย้อนกลับให้รันเองใน deploy/core:
+   `docker tag lca-core:previous lca-core:local && docker compose up -d --no-build`
 4. คุม CPU ของ i3 (อีกเทอร์มินัล): `python3 scripts/core_governor.py watch`
 5. Agent HQ: `python3 tools/agent-dashboard/server.py` แล้วเปิด http://127.0.0.1:8430
 """
@@ -402,18 +424,35 @@ def build(args) -> int:
     return 0
 
 
+def _unsafe_path(p: str) -> bool:
+    """Absolute (/x, \\x, C:x) or with a `..` component: unzip could write outside the folder."""
+    q = p.replace("\\", "/")
+    return q.startswith("/") or (len(q) > 1 and q[1] == ":") or ".." in q.split("/")
+
+
 def verify(zip_path: str) -> int:
+    try:
+        return _verify(zip_path)
+    except (zipfile.BadZipFile, OSError) as e:
+        print(f"FAIL: cannot read {zip_path}: {e.__class__.__name__}", file=sys.stderr)
+        return 1
+
+
+def _verify(zip_path: str) -> int:
     problems = []
     with zipfile.ZipFile(zip_path) as zf:
         names = zf.namelist()
         if len(names) != len(set(names)):
             problems.append("duplicate entries in the zip")
+        for n in names:
+            if _unsafe_path(n):
+                problems.append(f"unsafe path in zip: {n}")
         try:
             manifest = json.loads(zf.read(MANIFEST))
         except KeyError:
             print(f"FAIL: no {MANIFEST} in {zip_path}", file=sys.stderr)
             return 1
-        except ValueError as e:  # bad JSON or bad UTF-8
+        except (ValueError, RecursionError) as e:  # bad JSON, bad UTF-8, absurd nesting
             print(f"FAIL: {MANIFEST} is not valid JSON ({e.__class__.__name__})", file=sys.stderr)
             return 1
         bad = _manifest_problem(manifest)
@@ -451,11 +490,17 @@ def _manifest_problem(manifest) -> str | None:
     files = manifest.get("files")
     if not isinstance(files, list):
         return "'files' missing or not a list"
+    seen = set()
     for i, f in enumerate(files):
         if not isinstance(f, dict):
             return f"files[{i}] is not an object"
         if not isinstance(f.get("path"), str) or not f["path"]:
             return f"files[{i}] has no string 'path'"
+        if _unsafe_path(f["path"]):
+            return f"files[{i}] has an unsafe path"
+        if f["path"] in seen:
+            return f"files[{i}] duplicates path {f['path']}"
+        seen.add(f["path"])
         size = f.get("size")
         if not isinstance(size, int) or isinstance(size, bool) or size < 0:
             return f"files[{i}] has no integer 'size'"

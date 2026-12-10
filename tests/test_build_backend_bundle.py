@@ -192,7 +192,8 @@ class RulesTest(unittest.TestCase):
                   "prod.ENV", "x.env.local", "deploy/core/.Env.prod", ".envrc", "a/.NPMRC",
                   ".netrc", ".pypirc", "Credentials.json", "app/credentials-prod.json"):
             self.assertIsNotNone(bb.excluded_reason(p), p)
-        for p in ("x.env.prod.example", "deploy/core/.ENV.EXAMPLE", "app/credentials.py",
+        self.assertIsNotNone(bb.excluded_reason("x.env.prod.example"))
+        for p in ("deploy/core/.ENV.EXAMPLE", "app/credentials.py",
                   "app/database.py", "app/statement.py"):
             self.assertIsNone(bb.excluded_reason(p), p)
 
@@ -216,13 +217,37 @@ class VerifyMalformedTest(unittest.TestCase):
         cases = [b"not json{", b"\xff\xfe", b"[]", b"{}", b'{"files": 3}', b'{"files": [1]}',
                  b'{"files": [{"size": 1, "sha256": "x"}]}', b'{"files": [{"path": "a"}]}',
                  b'{"files": [{"path": "a", "size": "1", "sha256": "x"}]}',
-                 b'{"files": [{"path": "a", "size": 1, "sha256": 5}]}']
+                 b'{"files": [{"path": "a", "size": 1, "sha256": 5}]}',
+                 b"[" * 100000,
+                 b'{"files": [{"path": "a", "size": 1, "sha256": "x"}, {"path": "a", "size": 1, "sha256": "x"}]}',
+                 b'{"files": [{"path": "../a", "size": 1, "sha256": "x"}]}',
+                 b'{"files": [{"path": "/etc/a", "size": 1, "sha256": "x"}]}']
         for raw in cases:
             path = self._zip(raw, {"a": b"x"})
             r = subprocess.run([sys.executable, str(SCRIPT), "verify", path], capture_output=True)
             self.assertNotEqual(r.returncode, 0, raw)
             self.assertIn(b"FAIL", r.stderr, raw)
             self.assertNotIn(b"Traceback", r.stderr, raw)
+
+    def _fails_cleanly(self, path):
+        r = subprocess.run([sys.executable, str(SCRIPT), "verify", path], capture_output=True)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn(b"FAIL", r.stderr)
+        self.assertNotIn(b"Traceback", r.stderr)
+        return r
+
+    def test_not_a_zip_and_missing_file(self):
+        junk = os.path.join(self.tmp.name, "junk.zip")
+        with open(junk, "wb") as fh:
+            fh.write(b"this is not a zip")
+        self.assertIn(b"BadZipFile", self._fails_cleanly(junk).stderr)
+        self._fails_cleanly(os.path.join(self.tmp.name, "nope.zip"))
+
+    def test_unsafe_zip_entry_rejected(self):
+        data = b"x"
+        m = {"files": [{"path": "a.txt", "size": 1, "sha256": hashlib.sha256(data).hexdigest()}]}
+        path = self._zip(json.dumps(m).encode("utf-8"), {"a.txt": data, "../evil.txt": data})
+        self.assertIn(b"unsafe path", self._fails_cleanly(path).stderr)
 
     def test_subject_on_cp1252_console(self):
         data = b"hi\n"
