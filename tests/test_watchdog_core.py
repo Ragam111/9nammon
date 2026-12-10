@@ -18,6 +18,7 @@ case "$*" in
   "compose ps -q core") [ "$STATE" = missing ] || echo abc123 ;;
   "compose config --services") printf 'core\\ntunnel\\nollama\\n' ;;
   inspect*) echo "$STATE" ;;
+  "compose exec -T core"*) [ -n "$HEALTHZ" ] && echo "$HEALTHZ" || exit 1 ;;
   exec*) [ "$TUNNEL" = ready ] ;;
 esac
 """
@@ -26,7 +27,7 @@ esac
 @unittest.skipIf(os.name == "nt", "watchdog_core.sh is a Linux/WSL cron script (bash, flock, POSIX PATH)")
 @unittest.skipUnless(shutil.which("bash") and shutil.which("flock"), "needs bash and flock")
 class WatchdogTests(unittest.TestCase):
-    def run_once(self, state, tunnel="ready", *args):
+    def run_once(self, state, tunnel="ready", *args, healthz=""):
         with tempfile.TemporaryDirectory() as d:
             bin_dir = Path(d) / "bin"
             bin_dir.mkdir()
@@ -36,7 +37,8 @@ class WatchdogTests(unittest.TestCase):
             calls = Path(d) / "calls"
             calls.touch()
             env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "CALLS": str(calls),
-                   "STATE": state, "TUNNEL": tunnel, "XDG_RUNTIME_DIR": d}
+                   "STATE": state, "TUNNEL": tunnel, "XDG_RUNTIME_DIR": d,
+                   "HEALTHZ": healthz}
             out = subprocess.run(["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True,
                                  timeout=30)
             return out, calls.read_text().splitlines()
@@ -56,6 +58,17 @@ class WatchdogTests(unittest.TestCase):
             "compose restart core",
             "compose up -d --no-deps --force-recreate tunnel ollama",
         ])
+
+    def test_draining_core_is_not_restarted(self):
+        out, calls = self.run_once("running unhealthy", healthz='{"status": "draining"}')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.repairs(calls), [])
+        self.assertIn("draining", out.stdout)
+        self.assertTrue(any(c.startswith("compose exec -T core python -c") for c in calls))
+
+    def test_unhealthy_core_with_a_failing_body_still_restarts(self):
+        _, calls = self.run_once("running unhealthy", healthz='{"status": "fail"}')
+        self.assertEqual(self.repairs(calls)[0], "compose restart core")
 
     def test_disconnected_tunnel_is_recreated(self):
         _, calls = self.run_once("running healthy", "down")
