@@ -196,15 +196,8 @@ class CrashPathTests(Base):
 
 class ModelTests(Base):
     def test_only_small_models(self):
-        # A bigger or unknown model is never run: the default answers and the reply says so.
-        for asked in ("qwen2.5-coder:7b", "llama3:70b"):
-            status, _, body = self.chat({**HI, "model": asked})
-            out = json.loads(body)
-            self.assertEqual((status, out["model"], out["requested_model"], out["model_fallback"]),
-                             (200, MODEL, asked, "not_offered"), asked)
-            self.assertEqual(self.calls[-1]["model"], MODEL)
-        self.assertEqual(self.chat({**HI, "model": 7})[0], 400)
-        self.assertEqual(self.chat({**HI, "model": "x" * 200})[0], 400)
+        self.assertEqual(self.chat({**HI, "model": "qwen2.5-coder:7b"})[0], 400)
+        self.assertEqual(self.chat({**HI, "model": "llama3:70b"})[0], 400)
         for model in ("qwen2.5-coder:1.5b", "qwen2.5-coder:0.5b"):
             self.assertEqual(self.chat({**HI, "model": model})[0], 200, model)
         self.assertEqual(self.calls[-1]["model"], "qwen2.5-coder:0.5b")

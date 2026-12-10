@@ -86,8 +86,12 @@ class SuiteRecordTests(unittest.TestCase):
         self.assertEqual(tm.resolve("lca-tech", models, d), ("lca-tech:latest", None))
         self.assertEqual(tm.resolve("lca-tech:latest", models, d), ("lca-tech:latest", None))
         self.assertEqual(tm.resolve("qwen2.5-coder:0.5b", models, d), ("qwen2.5-coder:0.5b", None))
-        for unknown in ("lca-pro", "lca-tech:20260101-deadbeef", "qwen2.5-coder:7b", "qwen2.5-coder"):
-            self.assertEqual(tm.resolve(unknown, models, d), (d, "not_offered"), unknown)
+        for unreleased in ("lca-pro", "lca-exec:latest", "lca-tech:20260101-deadbeef"):
+            self.assertEqual(tm.resolve(unreleased, models, d), (d, "not_offered"), unreleased)
+        # outside the allowlist: refused, never a fallback (CLAUDE.md: no 7b or larger)
+        for refused in ("qwen2.5-coder:7b", "qwen2.5-coder:32b", "qwen2.5-coder", "llama3:70b",
+                        "lca-ai:latest", "lca-huge", "lca-pro:../x"):
+            self.assertEqual(tm.resolve(refused, models, d), (None, None), refused)
 
 
 class PickOfferedTests(unittest.TestCase):
@@ -225,8 +229,15 @@ class GatewaySuiteTests(Base):
             self.assertNotIn("model_fallback", out)
             self.assertNotIn("requested_model", out)
 
-    def test_unreleased_or_unknown_names_fall_back_to_the_default(self):
-        for asked in ("lca-pro", "lca-core-reasoner:latest", "qwen2.5-coder:7b", "no-such-model"):
+    def test_a_7b_or_unknown_model_is_refused_with_400(self):
+        for asked in ("qwen2.5-coder:7b", "qwen2.5-coder:14b", "llama3:70b", "no-such-model"):
+            status, out = self.ask(asked)
+            self.assertEqual((status, out["error"]), (400, "model_not_allowed"), asked)
+            self.assertNotIn(asked, out["models"])
+        self.assertEqual(self.calls, [])                       # nothing ran
+
+    def test_unreleased_suite_names_fall_back_to_the_default(self):
+        for asked in ("lca-pro", "lca-core-reasoner:latest"):
             status, out = self.ask(asked)
             self.assertEqual((status, out["model"], out["requested_model"], out["model_fallback"]),
                              (200, "qwen2.5-coder:1.5b", asked, "not_offered"), asked)

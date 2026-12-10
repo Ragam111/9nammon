@@ -236,10 +236,7 @@ class GatewayModelsTests(Base):
         self.assertEqual(self.calls[-1]["model"], "lca-ai:latest")
         f.unlink()
         status, _, body = self.chat({"messages": [{"role": "user", "content": "hi"}], "model": "lca-ai:latest"})
-        out = json.loads(body)
-        self.assertEqual((status, out["model"], out["requested_model"], out["model_fallback"]),
-                         (200, "qwen2.5-coder:1.5b", "lca-ai:latest", "not_offered"))
-        self.assertEqual(self.calls[-1]["model"], "qwen2.5-coder:1.5b")
+        self.assertEqual((status, json.loads(body)["error"]), (400, "model_not_allowed"))
 
     def test_a_bigger_model_in_the_file_is_never_offered(self):
         f = tm.models_file(self.project)

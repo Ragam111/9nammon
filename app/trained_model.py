@@ -21,7 +21,8 @@ each a <=1.5B Q4 GGUF of qwen2.5-coder 1.5b (or 0.5b), released under their own 
 A bad suite entry is dropped on its own; the rest of the file still counts. Only one model is
 loaded at a time on the host (compose: OLLAMA_MAX_LOADED_MODELS=1; gateway: one chat slot,
 LCA_CHAT_CONCURRENCY=1), so switching between suite models costs a reload, never more RAM.
-``resolve`` maps a requested name to an offered model; anything unknown goes to the default.
+``resolve`` maps a requested name to an offered model; an unreleased suite name goes to the default,
+any other name outside the offered list is refused (the gateway answers 400).
 """
 
 from __future__ import annotations
@@ -131,19 +132,24 @@ def bases(models, record: dict | None) -> dict:
     return out
 
 
-def resolve(requested, models, default: str) -> tuple[str, str | None]:
+def resolve(requested, models, default: str) -> tuple[str | None, str | None]:
     """(model to run, fallback reason or None). ``requested`` is a non-empty name, "auto" or None.
 
     An offered name runs as is; a bare trained name (``lca-tech``, ``lca-ai``) means its
-    ``:latest``. Anything else (a suite model not released yet, a typo, a model this host may
-    not load) answers with the default instead of an error, and says so: ``"not_offered"``."""
+    ``:latest``. A suite name (``lca-pro`` or ``lca-pro:<tag>``) whose model is not released
+    answers with the default and says so: ``"not_offered"``. Any other name, e.g.
+    ``qwen2.5-coder:7b``, is refused: ``(None, None)``, so the gateway keeps its 400 (CLAUDE.md:
+    never 7b or larger on this host)."""
     if requested in (None, "", "auto"):
         return default, None
     if requested in models:
         return requested, None
     if ":" not in requested and f"{requested}:latest" in models:
         return f"{requested}:latest", None
-    return default, "not_offered"
+    if requested.split(":", 1)[0] in SUITE and SUITE_TAG.match(requested if ":" in requested
+                                                              else f"{requested}:latest"):
+        return default, "not_offered"
+    return None, None
 
 
 def model_info(models, record: dict | None) -> dict:

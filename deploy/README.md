@@ -356,7 +356,7 @@ python3 scripts/model_refresh.py weekly --name lca-tech --inbox ~/lca-models/lca
 python3 scripts/model_refresh.py rollback --name lca-tech --apply     # or: off --name lca-tech --apply
 ```
 
-Each gets its own `<name>:latest` tag and entry under `"suite"` in `models.json`; `--default` on one clears it on the others. Ollama keeps one model in RAM at a time (`OLLAMA_MAX_LOADED_MODELS=1`, already in `compose.yml`) and the gateway answers one chat at a time (`LCA_CHAT_CONCURRENCY`, default 1: keep it at 1 on the i3), so a switch between suite models costs a reload, not more RAM. A chat for a name that is not released, a model that does not fit free RAM, or a fine-tune that fails at once gets the default (or `qwen2.5-coder:0.5b` when RAM is short) and the reply says so (`requested_model`, `model_fallback`). Training on a rented GPU: `training/vastai/README.md`.
+Each gets its own `<name>:latest` tag and entry under `"suite"` in `models.json`; `--default` on one clears it on the others. Ollama keeps one model in RAM at a time (`OLLAMA_MAX_LOADED_MODELS=1`, already in `compose.yml`) and the gateway answers one chat at a time (`LCA_CHAT_CONCURRENCY`, default 1: keep it at 1 on the i3), so a switch between suite models costs a reload, not more RAM. A chat for a suite name that is not released, a model that does not fit free RAM, or a fine-tune that fails at once gets the default (or `qwen2.5-coder:0.5b` when RAM is short) and the reply says so (`requested_model`, `model_fallback`). Any other model outside the list (7b and larger included) is still refused with 400 `model_not_allowed`. Training on a rented GPU: `training/vastai/README.md`.
 
 ### Customer model kit
 

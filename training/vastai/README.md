@@ -113,11 +113,12 @@ vastai show instances                        # nothing left running
 ## How the gateway uses them
 
 `/api/whoami` lists every released model with its label (LCA Tech, LCA Pro, ...). A chat asks for
-one by name (`"model": "lca-tech"` or `"lca-tech:latest"`). A name that is unknown or not released,
+one by name (`"model": "lca-tech"` or `"lca-tech:latest"`). A suite name that is not released yet,
 a model that does not fit free RAM, or a fine-tune that fails at once is answered by the default
 (or the small stock model when RAM is short) instead of an error. The reply always names the model
 that answered (`model`) and, when it differs, `requested_model` and `model_fallback`
-(`not_offered`, `low_ram`, `model_failed`); the hub shows that under the answer.
+(`not_offered`, `low_ram`, `model_failed`); the hub shows that under the answer. Any other name
+(`qwen2.5-coder:7b` and larger included) is still refused with 400 `model_not_allowed`.
 
 ## สรุปภาษาไทย
 

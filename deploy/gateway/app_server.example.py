@@ -41,8 +41,9 @@ What it does, per request:
    short queue; past that a caller gets an immediate 503. Only the small models
    in ``CHAT_MODELS`` (plus the operator's 1.5b/0.5b fine-tunes from ``data/models.json``:
    LCA AI and the lca-tech / lca-pro / lca-core-reasoner / lca-exec suite) are offered.
-   An unknown or unreleased name, a model that does not fit free RAM, or a fine-tune
-   that fails at once is answered by an offered fallback instead of an error; the reply
+   Any other name (7b or larger included) is refused with 400 ``model_not_allowed``. A suite
+   name that is not released, a model that does not fit free RAM, or a fine-tune that
+   fails at once is answered by an offered fallback instead of an error; the reply
    names the model that answered (``model``) and, when it differs, ``requested_model``
    and ``model_fallback`` (not_offered | low_ram | model_failed). One context size and a bounded answer
    so a reply finishes inside Cloudflare's 100 s window. ``"stream": true`` in the chat body
@@ -498,11 +499,14 @@ class Gateway:
         self.chat_models, self.default_model = trained_model.chat_models(record, CHAT_MODELS)
         self.model_bases = trained_model.bases(self.chat_models, record)
 
-    def pick_chat_model(self, requested) -> tuple[str, str | None, str | None]:
+    def pick_chat_model(self, requested) -> tuple[str | None, str | None, str | None]:
         """(model to run, fallback reason or None, what the caller asked for): the name resolved
-        against the offered models (unknown -> default), then the free-RAM check
+        against the offered models (unreleased suite name -> default; anything else outside the
+        allowlist -> model None, refused), then the free-RAM check
         (resource_budget, offered models only)."""
         model, why = trained_model.resolve(requested, self.chat_models, self.default_model)
+        if model is None:   # outside the allowlist (e.g. 7b): refused, never a fallback
+            return None, None, requested
         loaded, at = self._loaded
         if loaded is not None and time.monotonic() - at > LOADED_FOR_S:
             loaded = None
@@ -883,6 +887,8 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                                                 or not requested.strip()):
                 return self._json(400, {"error": "bad model name"})
             model, fallback, asked = gw.pick_chat_model(requested)
+            if model is None:   # not offered and not a suite name: refused as before (CLAUDE.md host limit)
+                return self._json(400, {"error": "model_not_allowed", "models": list(gw.chat_models)})
             # Honest about who answered: set when the model that runs is not the one asked for.
             served = {} if fallback is None else {"requested_model": asked, "model_fallback": fallback}
             key_id = ident.get("key_id")
