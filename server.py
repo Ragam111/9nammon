@@ -24,6 +24,7 @@ import secrets
 import socket
 import sqlite3
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -159,6 +160,8 @@ PAGE_COOKIE = "lca_key"
 GUEST_DAILY_LIMIT = 20
 _guest_usage: dict = {}          # ip -> [YYYY-MM-DD, count]  (in-memory ต่อ process — guest ไม่มีอะไรลงดิสก์)
 _guest_lock = __import__("threading").Lock()
+# /api/admin/stats รอ request ก่อนหน้าที่ยังเขียนสถิติไม่เสร็จได้นานสุดเท่านี้ (วินาที)
+STATS_FLUSH_WAIT_S = 5.0
 
 
 def _guest_today() -> str:
@@ -365,6 +368,9 @@ def make_handler(project_root: Path, auth_token: Optional[str],
     # ยามคุม generation พร้อมกัน (admission control) — เดียวต่อ process ใช้ร่วมทุก thread
     # netbook default = 1 (กัน RAM thrash → HDD swap → ค้าง); ตั้งเพิ่มด้วย config
     gen_gate = admission.gate_from_config(project_root)
+    # จำนวน request ที่ตอบแล้วแต่ยังบันทึก stats_store ไม่เสร็จ (ดู _send_json / _handle_stats)
+    _stats_pending = [0]
+    _stats_cv = threading.Condition()
     # ตัวชี้ round-robin ของ cluster router (mutable เพื่อให้ preview วนเวียนได้จริง)
     _rr_state = [0]
 
@@ -593,16 +599,26 @@ def make_handler(project_root: Path, auth_token: Optional[str],
 
         def _send_json(self, status: int, payload: dict):
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            # บันทึกสถิติ "หลัง" ตอบ: stats_store เปิด SQLite + commit ทุก request ซึ่งบน Windows
+            # (antivirus สแกนไฟล์ journal) ใช้ ~0.1 s และบางครั้งหลายวินาที — client ไม่ต้องรอ disk
+            # (เคย timeout 5 s ใน CI Windows). นับ pending ไว้ให้ /api/admin/stats รอให้เขียนครบก่อนอ่าน
+            with _stats_cv:
+                _stats_pending[0] += 1
             try:
-                ep = self.path.split("?")[0] if hasattr(self, "path") else "unknown"
-                stats_store.record(project_root, ep, status)
-            except Exception:
-                pass
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            finally:
+                try:
+                    ep = self.path.split("?")[0] if hasattr(self, "path") else "unknown"
+                    stats_store.record(project_root, ep, status)
+                except Exception:
+                    pass
+                with _stats_cv:
+                    _stats_pending[0] -= 1
+                    _stats_cv.notify_all()
 
         # จำกัดขนาด request body กัน DoS (attacker แกล้งส่ง Content-Length ใหญ่
         # ทำให้ server รอ/จอง RAM จนล้ม). 2 MiB พอใช้งานจริง — ข้อความ/code ทั่วไปเล็ก;
@@ -1344,6 +1360,9 @@ def make_handler(project_root: Path, auth_token: Optional[str],
         def _handle_stats(self):
             if self._require("ADMIN") is None:
                 return
+            # request ที่ตอบไปแล้วอาจยังเขียนสถิติอยู่ (ดู _send_json) — รอให้ครบก่อน (มีเพดาน)
+            with _stats_cv:
+                _stats_cv.wait_for(lambda: _stats_pending[0] == 0, timeout=STATS_FLUSH_WAIT_S)
             self._send_json(200, stats_store.get_stats(project_root))
 
         # ---------- Hardware Meter: CPU %, RAM, tier (USER ขึ้นไป) ----------
