@@ -73,6 +73,28 @@ class HistoryStoreTest(unittest.TestCase):
         errs = history_store.list_errors(self.root)
         self.assertEqual(errs[0]["message"], "two")
 
+    def test_call_after_the_first_creates_no_file(self):
+        # creating a file in %TEMP% can stall for seconds on the Windows runner; log_error runs
+        # inside a request, so only the first call may create files (history.db and its WAL)
+        history_store.log_error(self.root, "error", "t", "first")
+        before = sorted(p.name for p in self.root.iterdir())
+        created = []
+        orig = history_store._create_schema
+
+        def watch(conn):
+            created.append("schema")
+            orig(conn)
+        history_store._create_schema = watch
+        try:
+            for i in range(5):
+                history_store.log_error(self.root, "error", "t", f"m{i}")
+                history_store.record_snapshot(self.root, {"verdict": "ok"})
+        finally:
+            history_store._create_schema = orig
+        self.assertEqual(created, [])
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), before)
+        self.assertEqual(len(history_store.list_errors(self.root)), 6)
+
 
 if __name__ == "__main__":
     unittest.main()

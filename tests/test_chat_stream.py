@@ -248,6 +248,7 @@ class GatewayStreamTests(Base):
                   headers={"Host": f"localhost:{self.port}", "Content-Type": "application/json",
                            "Authorization": "Bearer lca_wrong"})
         r = c.getresponse()
+        r.read()  # closing with the reply unread sends a TCP RST on Windows (WinError 10054 in the server)
         self.assertIn(r.status, (401, 403))
         c.close()
         self.assertEqual(self.stream_calls, 0)

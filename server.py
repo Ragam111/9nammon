@@ -364,6 +364,14 @@ def make_handler(project_root: Path, auth_token: Optional[str],
     # ยามคุม generation พร้อมกัน (admission control) — เดียวต่อ process ใช้ร่วมทุก thread
     # netbook default = 1 (กัน RAM thrash → HDD swap → ค้าง); ตั้งเพิ่มด้วย config
     gen_gate = admission.gate_from_config(project_root)
+    # create lca.db and stats.db now, like the gateway does at start: creating a file inside
+    # a request can stall for seconds on Windows (antivirus scan of a new file in %TEMP%),
+    # and the first request then times out. A failure here is not fatal; requests retry lazily.
+    for _init in (org_store.init_storage, stats_store.init, history_store.init):
+        try:
+            _init(project_root)
+        except Exception as e:  # pragma: no cover - disk full, corrupt file, permissions
+            print(f"[server][warn] {_init.__module__}.{_init.__name__} failed: {type(e).__name__}")
     # ตัวชี้ round-robin ของ cluster router (mutable เพื่อให้ preview วนเวียนได้จริง)
     _rr_state = [0]
 
