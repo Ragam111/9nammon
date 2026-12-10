@@ -31,7 +31,7 @@ $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $trigger = $doc.Task.Triggers.LogonTrigger
 $tUser = $doc.CreateElement("UserId", $ns)
 $tUser.InnerText = $user
-[void]$trigger.InsertBefore($tUser, $trigger["Delay", $ns])
+[void]$trigger.InsertBefore($tUser, $trigger.Item("Delay", $ns))
 
 # Run as you (interactive token, least privilege: already in the template).
 $principal = $doc.Task.Principals.Principal
