@@ -105,9 +105,17 @@ class AccountGatewayTests(Base):
         self.gw.account_exchange = fake
 
     # ---- helpers ----
-    def location(self, path):
-        status, headers, _ = self.req("GET", path)
+    def location(self, path, jar=True):
+        """GET -> the Location. Acts as one browser: keeps the OAuth binding cookie that
+        /auth/google/start sets and sends it back (jar=False: a browser without it)."""
+        bind = getattr(self, "bind", None)
+        sent = {"Cookie": f"{app.OAUTH_COOKIE}={bind}"} if jar and bind else None
+        status, headers, _ = self.req("GET", path, headers=sent)
         self.assertEqual(status, 302, path)
+        set_cookie = headers.get("Set-Cookie", "")
+        if jar and set_cookie.startswith(app.OAUTH_COOKIE + "="):
+            self.bind = set_cookie.split(";", 1)[0].split("=", 1)[1] or None
+        self.last_set_cookie = set_cookie
         return headers["Location"]
 
     def fragment(self, location):
@@ -211,6 +219,35 @@ class AccountGatewayTests(Base):
         self.assertEqual(self.call("GET", "me", token=token)[0], 401)
         q = self.start()
         self.assertEqual(self.fragment(self.location(f"/auth/google/callback?code=c&state={q['state']}"))["error"], "disabled")
+
+    def test_start_sets_a_browser_binding_cookie(self):
+        self.start()
+        c = self.last_set_cookie
+        self.assertTrue(c.startswith(app.OAUTH_COOKIE + "="), c)
+        for attr in ("HttpOnly", "SameSite=Lax", f"Path={app.GOOGLE_CALLBACK_PATH}", "Max-Age=600"):
+            self.assertIn(attr, c)
+        self.assertGreaterEqual(len(self.bind), 32)
+
+    def test_login_csrf_callback_from_another_browser_is_refused(self):
+        # the attacker starts sign-in in their own browser and sends the callback link (their
+        # state + their code) to the victim, whose browser has no binding cookie
+        q = self.start()
+        frag = self.fragment(self.location(f"/auth/google/callback?code=g-code&state={q['state']}", jar=False))
+        self.assertEqual(frag["error"], "expired")
+        self.assertNotIn("code", frag)
+        self.assertEqual(self.exchanged, [])          # the attacker's code was never redeemed
+        # a wrong cookie is refused too, and the state is spent either way
+        q = self.start()
+        self.bind = "x" * 43
+        frag = self.fragment(self.location(f"/auth/google/callback?code=g-code&state={q['state']}"))
+        self.assertEqual(frag["error"], "expired")
+        self.assertEqual(self.exchanged, [])
+
+    def test_callback_clears_the_binding_cookie(self):
+        q = self.start()
+        self.fragment(self.location(f"/auth/google/callback?code=g-code&state={q['state']}"))
+        self.assertIn("Max-Age=0", self.last_set_cookie)
+        self.assertIsNone(self.bind)
 
     def test_account_routes_need_a_session_not_an_access_key(self):
         self.assertEqual(self.call("GET", "me")[0], 401)

@@ -59,8 +59,9 @@ What it does, per request:
    needed, and is cached for a few seconds so it cannot be used to load the node.
 
 10. Google accounts on the hub (F5b). ``GET /auth/google/start`` sends the browser to Google
-   (state + PKCE, kept in memory for 10 minutes); ``GET /auth/google/callback`` checks the
-   state, swaps the code (``GOOGLE_CLIENT_ID``, ``GOOGLE_CLIENT_SECRET``,
+   (state + PKCE, kept in memory for 10 minutes, bound to that browser by the HttpOnly
+   ``lca_oauth`` cookie against login CSRF); ``GET /auth/google/callback`` checks the
+   state and the cookie, swaps the code (``GOOGLE_CLIENT_ID``, ``GOOGLE_CLIENT_SECRET``,
    ``GOOGLE_REDIRECT_URI`` from the environment), requires a verified email, and sends the
    browser back to the hub with a one-time code in the URL fragment (60 s, memory only).
    The hub trades it for a session token at ``POST /api/account/session``; ``/api/account/*``
@@ -91,6 +92,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import hmac
 import html
 import json
 import math
@@ -163,6 +165,10 @@ ACCESS_WINDOW_S = 300
 OAUTH_STARTS = 20             # new-browser Google sign-in starts per client per window
 GOOGLE_START_PATH = "/auth/google/start"
 GOOGLE_CALLBACK_PATH = "/auth/google/callback"
+# Login-CSRF guard: /auth/google/start sets this random cookie in the browser that starts sign-in;
+# the pending state keeps only its sha256, and the callback is accepted only from a browser that
+# sends the matching cookie. A callback link made in another browser (an attacker's) is refused.
+OAUTH_COOKIE = "lca_oauth"
 ACCOUNT_PREFIX = "/api/account/"
 OAUTH_STATE_TTL_S = 600       # a sign-in must come back from Google within 10 minutes
 HANDOFF_TTL_S = 60            # the hub trades the one-time code right away
@@ -1037,11 +1043,26 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             return None
 
         # ---- F5b: Google accounts on the hub ----
-        def _to_hub(self, fragment: dict):
+        def _to_hub(self, fragment: dict, extra: dict | None = None):
             """Back to the hub's #/signin page. Values ride in the fragment, which browsers never
             send to a server, so the one-time code stays out of every log on the way."""
             target = (gw.hub_origin or "https://lcacode.com") + "/#/signin?" + urllib.parse.urlencode(fragment)
-            self._redirect(target, {"Referrer-Policy": "no-referrer"})
+            self._redirect(target, {"Referrer-Policy": "no-referrer", **(extra or {})})
+
+        def _oauth_cookie(self, value: str, max_age: int) -> str:
+            c = (f"{OAUTH_COOKIE}={value}; HttpOnly; SameSite=Lax; Path={GOOGLE_CALLBACK_PATH}"
+                 f"; Max-Age={max_age}")
+            return c + ("; Secure" if self._secure() else "")
+
+        def _oauth_bind_ok(self, expected) -> bool:
+            sent = None
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                name, _, value = part.strip().partition("=")
+                if name == OAUTH_COOKIE and value:
+                    sent = value
+            if not sent or not isinstance(expected, str) or len(sent) > 128:
+                return False
+            return hmac.compare_digest(hashlib.sha256(sent.encode("ascii", "replace")).hexdigest(), expected)
 
         def _google_start(self, query: dict):
             back = query.get("return") if query.get("return") in HUB_RETURNS else "console"
@@ -1050,23 +1071,30 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             if not gw.oauth_starts.allow(self._client()):
                 return self._to_hub({"error": "too_many", "return": back})
             verifier = secrets.token_urlsafe(48)
-            state = gw.oauth_states.put({"verifier": verifier, "return": back})
+            bind = secrets.token_urlsafe(32)
+            state = gw.oauth_states.put({"verifier": verifier, "return": back,
+                                         "bind": hashlib.sha256(bind.encode("ascii")).hexdigest()})
             params = {"client_id": gw.google_client_id, "redirect_uri": gw.google_redirect_uri,
                       "response_type": "code", "scope": "openid email profile", "state": state,
                       "code_challenge": _pkce_challenge(verifier), "code_challenge_method": "S256",
                       "prompt": "select_account"}
             self._redirect(GOOGLE_AUTH_URL + "?" + urllib.parse.urlencode(params),
-                           {"Referrer-Policy": "no-referrer"})
+                           {"Referrer-Policy": "no-referrer",
+                            "Set-Cookie": self._oauth_cookie(bind, int(OAUTH_STATE_TTL_S))})
 
         def _google_return(self, query: dict):
+            done = {"Set-Cookie": self._oauth_cookie("", 0)}   # every outcome ends this sign-in
             pending = gw.oauth_states.take(query.get("state"))
             if pending is None:
-                return self._to_hub({"error": "expired"})
+                return self._to_hub({"error": "expired"}, done)
             back = pending["return"]
+            if not self._oauth_bind_ok(pending.get("bind")):
+                gw.audit.write("warn", f"google sign-in refused: callback from another browser ({self._client()})")
+                return self._to_hub({"error": "expired", "return": back}, done)
             if query.get("error") or not query.get("code"):
-                return self._to_hub({"error": "cancelled", "return": back})
+                return self._to_hub({"error": "cancelled", "return": back}, done)
             if not gw.google_ready():
-                return self._to_hub({"error": "not_configured", "return": back})
+                return self._to_hub({"error": "not_configured", "return": back}, done)
             try:
                 profile = gw.account_exchange(query["code"], gw.google_redirect_uri, gw.google_client_id,
                                               gw.env.get("GOOGLE_CLIENT_SECRET", ""), pending["verifier"])
@@ -1074,13 +1102,13 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                                                               profile.get("name") or "")
             except (OSError, ValueError, KeyError, TypeError, urllib.error.URLError, sqlite3.Error):
                 gw.audit.write("warn", f"google sign-in failed from {self._client()}")
-                return self._to_hub({"error": "failed", "return": back})
+                return self._to_hub({"error": "failed", "return": back}, done)
             if not user.get("active"):
                 gw.audit.write("warn", "google sign-in refused: account closed")
-                return self._to_hub({"error": "disabled", "return": back})
+                return self._to_hub({"error": "disabled", "return": back}, done)
             code = gw.account_handoffs.put({"username": user["username"]})
             gw.audit.write("info", "google sign-in")
-            self._to_hub({"code": code, "return": back})
+            self._to_hub({"code": code, "return": back}, done)
 
         def _account_token(self) -> str:
             auth = self.headers.get("Authorization") or ""
