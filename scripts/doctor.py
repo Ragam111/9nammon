@@ -43,6 +43,9 @@ GIB = 1024 ** 3
 WSL_CAP = 5 * GIB          # deploy/core/wslconfig.example
 FREE_MIN = 1 * GIB
 ALLOWED_MODELS = trained_model.STOCK_MODELS
+# Operator-released fine-tunes (LCA AI and the suite): 1.5b/0.5b only, checked at release time.
+# A dated tag such as lca-tech:20261210-0000007b is not a "7b" model.
+TRAINED_PREFIXES = ("lca-ai:", *(f"{n}:" for n in trained_model.SUITE_NAMES))
 REQUIRED_ENV = ("TUNNEL_TOKEN",)  # must be non-empty; the other .env.example names have defaults
 GOOGLE_ENV = ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI")
 CRON_FALLBACK = {
@@ -259,9 +262,9 @@ def check_models(run, docker_ok=True):
     if code != 0:
         return res(name, SKIP, "Ollama is not running in the pod")
     tags = [ln.split()[0] for ln in out.strip().splitlines()[1:] if ln.strip()]
-    big = [t for t in tags if not t.startswith("lca-ai:") and (_size_b(t) or 0) >= 7]
+    big = [t for t in tags if not t.startswith(TRAINED_PREFIXES) and (_size_b(t) or 0) >= 7]
     stock = [t for t in tags if t in ALLOWED_MODELS]
-    lca = [t for t in tags if t.startswith("lca-ai:")]
+    lca = [t for t in tags if t.startswith(TRAINED_PREFIXES)]
     detail = "models: " + (", ".join(tags) or "none")
     if big:
         return res(name, WARN, detail + f" ({', '.join(big)} is too big for this 8 GB host)",
@@ -284,7 +287,10 @@ def check_trained_model(read, data_dir):
     if rec is None:
         return res(name, WARN, f"{path} is invalid; the gateway ignores it (stock models only)",
                    "python3 scripts/model_refresh.py rollback --apply")
-    return res(name, OK, f"LCA AI {rec['tag']} on {rec['base']}" + (" (default)" if rec["default"] else ""))
+    parts = [f"LCA AI {rec['tag']} on {rec['base']}" + (" (default)" if rec["default"] else "")] if rec["tag"] else []
+    parts += [f"{e['tag']} on {e['base']}" + (" (default)" if e["default"] else "")
+              for e in rec.get("suite", {}).values()]
+    return res(name, OK, "; ".join(parts))
 
 
 def env_names(text):

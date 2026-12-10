@@ -347,6 +347,17 @@ Release your own fine-tuned model (a GGUF exported from `.venv_gpu`) to the pod'
 | Something is wrong after release | `model_refresh.py rollback --apply` points `lca-ai:latest` back at the previous tag |
 | Take LCA AI off the chat list | `model_refresh.py off --apply`; the stock models stay |
 
+### Model suite (lca-tech, lca-pro, lca-core-reasoner, lca-exec)
+
+Four more fine-tunes of the same 1.5b base, released the same way with `--name`, each from its own inbox:
+
+```bash
+python3 scripts/model_refresh.py weekly --name lca-tech --inbox ~/lca-models/lca-tech --base qwen2.5-coder:1.5b --apply
+python3 scripts/model_refresh.py rollback --name lca-tech --apply     # or: off --name lca-tech --apply
+```
+
+Each gets its own `<name>:latest` tag and entry under `"suite"` in `models.json`; `--default` on one clears it on the others. Ollama keeps one model in RAM at a time (`OLLAMA_MAX_LOADED_MODELS=1`, already in `compose.yml`) and the gateway answers one chat at a time (`LCA_CHAT_CONCURRENCY`, default 1: keep it at 1 on the i3), so a switch between suite models costs a reload, not more RAM. A chat for a name that is not released, a model that does not fit free RAM, or a fine-tune that fails at once gets the default (or `qwen2.5-coder:0.5b` when RAM is short) and the reply says so (`requested_model`, `model_fallback`). Training on a rented GPU: `training/vastai/README.md`.
+
 ### Customer model kit
 
 Customers may download the trained model and keep training it. `scripts/customer_kit.py` packs the Hugging Face output of the LoRA run (`adapter_config.json` + `adapter_model.safetensors`, or a merged model) into a kit. Base `Qwen2.5-Coder-1.5B` only (`qwen2.5-coder:1.5b`); it copies model files from the top of the folder only, never datasets, databases, `.env*`, keys or trainer state, and refuses more than 4 GiB. Stdlib Python, from WSL (or Windows `python`):

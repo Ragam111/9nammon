@@ -86,11 +86,36 @@ export function contextNote(c: ChatContext | null): string | null {
   return `${parts.join(" และ")} เพื่อให้พอดีกับความจำของโมเดล (${c.numCtx.toLocaleString("en-US")} token) ถ้าคำตอบลืมเรื่องก่อนหน้า ให้เริ่มแชตใหม่พร้อมสรุปสั้นๆ`;
 }
 
+/** Why the node answered with another model than the one picked (the gateway's `model_fallback`). */
+export type ModelFallback = "not_offered" | "low_ram" | "model_failed";
+
+const FALLBACKS: readonly string[] = ["not_offered", "low_ram", "model_failed"];
+
+/** "ตอบโดย … แทน …" when the node answered with another model, else null. `name` turns a model id into its label. */
+export function fallbackNote(
+  r: { model: string; requestedModel: string | null; modelFallback: ModelFallback | null },
+  name: (model: string) => string = (m) => m,
+): string | null {
+  if (!r.modelFallback || !r.model) return null;
+  const asked = r.requestedModel ? name(r.requestedModel) : "โมเดลที่เลือก";
+  const why =
+    r.modelFallback === "low_ram"
+      ? "แรมว่างบนเครื่องไม่พอ"
+      : r.modelFallback === "model_failed"
+        ? "โมเดลนั้นไม่ตอบ"
+        : "เครื่องนี้ไม่มีโมเดลนั้น";
+  return `ตอบโดย ${name(r.model)} แทน ${asked} (${why})`;
+}
+
 export type ChatResult =
   | {
       kind: "ok";
       reply: string;
+      /** The model that actually answered. */
       model: string;
+      /** Set only when `model` is not the one asked for. */
+      requestedModel: string | null;
+      modelFallback: ModelFallback | null;
       remaining: number | null;
       quota: Quota | null;
       credit: Credit | null;
@@ -297,6 +322,11 @@ function chatOk(body: Record<string, unknown>, streamed?: string): ChatResult {
     kind: "ok",
     reply: str(body.reply) ?? streamed ?? "",
     model: str(body.model) ?? "",
+    requestedModel: str(body.requested_model),
+    modelFallback:
+      typeof body.model_fallback === "string" && FALLBACKS.includes(body.model_fallback)
+        ? (body.model_fallback as ModelFallback)
+        : null,
     remaining: typeof body.remaining === "number" ? body.remaining : null,
     quota: parseQuota(body.quota),
     credit: parseCredit(body.credit),
