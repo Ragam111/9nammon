@@ -139,6 +139,19 @@ test.describe("node offline", () => {
   });
 });
 
+test.describe("node restarting", () => {
+  test.use({ core: { health: "ok", chat: "draining", sent: [] } });
+  test("says the node is restarting, not offline, and keeps the draft", async ({ page }) => {
+    await signedIn(page);
+    await input(page).fill("hello?");
+    await input(page).press("Enter");
+    await expect(page.getByRole("alert")).toContainText("กำลังรีสตาร์ต");
+    await expect(page.getByRole("alert")).toContainText("รอ 10 วินาที");
+    await expect(page.getByText("เครื่องออฟไลน์")).toHaveCount(0);
+    await expect(input(page)).toHaveValue("hello?");
+  });
+});
+
 test("sidebar: search filters chats; desktop toggle is remembered", async ({ page }, info) => {
   test.skip(info.project.name === "phone", "phones use the drawer");
   await signedIn(page);

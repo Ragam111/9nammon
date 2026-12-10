@@ -90,6 +90,11 @@ test("sendChat posts messages and maps errors", async () => {
   assert.deepEqual(await seen[0].json(), { messages: msgs });
   assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(429, {})), { kind: "quota", quota: null });
   assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(503, { error: "busy" })), { kind: "busy" });
+  assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(503, { error: "draining", retry_after: 10 })), {
+    kind: "restarting",
+    retryAfter: 10,
+  });
+  assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(503, { error: "draining" })), { kind: "restarting", retryAfter: 10 });
   assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(429, { error: "rate_limited", retry_after: 3 })), {
     kind: "rateLimited",
     retryAfter: 3,
@@ -145,6 +150,7 @@ test("checkHealth: public, keyless, status word only", async () => {
   assert.equal(seen[0].credentials, "omit");
   assert.equal(await checkHealth(BASE, fakeFetch(200, { status: "degraded" })), "degraded");
   assert.equal(await checkHealth(BASE, fakeFetch(503, { status: "fail" })), "degraded");
+  assert.equal(await checkHealth(BASE, fakeFetch(503, { status: "draining" })), "restarting");
   assert.equal(await checkHealth(BASE, fakeFetch(530, {})), "offline");
   assert.equal(await checkHealth(BASE, down), "offline");
   assert.equal(await checkHealth(BASE, hang, 20), "offline");

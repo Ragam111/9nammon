@@ -10,7 +10,7 @@ test("every health state has a Thai label and a tone", () => {
   assert.equal(healthLine("offline", true).tone, "bad");
   assert.equal(healthLine("unknown", true).tone, "warn");
   assert.equal(healthLine("online", false).tone, "muted"); // no base configured wins
-  for (const h of ["checking", "online", "degraded", "offline", "unknown"] as const)
+  for (const h of ["checking", "online", "degraded", "restarting", "offline", "unknown"] as const)
     assert.match(healthLine(h, true).label, thai);
 });
 
@@ -29,6 +29,8 @@ test("chat errors are Thai and say when quota was not used", async () => {
   assert.equal(chatErrorText({ kind: "ok", reply: "", model: "", remaining: 1 }), null);
   assert.equal(chatErrorText({ kind: "invalid" }), null);
   assert.match(chatErrorText({ kind: "busy" }) ?? "", /ไม่นับโควตา/);
+  assert.match(chatErrorText({ kind: "restarting", retryAfter: 10 }) ?? "", /กำลังรีสตาร์ต.*รอ 10 วินาที/);
+  assert.equal(healthLine("restarting", true).label, "กำลังรีสตาร์ต…");
   assert.match(chatErrorText({ kind: "rateLimited", retryAfter: 4 }) ?? "", /รอ 4 วินาที/);
   assert.match(chatErrorText({ kind: "quota", quota: null }) ?? "", thai);
   assert.match(chatErrorText({ kind: "modelNotAllowed", models: ["a"] }) ?? "", /\(a\)/);

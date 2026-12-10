@@ -31,6 +31,12 @@ export function healthLine(h: NodeHealth | "checking", configured: boolean): Sta
         label: "ทำงานไม่เต็มที่",
         detail: "เกตเวย์ตอบอยู่ แต่บางส่วน (เช่น โมเดล) ยังไม่พร้อม คำขออาจช้าหรือล้มเหลว",
       };
+    case "restarting":
+      return {
+        tone: "warn",
+        label: "กำลังรีสตาร์ต…",
+        detail: "เครื่อง LCA กำลังรีสตาร์ต (Restarting…) จะกลับมาในไม่ช้า ลองใหม่อีกครู่",
+      };
     case "offline":
       return {
         tone: "bad",
@@ -82,6 +88,8 @@ export function chatErrorText(r: ChatResult): string | null {
       return `ส่งถี่เกินไป รอ ${r.retryAfter} วินาทีแล้วลองใหม่ ครั้งนี้ไม่นับโควตา`;
     case "busy":
       return "เครื่องกำลังตอบคนอื่นอยู่ ลองส่งใหม่อีกครู่ ครั้งนี้ไม่นับโควตา";
+    case "restarting":
+      return `เครื่อง LCA กำลังรีสตาร์ต… (Restarting…) รอ ${r.retryAfter} วินาทีแล้วลองใหม่ ครั้งนี้ไม่นับโควตา`;
     case "model":
       return `โมเดล ${r.model || ""} ไม่ตอบ อาจกำลังโหลด หมดเวลา หรือยังไม่ได้ติดตั้ง ครั้งนี้ไม่นับโควตา`;
     case "modelNotAllowed":
