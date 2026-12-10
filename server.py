@@ -24,6 +24,7 @@ import secrets
 import socket
 import sqlite3
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
@@ -493,7 +494,43 @@ def make_handler(project_root: Path, auth_token: Optional[str],
         def send_response(self, code, message=None):
             # จำว่าส่ง header ไปแล้วหรือยัง — handler ชั้นนอกจะได้รู้ว่ายังตอบ 500 JSON ได้ไหม
             self._headers_sent = True
+            self._drain_unread_body()
             super().send_response(code, message)
+
+        # body ที่ไม่ได้อ่าน (ตอบ 401/403/429/503 ก่อนอ่าน body) ต้องอ่านทิ้งก่อนตอบ:
+        # Windows ปิด socket ที่ยังมี byte ค้างด้วย RST → client ได้ ConnectionResetError
+        # แทนคำตอบ (แบบเดียวกับ _drain ของ gateway). ใหญ่กว่านี้ = ไม่รอ ปิดตามเดิม
+        DRAIN_MAX_BYTES = 2 * 1024 * 1024
+        DRAIN_DEADLINE_S = 2.0
+
+        def _drain_unread_body(self) -> None:
+            if getattr(self, "_body_consumed", False):
+                return
+            self._body_consumed = True
+            try:
+                length = int(self.headers.get("Content-Length", 0) or 0)
+            except (AttributeError, TypeError, ValueError):
+                return
+            if length <= 0 or length > self.DRAIN_MAX_BYTES:
+                return
+            deadline = time.monotonic() + self.DRAIN_DEADLINE_S
+            try:
+                while length > 0:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        return
+                    self.connection.settimeout(min(left, self.timeout))
+                    chunk = self.rfile.read1(min(length, 65536))
+                    if not chunk:
+                        return
+                    length -= len(chunk)
+            except OSError:
+                return
+            finally:
+                try:
+                    self.connection.settimeout(self.timeout)
+                except OSError:
+                    pass
 
         def _fail_last_resort(self, exc: BaseException) -> None:
             """ข้อผิดพลาดที่ไม่มีใครดัก: เดิม socket ถูกปิดเงียบ ๆ = curl error 52 "Empty reply".
@@ -575,9 +612,11 @@ def make_handler(project_root: Path, auth_token: Optional[str],
         def _read_json_body(self) -> dict:
             length = int(self.headers.get("Content-Length", 0) or 0)
             if length <= 0:
+                self._body_consumed = True
                 return {}
             if length > self.MAX_BODY_BYTES:
                 raise ValueError(f"request body ใหญ่เกิน {self.MAX_BODY_BYTES} bytes")
+            self._body_consumed = True
             raw = self.rfile.read(length)
             data = json.loads(raw.decode("utf-8"))
             # route ทั้งหมดที่ใช้ helper นี้อ่าน field ด้วย .get() → ต้องเป็น object เท่านั้น
