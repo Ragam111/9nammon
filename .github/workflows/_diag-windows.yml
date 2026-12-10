@@ -1,0 +1,21 @@
+# TEMPORARY diagnostic for the intermittent Windows test timeouts. Removed before merge.
+name: diag-windows
+on:
+  push:
+    branches: ['claude/confident-clarke-afdd62']
+jobs:
+  diag:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt
+      - name: Time first request on fresh servers
+        run: python scripts/_diag_first_request.py 300 | Select-String -NotMatch '^\[server\]'
