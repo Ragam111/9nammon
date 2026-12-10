@@ -39,15 +39,6 @@ def fake_read(files):
     return read
 
 
-def http_ok(url):
-    assert url.startswith("http://127.0.0.1:"), url
-    return 200, '{"status": "ok"}'
-
-
-def http_down(url):
-    raise OSError("connection refused")
-
-
 MEM = "MemTotal:       5000000 kB\nMemFree:  100 kB\nMemAvailable:   3000000 kB\n"
 PS_LINES = "\n".join(json.dumps(r) for r in [
     {"Service": "core", "State": "running", "Health": "healthy"},
@@ -57,6 +48,7 @@ PS_LINES = "\n".join(json.dumps(r) for r in [
 OLLAMA = ("NAME                 ID      SIZE    MODIFIED\n"
           "qwen2.5-coder:1.5b   abc     986 MB  2 days ago\n"
           "lca-ai:latest        def     990 MB  1 day ago\n")
+GW_OK = '200\n{"status": "ok"}\n'
 ENV_EXAMPLE = (ROOT / "deploy" / "core" / ".env.example").read_text(encoding="utf-8")
 ENV_FULL = "".join(f"{n}=v\n" for n in doc.env_names(ENV_EXAMPLE)).replace(
     "TUNNEL_TOKEN=v", f"TUNNEL_TOKEN={SECRET}")
@@ -161,16 +153,56 @@ class DockerPodTests(unittest.TestCase):
 
 class GatewayTests(unittest.TestCase):
     def test_ok(self):
-        self.assertEqual(doc.check_gateway(http_ok)["status"], "ok")
+        self.assertEqual(doc.check_gateway(fake_run({"exec -T core": (0, GW_OK)}))["status"], "ok")
+
+    def test_probe_runs_inside_core(self):
+        calls = []
+        doc.check_gateway(lambda argv: calls.append(argv) or (0, GW_OK))
+        self.assertEqual(len(calls), 1)
+        argv = calls[0]
+        self.assertEqual(argv[:4], ["docker", "compose", "-f", doc.COMPOSE])
+        self.assertEqual(argv[4:9], ["exec", "-T", "core", "python", "-c"])
+        self.assertIn(doc.HEALTH_URL, argv[9])
+        compile(argv[9], "<probe>", "exec")  # the in-container probe is valid python
+
+    def test_probe_script_maps_answers(self):
+        import urllib.error
+        import urllib.request
+
+        def run_probe(urlopen):
+            out = io.StringIO()
+            with mock.patch.object(urllib.request, "urlopen", urlopen), mock.patch("sys.stdout", out):
+                try:
+                    exec(compile(doc.HEALTH_PROBE, "<probe>", "exec"), {})  # noqa: S102 - our own probe
+                except SystemExit as e:
+                    return e.code, out.getvalue()
+            return 0, out.getvalue()
+
+        resp = mock.MagicMock(status=200)
+        resp.read.return_value = b'{"status": "ok"}'
+        self.assertEqual(run_probe(lambda url, timeout: resp), (0, '200\n{"status": "ok"}\n'))
+        err = urllib.error.HTTPError(doc.HEALTH_URL, 503, "x", {}, io.BytesIO(b'{"status": "fail"}'))
+        self.assertEqual(run_probe(mock.Mock(side_effect=err))[1], '503\n{"status": "fail"}\n')
+        self.assertEqual(run_probe(mock.Mock(side_effect=ConnectionRefusedError()))[0], 3)
 
     def test_503_fails(self):
-        r = doc.check_gateway(lambda url: (503, '{"status": "fail"}'))
+        r = doc.check_gateway(fake_run({"exec -T core": (0, '503\n{"status": "fail"}\n')}))
         self.assertEqual(r["status"], "fail")
         self.assertIn("503", r["detail"])
 
-    def test_down(self):
-        self.assertEqual(doc.check_gateway(http_down)["status"], "fail")
-        self.assertEqual(doc.check_gateway(http_down, docker_ok=False)["status"], "skip")
+    def test_nothing_on_port_fails(self):
+        r = doc.check_gateway(fake_run({"exec -T core": (3, "")}))
+        self.assertEqual(r["status"], "fail")
+        self.assertIn("logs --tail 50 core", r["fix"])
+
+    def test_core_not_running_fails(self):
+        r = doc.check_gateway(fake_run({"exec -T core": (1, "")}))
+        self.assertEqual(r["status"], "fail")
+        self.assertIn("core", r["detail"])
+
+    def test_no_docker_skips(self):
+        self.assertEqual(doc.check_gateway(fake_run({}))["status"], "skip")
+        self.assertEqual(doc.check_gateway(fake_run({}), docker_ok=False)["status"], "skip")
 
     def test_loopback_only(self):
         self.assertTrue(doc.HEALTH_URL.startswith("http://127.0.0.1:8421/"))
@@ -315,7 +347,8 @@ class GovernorTests(unittest.TestCase):
 
 class MainTests(unittest.TestCase):
     TABLE = {"rev-parse": (0, "main\n"), "rev-list": (0, "0\n"), "docker info": (0, "27"),
-             " ps ": (0, PS_LINES), "ollama list": (0, OLLAMA), "crontab": (0, CRON + GOV_CRON)}
+             " ps ": (0, PS_LINES), "ollama list": (0, OLLAMA), "crontab": (0, CRON + GOV_CRON),
+             "exec -T core": (0, GW_OK)}
 
     def files(self, **extra):
         return fake_read({"/proc/meminfo": MEM, ".env.example": ENV_EXAMPLE, "core/.env": ENV_FULL,
@@ -323,7 +356,7 @@ class MainTests(unittest.TestCase):
 
     def test_all_ok_json(self):
         out = io.StringIO()
-        code = doc.main(["--json"], run=fake_run(self.TABLE), http_get=http_ok, read=self.files(),
+        code = doc.main(["--json"], run=fake_run(self.TABLE), read=self.files(),
                         out=out, platform="linux")
         self.assertEqual(code, 0)
         data = json.loads(out.getvalue())
@@ -334,7 +367,7 @@ class MainTests(unittest.TestCase):
 
     def test_failure_exit_1_and_text(self):
         out = io.StringIO()
-        code = doc.main([], run=fake_run({**self.TABLE, "docker info": (1, "")}), http_get=http_down,
+        code = doc.main([], run=fake_run({**self.TABLE, "docker info": (1, "")}),
                         read=self.files(), out=out, platform="linux")
         self.assertEqual(code, 1)
         text = out.getvalue()
@@ -344,7 +377,7 @@ class MainTests(unittest.TestCase):
 
     def test_nothing_installed_only_skips(self):
         out = io.StringIO()
-        code = doc.main(["--json"], run=fake_run({}), http_get=http_down, read=self.files(),
+        code = doc.main(["--json"], run=fake_run({}), read=self.files(),
                         out=out, platform="linux")
         data = json.loads(out.getvalue())
         self.assertEqual(code, 0)
