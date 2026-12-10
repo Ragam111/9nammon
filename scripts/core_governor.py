@@ -383,12 +383,15 @@ def busy_excluding(busy: float, own: float | None, cap: float, min_other: float 
     cap: their cap share. Normalising keeps the scale 0-100, so with Ollama at a 2-of-4 CPU cap
     the others can still read 100% busy. The room is never smaller than 100 - cap, so an uncapped
     Ollama (a failed `docker update`, or --limit ...=4@0-3) cannot make a sliver of other work
-    read as 100%. Others below min_other (default one CPU) are returned unscaled, never hot.
+    read as 100%. Others below min_other are returned unscaled, never hot. The default is one CPU,
+    or half the room the cap leaves when that is smaller (a big cap, or a 2-CPU host).
     """
     own = cap if own is None else own
     other = max(0.0, busy - own)
     room = 100.0 - min(own, cap)
-    if room <= 0 or other < (100.0 / NCPU if min_other is None else min_other):
+    if min_other is None:
+        min_other = min(100.0 / NCPU, 0.5 * (100.0 - cap))
+    if room <= 0 or other < min_other:
         return round(other, 1)
     return round(min(100.0, 100.0 * other / room), 1)
 
@@ -400,6 +403,7 @@ class Docker:
         self.runner = runner
         self.ok = True
         self.error = ""
+        self.last_missing = False   # the last pause_state() failed because the container is gone
 
     def _run(self, *args: str, change: bool = True, timeout: float = 30) -> tuple[int, str]:
         cmd = ["docker", *args]
@@ -432,6 +436,8 @@ class Docker:
         started is State.StartedAt as Unix time (None when missing or unparsable).
         """
         code, out = self._run("inspect", "--format", "{{json .State}}", name, change=False, timeout=PROBE_TIMEOUT_S)
+        low = out.lower()
+        self.last_missing = code != 0 and ("no such" in low or "not found" in low)
         if code != 0:
             return None
         try:
@@ -488,7 +494,9 @@ class Docker:
         return self._run("pause", name)[0] == 0
 
     def unpause(self, name: str) -> bool:
-        return self._run("unpause", name)[0] == 0
+        """True when it is unpaused now, including "is not paused" (someone else already did it)."""
+        code, out = self._run("unpause", name)
+        return code == 0 or "is not paused" in out.lower()
 
 
 def clamp_cpuset(spec: str) -> str:
@@ -533,6 +541,8 @@ def watch(policy: Policy, docker: Docker, limits: dict, pausable: tuple[str, ...
     st = State()
     capped: dict[str, str] = {}
     paused_by_me: dict[str, str] = {}   # name -> container id, also kept in paused_file
+    by_id: set[str] = set()             # names from an earlier watch's record: unpause by container id
+    unpause_failed: set[str] = set()    # names whose failed unpause was logged (retried every sample)
     blocked: dict[str, str] = {}        # last reason key logged per container, so each is logged once
     probe_at: dict[str, float] = {}     # clock() before which a blocked container is not probed again
     recovered = paused_file is None
@@ -571,19 +581,30 @@ def watch(policy: Policy, docker: Docker, limits: dict, pausable: tuple[str, ...
                 capped.clear()  # the daemon may have restarted: cheap and idempotent to cap again
             if not recovered:
                 # A watch killed while it held a pause (SIGKILL, WSL shutdown) left its record here.
-                keep: dict[str, str] = {}
                 for name, cid in sorted(read_paused(paused_file).items()):
                     info = docker.pause_state(cid)
-                    if info is None:
-                        keep[name] = cid      # cannot tell: try again at the next start
-                    elif info.get("paused"):
-                        if docker.unpause(cid):
+                    if info is None and getattr(docker, "last_missing", False):
+                        log(f"dropped {name} ({cid}) from the paused record: the container is gone")
+                    elif info is None or info.get("paused"):
+                        if info is not None and docker.unpause(cid):
                             log(f"unpaused {name} ({cid}): paused by an earlier watch that did not exit cleanly")
-                        else:
-                            keep[name] = cid
-                            log(f"could not unpause {name} ({cid}), left paused by an earlier watch")
-                write_paused(paused_file, keep)
+                        else:   # cannot tell, or the unpause failed: retried below every sample
+                            paused_by_me[name] = cid
+                            by_id.add(name)
+                write_paused(paused_file, paused_by_me)
                 recovered = True
+            if paused_by_me and not st.paused:
+                # unpauses that failed earlier (resume, or an earlier watch's record): retry each sample
+                for name in sorted(paused_by_me):
+                    if docker.unpause(paused_by_me[name] if name in by_id else name):
+                        log(f"unpaused {name}" + (" after a failed try" if name in unpause_failed else ""))
+                        del paused_by_me[name]
+                        by_id.discard(name)
+                        unpause_failed.discard(name)
+                    elif name not in unpause_failed:
+                        log(f"could not unpause {name}; retrying every {interval:g}s")
+                        unpause_failed.add(name)
+                write_paused(paused_file, paused_by_me)
             for name, (cpus, cpuset) in limits.items():
                 cid = running.get(name)
                 if cid and capped.get(name) != cid and docker.limit(name, cpus, cpuset):
@@ -608,8 +629,8 @@ def watch(policy: Policy, docker: Docker, limits: dict, pausable: tuple[str, ...
             if action == "pause":
                 paused_now = []
                 for name in live:
-                    if now < probe_at.get(name, now):
-                        continue
+                    if name in paused_by_me or now < probe_at.get(name, now):
+                        continue      # ours and still paused (a failed unpause is retried above)
                     info = docker.pause_state(name)
                     key, why = pause_blocker(info, docker.processes(name), wall(), policy.start_grace_s)
                     if key:
@@ -629,12 +650,15 @@ def watch(policy: Policy, docker: Docker, limits: dict, pausable: tuple[str, ...
                 else:
                     st.paused = False  # nothing was paused: stay hot and look again next sample
             elif action == "resume":
-                done = [n for n in sorted(paused_by_me) if docker.unpause(n)]
+                done = [n for n in sorted(paused_by_me) if docker.unpause(paused_by_me[n] if n in by_id else n)]
                 log(f"RESUME {', '.join(done) or '(nothing)'}: load {load:.2f}, busy {busy}%")
                 for name in done:
                     del paused_by_me[name]
+                    by_id.discard(name)
                 for name in sorted(paused_by_me):
-                    log(f"could not unpause {name}; will try again at the next resume or on exit")
+                    if name not in unpause_failed:
+                        log(f"could not unpause {name}; retrying every {interval:g}s")
+                        unpause_failed.add(name)
                 write_paused(paused_file, paused_by_me)
             if once:
                 break
@@ -642,7 +666,7 @@ def watch(policy: Policy, docker: Docker, limits: dict, pausable: tuple[str, ...
     finally:
         if paused_by_me:
             for name in sorted(paused_by_me):
-                if docker.unpause(name):
+                if docker.unpause(paused_by_me[name] if name in by_id else name):
                     log(f"unpaused {name} on exit")
                     del paused_by_me[name]
                 else:
