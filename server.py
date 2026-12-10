@@ -367,7 +367,7 @@ def make_handler(project_root: Path, auth_token: Optional[str],
     # create lca.db and stats.db now, like the gateway does at start: creating a file inside
     # a request can stall for seconds on Windows (antivirus scan of a new file in %TEMP%),
     # and the first request then times out. A failure here is not fatal; requests retry lazily.
-    for _init in (org_store.init_storage, stats_store.init):
+    for _init in (org_store.init_storage, stats_store.init, history_store.init):
         try:
             _init(project_root)
         except Exception as e:  # pragma: no cover - disk full, corrupt file, permissions
