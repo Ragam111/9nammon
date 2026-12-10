@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 
+from app import stats_store
 from app.stats_store import get_stats, record
 
 
@@ -233,6 +234,64 @@ class TestGetStatsReturnType(_TmpPathMixin):
 
     def test_by_endpoint_is_list(self):
         self.assertIsInstance(get_stats(self.tmp_path)["by_endpoint"], list)
+
+
+# ---------------------------------------------------------------------------
+# Windows CI: no file churn per reply, never a leaked handle
+# ---------------------------------------------------------------------------
+
+
+class TestNoChurnNoLeak(_TmpPathMixin):
+    def test_reply_after_the_first_creates_no_file(self):
+        # creating a file in %TEMP% can stall for seconds on the Windows runner; record() runs
+        # inside every reply, so only the first may create files (stats.db and its WAL)
+        record(self.tmp_path, "/api/a", 200)
+        before = sorted(p.name for p in self.tmp_path.iterdir())
+        created = []
+        orig = stats_store._open
+
+        def watch(db):
+            conn = orig(db)
+            created.extend(set(p.name for p in self.tmp_path.iterdir()) - set(before))
+            return conn
+        stats_store._open = watch
+        try:
+            for i in range(5):
+                record(self.tmp_path, f"/api/{i}", 200)
+        finally:
+            stats_store._open = orig
+        self.assertEqual(created, [])
+        self.assertEqual(sorted(p.name for p in self.tmp_path.iterdir()), before)
+        self.assertEqual(get_stats(self.tmp_path)["total_requests"], 6)
+
+    def test_connection_closed_when_insert_fails(self):
+        # an open handle keeps stats.db locked on Windows: tempdir cleanup fails with WinError 32
+        closed = []
+        orig = stats_store._open
+
+        class Spy:
+            def __init__(self, conn):
+                self.conn = conn
+
+            def execute(self, sql, *a):
+                if sql.startswith("INSERT"):
+                    raise RuntimeError("boom")
+                return self.conn.execute(sql, *a)
+
+            def close(self):
+                closed.append(True)
+                self.conn.close()
+        stats_store._open = lambda db: Spy(orig(db))
+        try:
+            record(self.tmp_path, "/api/a", 200)  # must not raise
+        finally:
+            stats_store._open = orig
+        self.assertEqual(closed, [True])
+
+    def test_init_creates_db_before_any_request(self):
+        stats_store.init(self.tmp_path)
+        self.assertTrue((self.tmp_path / "stats.db").exists())
+        self.assertEqual(get_stats(self.tmp_path)["total_requests"], 0)
 
 
 if __name__ == "__main__":

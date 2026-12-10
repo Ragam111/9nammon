@@ -82,6 +82,7 @@ python3 scripts/doctor.py --json     # one JSON object
 | `[WARN] memory: ... WSL is not capped at 5 GB` | Copy `deploy\core\wslconfig.example` to `%UserProfile%\.wslconfig`, then `wsl --shutdown` |
 | `[FAIL] docker: the Docker daemon does not answer` | Start Docker Desktop (or `sudo service docker start` in WSL) |
 | `[FAIL] pod containers: ...` | `bash scripts/deploy_core.sh` (logs: `docker compose -f deploy/core/compose.yml logs --tail 50 core`) |
+| `[FAIL] gateway /healthz: could not run the check inside the core container` | The gateway listens on 127.0.0.1:8421 inside `core` only, so doctor checks it with `docker compose exec -T core python ...`. `docker compose -f deploy/core/compose.yml ps core`, then `bash scripts/deploy_core.sh` |
 | `[FAIL] gateway /healthz: HTTP 503` | `docker compose -f deploy/core/compose.yml logs --tail 50 core`, then `bash scripts/watchdog_core.sh` |
 | `[WARN] ollama models: ... too big for this 8 GB host` | `docker compose -f deploy/core/compose.yml exec -T ollama ollama rm <model>` |
 | `[WARN] data/models.json: ... invalid` | `python3 scripts/model_refresh.py rollback --apply` |
@@ -357,6 +358,54 @@ python3 scripts/model_refresh.py rollback --name lca-tech --apply     # or: off 
 ```
 
 Each gets its own `<name>:latest` tag and entry under `"suite"` in `models.json`; `--default` on one clears it on the others. Ollama keeps one model in RAM at a time (`OLLAMA_MAX_LOADED_MODELS=1`, already in `compose.yml`) and the gateway answers one chat at a time (`LCA_CHAT_CONCURRENCY`, default 1: keep it at 1 on the i3), so a switch between suite models costs a reload, not more RAM. A chat for a suite name that is not released, a model that does not fit free RAM, or a fine-tune that fails at once gets the default (or `qwen2.5-coder:0.5b` when RAM is short) and the reply says so (`requested_model`, `model_fallback`). Any other model outside the list (7b and larger included) is still refused with 400 `model_not_allowed`. Training on a rented GPU: `training/vastai/README.md`.
+
+### Recovery: Ollama unhealthy, then load `lca-ai` from a local GGUF
+
+For the HP 14-bs043tx (WSL2 capped at 5 GB, `OLLAMA_MEM_LIMIT=3g`, CPU only, governor running).
+In WSL, from `~/9nammon-git`. Never pull `qwen2.5-coder:7b` or bigger here.
+
+```bash
+cd ~/9nammon-git
+DC="docker compose -f deploy/core/compose.yml --profile ollama"
+
+# 1. Look: state/health, last logs, health log, paused?, memory
+$DC ps --all
+$DC logs --tail 80 ollama
+docker inspect -f '{{.State.Status}} paused={{.State.Paused}} oom={{.State.OOMKilled}} restarts={{.RestartCount}}' lca-core-ollama-1
+docker inspect -f '{{range .State.Health.Log}}{{.End}} exit={{.ExitCode}} {{.Output}}{{end}}' lca-core-ollama-1
+cat "${XDG_STATE_HOME:-$HOME/.local/state}/lca/core-governor.paused" 2>/dev/null; tail -n 20 ~/lca-governor.log
+free -m; docker stats --no-stream
+
+# 2. Paused by the governor and it is not running (or the record is stale): unpause it
+docker unpause lca-core-ollama-1
+
+# 3. Restart Ollama only (it shares core's network namespace; recreate re-joins it)
+$DC up -d --no-deps --force-recreate ollama
+watch -n 10 "$DC ps ollama"        # wait for (healthy); the i3 can take a few minutes; Ctrl+C
+# If core itself is unhealthy too: bash scripts/watchdog_core.sh   (or bash scripts/deploy_core.sh)
+
+# 4. Stock models present? (the release step reads the base model's chat template)
+$DC exec -T ollama ollama list
+$DC exec -T ollama ollama pull qwen2.5-coder:1.5b   # only if it is missing
+
+# 5. Release the GGUF as lca-ai:latest (dry run first, then --apply)
+python3 scripts/model_refresh.py check /mnt/d/ai_core/models/lca-coder-1.5b-q4_k_m.gguf --base qwen2.5-coder:1.5b
+python3 scripts/model_refresh.py release /mnt/d/ai_core/models/lca-coder-1.5b-q4_k_m.gguf --base qwen2.5-coder:1.5b
+python3 scripts/model_refresh.py release /mnt/d/ai_core/models/lca-coder-1.5b-q4_k_m.gguf --base qwen2.5-coder:1.5b --apply
+
+# 6. Verify
+$DC exec -T ollama ollama list                       # lca-ai:latest and lca-ai:<date>-<sha8>
+$DC exec -T ollama ollama run lca-ai:latest "Write a Python hello world in one line."
+cat deploy/core/data/models.json
+python3 scripts/doctor.py
+```
+
+`model_refresh.py release` copies the GGUF into the container's model volume
+(`/root/.ollama/lca-import`), builds the Modelfile (`FROM` that copy plus the base model's
+`TEMPLATE`/`PARAMETER` lines), runs `ollama create`, smoke-tests it, points `lca-ai:latest` at
+it and writes `deploy/core/data/models.json`, which is what makes the gateway offer LCA AI. A
+bare `ollama create lca-ai -f Modelfile` creates the same tag but no `models.json`, so the
+gateway does not list it. The governor does not pause Ollama while `ollama create` runs.
 
 ### Customer model kit
 

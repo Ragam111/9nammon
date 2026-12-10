@@ -9,7 +9,7 @@ Run it from Windows (PowerShell: `python scripts\\doctor.py`) or inside WSL; che
 is not there (docker, crontab, ...) say "skip". Standard library only, installs nothing, needs
 no admin rights and changes nothing: no docker restart or pull, no file writes.
 
-Checks: git checkout, memory, docker daemon, pod containers, gateway /healthz on 127.0.0.1,
+Checks: git checkout, memory, docker daemon, pod containers, gateway /healthz (inside core),
 Ollama models in the pod, data/models.json (LCA AI), deploy/core/.env names, cron jobs,
 core governor (scheduled at boot and/or running).
 It never prints a secret: deploy/core/.env is read only to see which NAMES are set.
@@ -27,8 +27,6 @@ import re
 import shutil
 import subprocess
 import sys
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -39,6 +37,22 @@ from app import trained_model  # noqa: E402
 COMPOSE = "deploy/core/compose.yml"
 DC = ["docker", "compose", "-f", COMPOSE]
 HEALTH_URL = "http://127.0.0.1:8421/healthz"
+# The gateway binds 127.0.0.1:8421 inside the core container (the pod publishes no ports), so
+# /healthz is probed from inside core with its own python, like compose.yml's healthcheck.
+# Prints "<status>\n<body>"; exit 3 when nothing answers on the port.
+HEALTH_PROBE = (
+    "import sys, urllib.error, urllib.request\n"
+    "try:\n"
+    f"    r = urllib.request.urlopen('{HEALTH_URL}', timeout=5)\n"
+    "    s, b = r.status, r.read(4096)\n"
+    "except urllib.error.HTTPError as e:\n"
+    "    s, b = e.code, e.read(4096)\n"
+    "except OSError:\n"
+    "    sys.exit(3)\n"
+    "print(s)\n"
+    "print(b.decode('utf-8', 'replace'))\n"
+)
+GATEWAY_EXEC = DC + ["exec", "-T", "core", "python", "-c", HEALTH_PROBE]
 GIB = 1024 ** 3
 WSL_CAP = 5 * GIB          # deploy/core/wslconfig.example
 FREE_MIN = 1 * GIB
@@ -77,15 +91,6 @@ def real_run(argv, timeout=20):
     except OSError:
         return 127, ""
     return p.returncode, p.stdout or ""
-
-
-def real_http_get(url, timeout=3):
-    """(HTTP status, body text). Raises OSError when nothing answers."""
-    try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:  # noqa: S310 — 127.0.0.1 only
-            return r.status, r.read(4096).decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        return e.code, e.read(4096).decode("utf-8", "replace")
 
 
 def real_read(path):
@@ -227,15 +232,21 @@ def check_pod(run, docker_ok=True):
     return res(name, OK, detail)
 
 
-def check_gateway(http_get, docker_ok=True):
+def check_gateway(run, docker_ok=True):
     name = "gateway /healthz"
-    try:
-        status, body = http_get(HEALTH_URL)
-    except (OSError, ValueError):
-        if not docker_ok:
-            return res(name, SKIP, f"nothing answers on {HEALTH_URL}; the pod needs Docker (see above)")
-        return res(name, FAIL, f"nothing answers on {HEALTH_URL}",
+    if not docker_ok:
+        return res(name, SKIP, "the gateway runs inside the core container; needs Docker (see above)")
+    code, out = run(GATEWAY_EXEC)
+    if code == 127:
+        return res(name, SKIP, "docker is not installed here (run this inside WSL for pod checks)")
+    if code == 3:
+        return res(name, FAIL, f"core is up but nothing answers on {HEALTH_URL} inside it",
                    f"docker compose -f {COMPOSE} logs --tail 50 core")
+    status_line, _, body = out.strip().partition("\n")
+    if code != 0 or not status_line.strip().isdigit():
+        return res(name, FAIL, "could not run the check inside the core container (is core running?)",
+                   f"docker compose -f {COMPOSE} ps core   then: bash scripts/deploy_core.sh")
+    status = int(status_line.strip())
     label = ""
     try:
         doc = json.loads(body)
@@ -401,14 +412,14 @@ def check_governor(run, read, environ=None):
 
 # ---------------------------------------------------------------- report
 
-def run_all(run=real_run, http_get=real_http_get, read=real_read, fetch=False,
+def run_all(run=real_run, read=real_read, fetch=False,
             platform=sys.platform, data_dir=ROOT / "deploy" / "core" / "data"):
     results = [check_git(run, fetch), check_memory(run, read, platform)]
     docker = check_docker(run)
     results.append(docker)
     docker_ok = docker["status"] == OK
     results.append(check_pod(run, docker_ok))
-    results.append(check_gateway(http_get, docker_ok))
+    results.append(check_gateway(run, docker_ok))
     results.append(check_models(run, docker_ok))
     results.append(check_trained_model(read, data_dir))
     results.append(check_env(read))
@@ -433,7 +444,7 @@ def render(results):
     return "\n".join(lines)
 
 
-def main(argv=None, run=real_run, http_get=real_http_get, read=real_read, out=None,
+def main(argv=None, run=real_run, read=real_read, out=None,
          platform=sys.platform):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     p.add_argument("--json", action="store_true", help="print one JSON object")
@@ -441,7 +452,7 @@ def main(argv=None, run=real_run, http_get=real_http_get, read=real_read, out=No
     p.add_argument("--data-dir", type=Path, default=ROOT / "deploy" / "core" / "data")
     a = p.parse_args(argv)
     out = out or sys.stdout
-    results = run_all(run, http_get, read, a.fetch, platform, a.data_dir)
+    results = run_all(run, read, a.fetch, platform, a.data_dir)
     if a.json:
         out.write(json.dumps(summary(results), ensure_ascii=False) + "\n")
     else:

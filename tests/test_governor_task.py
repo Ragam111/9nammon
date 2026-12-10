@@ -65,6 +65,12 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("-d Ubuntu --", XML.read_text(encoding="ascii"))
         self.assertNotRegex(self.ps, re.compile(r"-RunLevel\s+Highest|-Password|Set-ExecutionPolicy", re.I))
 
+    def test_trigger_delay_uses_item_method(self):
+        # $trigger["Delay", $ns] fails on Windows PowerShell 5.1; the namespaced lookup goes
+        # through XmlElement.Item(localName, namespaceURI) instead.
+        self.assertIn('$trigger.InsertBefore($tUser, $trigger.Item("Delay", $ns))', self.ps)
+        self.assertNotIn('$trigger["Delay"', self.ps)
+
 
 if __name__ == "__main__":
     unittest.main()
