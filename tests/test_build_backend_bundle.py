@@ -198,6 +198,24 @@ class RulesTest(unittest.TestCase):
             self.assertIsNone(bb.excluded_reason(p), p)
 
 
+class ImageCoverageTest(unittest.TestCase):
+    def test_every_copy_source_of_the_core_image_is_bundled(self):
+        """deploy/core/Dockerfile COPY sources must be in the bundle, or the unzipped folder cannot build."""
+        wanted = set(bb.REQUIRED_FILES) | set(bb.REQUIRED_DIRS)
+        sources = []
+        for line in (ROOT / "deploy" / "core" / "Dockerfile").read_text(encoding="utf-8").splitlines():
+            parts = line.split()
+            if parts[:1] == ["COPY"] and not any(p.startswith("--") for p in parts[1:]):
+                sources += parts[1:-1]
+        self.assertTrue(sources)
+        for src in sources:
+            covered = src in wanted or f"{src.rstrip('/')}/" in wanted or any(
+                src.startswith(d) for d in bb.REQUIRED_DIRS)
+            self.assertTrue(covered, f"{src} is COPY'd by deploy/core/Dockerfile but not bundled")
+        if HAVE_GIT:  # and the real tree has all of them, so `select` finds no missing path
+            self.assertEqual(bb.select(bb.tracked(ROOT))[2], [])
+
+
 class VerifyMalformedTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

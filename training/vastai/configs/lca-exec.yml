@@ -1,0 +1,51 @@
+# lca-exec: shell, git and tool commands: short, exact, one command per line
+# QLoRA on a rented GPU (Vast.ai), never on the LCA host. See training/vastai/README.md.
+# Base = Ollama's qwen2.5-coder:1.5b (the instruct model). Do not change it to a bigger one:
+# the host serves <= 1.5B Q4 only and scripts/model_refresh.py refuses anything else.
+base_model: Qwen/Qwen2.5-Coder-1.5B-Instruct
+model_type: AutoModelForCausalLM
+tokenizer_type: AutoTokenizer
+trust_remote_code: false
+
+load_in_4bit: true
+adapter: qlora
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.05
+lora_target_linear: true
+
+chat_template: qwen_25
+datasets:
+  - path: data/lca-exec.jsonl          # {"messages": [{"role": "user", ...}, {"role": "assistant", ...}]} per line
+    type: chat_template
+    field_messages: messages
+    message_property_mappings:
+      role: role
+      content: content
+    roles_to_train: ["assistant"]
+dataset_prepared_path: out/prepared/lca-exec
+val_set_size: 0.05
+output_dir: out/lca-exec
+
+sequence_len: 1024
+sample_packing: true
+pad_to_sequence_len: true
+
+micro_batch_size: 8
+gradient_accumulation_steps: 2
+num_epochs: 4
+optimizer: paged_adamw_8bit
+lr_scheduler: cosine
+learning_rate: 0.0002
+warmup_ratio: 0.05
+weight_decay: 0.0
+
+bf16: auto
+tf32: true
+gradient_checkpointing: true
+flash_attention: false
+logging_steps: 10
+evals_per_epoch: 2
+saves_per_epoch: 1
+save_total_limit: 2
+seed: 42

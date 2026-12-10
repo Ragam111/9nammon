@@ -39,7 +39,13 @@ What it does, per request:
    then chat runs L3 the quota and waits its turn in a queue served round robin across
    keys. The server has a fixed pool of ``LCA_MAX_WORKERS`` threads (default 32) plus a
    short queue; past that a caller gets an immediate 503. Only the small models
-   in ``CHAT_MODELS`` are accepted, with one context size and a bounded answer
+   in ``CHAT_MODELS`` (plus the operator's 1.5b/0.5b fine-tunes from ``data/models.json``:
+   LCA AI and the lca-tech / lca-pro / lca-core-reasoner / lca-exec suite) are offered.
+   Any other name (7b or larger included) is refused with 400 ``model_not_allowed``. A suite
+   name that is not released, a model that does not fit free RAM, or a fine-tune that
+   fails at once is answered by an offered fallback instead of an error; the reply
+   names the model that answered (``model``) and, when it differs, ``requested_model``
+   and ``model_fallback`` (not_offered | low_ram | model_failed). One context size and a bounded answer
    so a reply finishes inside Cloudflare's 100 s window. ``"stream": true`` in the chat body
    (opt-in) answers ``application/x-ndjson`` in HTTP/1.1 chunks after the same gates:
    ``{"delta"}`` lines, then one line with the usual reply fields plus ``usage`` and ``done``
@@ -118,7 +124,7 @@ REPO_ROOT = HERE if (HERE / "lca_gateway.py").exists() else HERE.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 import org_store  # noqa: E402
-from app import chat_context, chat_rag, db, dev_store, model_backend, trained_model, webauthn  # noqa: E402
+from app import chat_context, chat_rag, db, dev_store, model_backend, resource_budget, trained_model, webauthn  # noqa: E402
 from app.tier_params import validate_params  # noqa: E402
 from app.key_issuance import issue_signed  # noqa: E402
 from lca_core.access_gate import looks_like_access_key  # noqa: E402
@@ -182,6 +188,11 @@ PUBLIC_HEALTH_CACHE_S = 5.0
 CHAT_MODELS = ("qwen2.5-coder:1.5b", "qwen2.5-coder:0.5b")
 CHAT_NUM_CTX = 8192           # one size for every tier, so Ollama never reloads to resize
 CHAT_MAX_TOKENS = 600         # ~10 tok/s on the i3: the answer ends well before Cloudflare's 100 s
+# How long after its last answer a model counts as still loaded in Ollama (OLLAMA_KEEP_ALIVE 10m)
+LOADED_FOR_S = 600
+# A fine-tune that fails faster than this (not in Ollama, bad file) is retried once on the
+# default; a slow failure is not, so the answer still ends inside Cloudflare's 100 s.
+FAST_FAIL_S = 10.0
 STUCK_SLOT_S = 150            # a chat holding the slot longer than this is stuck (model timeout is 95 s)
 SOCKET_TIMEOUT_S = 30         # slow or half-open clients lose their thread after this
 # Graceful stop: in-flight requests get this long after SIGTERM/SIGINT. A chat ends inside
@@ -437,6 +448,9 @@ class Gateway:
         self.chat_models = CHAT_MODELS
         self.default_model = CHAT_MODELS[0]
         self.models_record = None             # validated data/models.json, for /api/whoami model_info
+        self.model_bases = {m: m for m in CHAT_MODELS}   # offered model -> stock base, for the RAM check
+        self.available_ram = resource_budget.available_ram   # tests pin it
+        self._loaded = (None, 0.0)            # (model, monotonic time) of the last answer
         self._models_stamp = None             # (mtime_ns, size) of data/models.json last loaded
         self.slot_started: dict = {}          # token -> monotonic start, for /healthz
         self.tunnel_metrics = (self.env.get("LCA_TUNNEL_METRICS") or "").strip()
@@ -489,6 +503,31 @@ class Gateway:
         record = trained_model.load(self.project_root) if stamp else None
         self.models_record = record
         self.chat_models, self.default_model = trained_model.chat_models(record, CHAT_MODELS)
+        self.model_bases = trained_model.bases(self.chat_models, record)
+
+    def pick_chat_model(self, requested) -> tuple[str | None, str | None, str | None]:
+        """(model to run, fallback reason or None, what the caller asked for): the name resolved
+        against the offered models (unreleased suite name -> default; anything else outside the
+        allowlist -> model None, refused), then the free-RAM check
+        (resource_budget, offered models only)."""
+        model, why = trained_model.resolve(requested, self.chat_models, self.default_model)
+        if model is None:   # outside the allowlist (e.g. 7b): refused, never a fallback
+            return None, None, requested
+        loaded, at = self._loaded
+        if loaded is not None and time.monotonic() - at > LOADED_FOR_S:
+            loaded = None
+        try:
+            avail = int(self.available_ram())
+        except Exception:  # noqa: BLE001 — unknown RAM means no RAM fallback, never an error
+            avail = 0
+        pick = resource_budget.pick_offered(model, self.model_bases, avail=avail, loaded=loaded)
+        asked = requested if why else model
+        if pick["model"] != model:
+            return pick["model"], "low_ram", asked
+        return model, why, asked
+
+    def answered_with(self, model: str) -> None:
+        self._loaded = (model, time.monotonic())
 
     def google_ready(self) -> bool:
         """All of client id, secret and an https callback URI on this gateway, plus a hub to return to."""
@@ -849,13 +888,15 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                 return self._json(400, {"error": params})
             params["num_ctx"] = CHAT_NUM_CTX
             params["max_tokens"] = min(params["max_tokens"], CHAT_MAX_TOKENS)
-            model = data.get("model")
-            if model in (None, "", "auto"):
-                model = gw.default_model
-            elif not isinstance(model, str) or len(model) > MAX_MODEL_NAME or not model.strip():
+            requested = data.get("model")
+            if requested not in (None, "") and (not isinstance(requested, str) or len(requested) > MAX_MODEL_NAME
+                                                or not requested.strip()):
                 return self._json(400, {"error": "bad model name"})
-            elif model not in gw.chat_models:
+            model, fallback, asked = gw.pick_chat_model(requested)
+            if model is None:   # not offered and not a suite name: refused as before (CLAUDE.md host limit)
                 return self._json(400, {"error": "model_not_allowed", "models": list(gw.chat_models)})
+            # Honest about who answered: set when the model that runs is not the one asked for.
+            served = {} if fallback is None else {"requested_model": asked, "model_fallback": fallback}
             key_id = ident.get("key_id")
             messages = [{"role": "system", "content": CHAT_SYSTEM_PROMPT}] + clean
             messages = chat_rag.augment(gw.project_root, ident, messages, params["num_ctx"])
@@ -891,12 +932,21 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             if data.get("stream") is True:   # opt-in NDJSON; the slot is held until the stream ends
                 try:
                     return self._chat_stream(ident, model, messages, params, options, fitted,
-                                             reservation, quota, remaining, refund)
+                                             reservation, quota, remaining, refund, served)
                 finally:
                     gw.slot_started.pop(token, None)
                     gw.chat_slots.release()
             try:
-                reply = gw.generate(gw.project_root, model, messages, params["num_ctx"], options)
+                started = time.monotonic()
+                try:
+                    reply = gw.generate(gw.project_root, model, messages, params["num_ctx"], options)
+                except Exception:  # noqa: BLE001 — a fine-tune missing from Ollama: once more on the default
+                    if not self._retry_on_default(model, started):
+                        raise
+                    served = {"requested_model": served.get("requested_model", model),
+                              "model_fallback": "model_failed"}
+                    model = gw.default_model
+                    reply = gw.generate(gw.project_root, model, messages, params["num_ctx"], options)
             except Exception as exc:  # noqa: BLE001 — any model failure is a clean 502, never a dropped socket
                 refund(f"model {type(exc).__name__}")
                 return self._json(502, {"error": "model_unavailable", "model": model})
@@ -906,6 +956,7 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             if not isinstance(reply, str):
                 refund("bad reply")
                 return self._json(502, {"error": "model_unavailable", "model": model})
+            gw.answered_with(model)
             if self._client_gone():
                 self.close_connection = True
                 return refund("caller hung up")
@@ -920,7 +971,7 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                     event_id, quota, credit = settled["event_id"], settled["quota"], settled.get("credit")
                 except Exception:  # noqa: BLE001 — metering must not break the answer
                     gw.audit.write("warn", "usage settle failed")
-            body = {"reply": reply, "model": model, "remaining": remaining,
+            body = {"reply": reply, "model": model, **served, "remaining": remaining,
                     "context": {"num_ctx": params["num_ctx"], "prompt_tokens": fitted["prompt_tokens"],
                                 "dropped_messages": fitted["dropped"],
                                 "shortened_messages": fitted["shortened"]}}
@@ -939,18 +990,36 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                     return gw.audit.write("warn", "chat not delivered (write failed); quota refunded")
                 return refund("write failed")
 
+        def _retry_on_default(self, model: str, started: float) -> bool:
+            """Retry a failed fine-tune once on the default: only an operator-released model (not a
+            stock one), only when the default is a different model, and only after a fast failure."""
+            return (model not in CHAT_MODELS and model != gw.default_model
+                    and time.monotonic() - started < FAST_FAIL_S)
+
         def _chat_stream(self, ident, model, messages, params, options, fitted,
-                         reservation, quota, remaining, refund):
+                         reservation, quota, remaining, refund, served=None):
             """``"stream": true``: every gate already passed and the slot is held by the caller.
             Writes ``application/x-ndjson`` in HTTP/1.1 chunks, one ``{"delta"}`` line per piece,
             then one final line with the non-stream reply's fields plus ``usage`` and ``done``.
             A model failure before the first piece is the normal 502 JSON; after it, a final
             ``{"error", "done"}`` line, and the reservation is released either way. A caller who
             hangs up stops the model; what was produced is settled (nothing produced: released)."""
+            served = dict(served or {})
+            started = time.monotonic()
             events = gw.stream_events(gw.project_root, model, messages, params["num_ctx"], options)
-            deadline = time.monotonic() + model_backend.OLLAMA_TIMEOUT_S
+            deadline = started + model_backend.OLLAMA_TIMEOUT_S
             try:
-                first = next(events)
+                try:
+                    first = next(events)
+                except Exception:  # noqa: BLE001 — nothing sent yet: a missing fine-tune retries on the default
+                    events.close()
+                    if not self._retry_on_default(model, started):
+                        raise
+                    served = {"requested_model": served.get("requested_model", model),
+                              "model_fallback": "model_failed"}
+                    model = gw.default_model
+                    events = gw.stream_events(gw.project_root, model, messages, params["num_ctx"], options)
+                    first = next(events)
             except Exception as exc:  # noqa: BLE001 — incl. StopIteration: nothing sent yet, a clean 502
                 events.close()
                 refund(f"model {type(exc).__name__}")
@@ -1009,6 +1078,7 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
                     pass
                 return None
             text = "".join(parts)
+            gw.answered_with(model)
             if gone:   # hung up mid-answer: charge the prompt and what was produced (estimated)
                 usage = {"prompt_tokens": fitted["prompt_tokens"],
                          "completion_tokens": chat_context.estimate_tokens(text)}
@@ -1024,7 +1094,7 @@ button{{padding:.6rem 1rem;font:inherit;background:#0e7490;color:#fff;border:0;b
             if gone:
                 gw.audit.write("warn", "chat stream: caller hung up; the produced part was settled")
                 return None
-            body = {"reply": text, "model": model, "remaining": remaining,
+            body = {"reply": text, "model": model, **served, "remaining": remaining,
                     "context": {"num_ctx": params["num_ctx"], "prompt_tokens": fitted["prompt_tokens"],
                                 "dropped_messages": fitted["dropped"],
                                 "shortened_messages": fitted["shortened"]},

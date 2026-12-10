@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { GoogleSignInPanel } from "../components/GoogleSignInPanel";
 import { activeAccount, saveAccount, signOutAccount } from "../lib/accounts";
 import { type Attachment, withAttachments } from "../lib/attach";
-import { type ChatMessage, checkKey, contextNote, type Identity, sendChatStream } from "../lib/coreApi";
+import { type ChatMessage, checkKey, contextNote, fallbackNote, type Identity, sendChatStream } from "../lib/coreApi";
 import { clearHandoff, PROMPT_CHIPS, peekHandoff } from "../lib/handoff";
 import { append, type Conversation, loadHistory, newConversation, saveHistory, upsert } from "../lib/history";
 import { clearKey, saveKey } from "../lib/keyStore";
@@ -194,7 +194,10 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
     if (result.kind === "ok") {
       setRemaining(result.remaining);
       if (result.quota) setQuota(result.quota);
-      setFitNote(contextNote(result.context));
+      // Honest about who answered: the node may have used another model than the one picked.
+      const info = status.kind === "connected" ? status.me.modelInfo : undefined;
+      const notes = [fallbackNote(result, (m) => modelName(m, info)), contextNote(result.context)].filter(Boolean);
+      setFitNote(notes.length ? notes.join(" · ") : null);
       const done = append(withUser, { role: "assistant", content: result.reply || "(ไม่มีคำตอบ)" });
       setCurrent(done);
       setHistory((h) => upsert(h, done));

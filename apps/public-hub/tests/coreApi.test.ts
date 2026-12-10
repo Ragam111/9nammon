@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CHAT_TIMEOUT_MS, checkHealth, checkKey, coreApiBase, looksLikeAccessKey, parseModelInfo, sendChat } from "../src/lib/coreApi.ts";
+import { CHAT_TIMEOUT_MS, checkHealth, checkKey, coreApiBase, fallbackNote, looksLikeAccessKey, parseModelInfo, sendChat } from "../src/lib/coreApi.ts";
 
 const KEY = `lca_f_${"A".repeat(40)}`;
 const BASE = "https://core.lcacode.com";
@@ -91,7 +91,7 @@ test("sendChat posts messages and maps errors", async () => {
   const seen: Request[] = [];
   const msgs = [{ role: "user" as const, content: "hi" }];
   const ok = await sendChat(BASE, KEY, msgs, fakeFetch(200, { reply: "yo", model: "m", remaining: 4 }, seen));
-  assert.deepEqual(ok, { kind: "ok", reply: "yo", model: "m", remaining: 4, quota: null, credit: null, context: null });
+  assert.deepEqual(ok, { kind: "ok", reply: "yo", model: "m", requestedModel: null, modelFallback: null, remaining: 4, quota: null, credit: null, context: null });
   assert.equal(seen[0].method, "POST");
   assert.deepEqual(await seen[0].json(), { messages: msgs });
   assert.deepEqual(await sendChat(BASE, KEY, msgs, fakeFetch(429, {})), { kind: "quota", quota: null });
@@ -172,6 +172,18 @@ test("sendChat sends a chosen model and maps model_not_allowed", async () => {
   assert.deepEqual(await seen[0].json(), { messages: msgs, model: "qwen2.5-coder:0.5b" });
   const r = await sendChat(BASE, KEY, msgs, fakeFetch(400, { error: "model_not_allowed", models: ["a"] }));
   assert.deepEqual(r, { kind: "modelNotAllowed", models: ["a"] });
+});
+
+test("sendChat reports which model answered when the node fell back", async () => {
+  const msgs = [{ role: "user" as const, content: "hi" }];
+  const body = { reply: "x", model: "qwen2.5-coder:1.5b", requested_model: "lca-pro", model_fallback: "not_offered" };
+  const r = await sendChat(BASE, KEY, msgs, fakeFetch(200, body), 1000, "lca-pro");
+  assert.equal(r.kind, "ok");
+  if (r.kind !== "ok") return;
+  assert.deepEqual([r.model, r.requestedModel, r.modelFallback], ["qwen2.5-coder:1.5b", "lca-pro", "not_offered"]);
+  assert.equal(fallbackNote(r), "ตอบโดย qwen2.5-coder:1.5b แทน lca-pro (เครื่องนี้ไม่มีโมเดลนั้น)");
+  const plain = await sendChat(BASE, KEY, msgs, fakeFetch(200, { reply: "x", model: "m", model_fallback: "bogus" }));
+  assert.ok(plain.kind === "ok" && plain.modelFallback === null && fallbackNote(plain) === null);
 });
 
 test("the chat deadline sits just past the gateway's own limits", () => {

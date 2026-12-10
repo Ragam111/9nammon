@@ -119,6 +119,40 @@ def pick_model(preferred: Optional[str] = None, avail: Optional[int] = None,
             "available_ram": avail, "fits": False}
 
 
+def pick_offered(requested: str, bases: dict, avail: Optional[int] = None,
+                 loaded: Optional[str] = None) -> dict:
+    """Free-RAM check for a chat model the gateway already offers (stock or a trained fine-tune).
+
+    ``bases`` maps each offered model to its stock base (``trained_model.bases``); the footprint
+    is the base's. Only offered models are ever returned, so this never picks a model the
+    host may not load. ``loaded`` is the model Ollama most likely holds now: with one model
+    loaded at a time (OLLAMA_MAX_LOADED_MODELS=1) its RAM comes back when another one loads,
+    and asking for it again needs no new RAM at all.
+    - RAM unknown, or the requested model fits -> the requested model (reason None)
+    - otherwise the biggest offered stock model that fits, else the smallest ("low_ram")
+    คืน {model, reason, available_ram, fits}
+    """
+    if avail is None:
+        avail = available_ram()
+    out = {"model": requested, "reason": None, "available_ram": avail, "fits": True}
+    if avail <= 0 or requested == loaded:
+        return out
+    credit = MODEL_FOOTPRINT.get(bases.get(loaded, ""), 0) if loaded in bases else 0
+    fp = MODEL_FOOTPRINT.get(bases.get(requested, ""))
+    if fp is None or fp + HEADROOM <= avail + credit:
+        return out
+    stock = sorted((m for m, b in bases.items() if m == b and b in MODEL_FOOTPRINT),
+                   key=lambda m: MODEL_FOOTPRINT[m], reverse=True)
+    for m in stock:
+        if MODEL_FOOTPRINT[m] + HEADROOM <= avail + credit:
+            if MODEL_FOOTPRINT[m] < fp:
+                return {"model": m, "reason": "low_ram", "available_ram": avail, "fits": True}
+            break
+    if stock and MODEL_FOOTPRINT[stock[-1]] < fp:
+        return {"model": stock[-1], "reason": "low_ram", "available_ram": avail, "fits": False}
+    return dict(out, fits=False)
+
+
 def pick_backend(project_root) -> dict:
     """เลือก compute backend จากผลวัดที่เก็บไว้ (config COMPUTE_*)
     default = cpu / ngl 0 — ตาม BENCHMARK_RESULTS.md (CPU ชนะ iGPU บนเครื่องสเปกต่ำ)

@@ -242,6 +242,17 @@ class TrainedModelTests(unittest.TestCase):
         bad = good.replace("qwen2.5-coder:1.5b", "qwen2.5-coder:7b")
         self.assertEqual(doc.check_trained_model(fake_read({"data/models.json": bad}), Path("d"))["status"], "warn")
 
+    def test_suite_only_file_and_dated_suite_tags(self):
+        suite = json.dumps({"v": 1, "suite": {"lca-exec": {"tag": "lca-exec:latest", "base": "qwen2.5-coder:0.5b",
+                                                           "sha256": SHA}}})
+        r = doc.check_trained_model(fake_read({"data/models.json": suite}), Path("d"))
+        self.assertEqual((r["status"], r["detail"]), ("ok", "lca-exec:latest on qwen2.5-coder:0.5b"))
+        # a dated tag whose sha8 ends in "7b" is a released fine-tune, not a 7B model
+        listing = "NAME ID SIZE MODIFIED\nqwen2.5-coder:1.5b x 1GB now\nlca-tech:20261210-0000007b x 1GB now\n"
+        r = doc.check_models(lambda cmd: (0, listing))
+        self.assertEqual(r["status"], "ok", r["detail"])
+        self.assertIn("lca-tech:20261210-0000007b", r["detail"])
+
 
 class EnvTests(unittest.TestCase):
     def read(self, env):

@@ -56,6 +56,7 @@ class Base(unittest.TestCase):
             self.calls.append({"model": model, "num_ctx": num_ctx, "options": options})
             return "ok"
         self.gw.generate = fake_generate
+        self.gw.available_ram = lambda: 0   # RAM unknown: no free-RAM fallback unless a test sets it
         self.server = app.build_server(self.gw, "127.0.0.1", 0)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()

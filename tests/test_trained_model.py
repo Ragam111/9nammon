@@ -57,7 +57,7 @@ class RecordTests(unittest.TestCase):
             self.assertIsNone(tm.load(d))
             f = tm.models_file(d)
             f.parent.mkdir(parents=True)
-            f.write_text(record() + " " * 5000)
+            f.write_text(record() + " " * (tm.MAX_FILE_BYTES + 1))
             self.assertIsNone(tm.load(d))
             f.write_text(record())
             self.assertEqual(tm.load(d)["sha256"], SHA)
