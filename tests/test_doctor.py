@@ -1,10 +1,14 @@
 """scripts/doctor.py with every command, HTTP call and file read faked (no docker, no network)."""
 
+import http.server
 import importlib.util
 import io
 import json
 import os
+import socket
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -232,6 +236,252 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(doc.check_models(fake_run({}), docker_ok=False)["status"], "skip")
 
 
+def fake_get(table):
+    """url -> (status, body); (None, "") (nothing answers) for any url not in the table."""
+    def get(url):
+        assert doc.loopback_url(url), url
+        return table.get(url, (None, ""))
+    return get
+
+
+TAGS = json.dumps({"models": [{"name": "qwen2.5-coder:1.5b"}, {"name": "lca-ai:latest"}]})
+SC_RUNNING = ("SERVICE_NAME: cloudflared\r\n        TYPE               : 10  WIN32_OWN_PROCESS\r\n"
+              "        STATE              : 4  RUNNING\r\n")
+SC_STOPPED = SC_RUNNING.replace("4  RUNNING", "1  STOPPED")
+NATIVE_OK = {doc.HEALTH_URL: (200, '{"status": "ok"}'), doc.OLLAMA_TAGS_URL: (200, TAGS),
+             doc.TUNNEL_READY_URL: (200, '{"status": 200, "readyConnections": 4}')}
+
+
+class NativeGatewayTests(unittest.TestCase):
+    def test_ok(self):
+        r = doc.check_native_gateway(fake_get(NATIVE_OK))
+        self.assertEqual(r["status"], "ok")
+        self.assertIn("status=ok", r["detail"])
+
+    def test_nothing_answers_fails_with_task_and_log(self):
+        r = doc.check_native_gateway(fake_get({}))
+        self.assertEqual(r["status"], "fail")
+        self.assertIn('Start-ScheduledTask -TaskName "LCA Core"', r["fix"])
+        self.assertIn(r"%USERPROFILE%\lca\core.log", r["fix"])
+
+    def test_draining_warns(self):
+        r = doc.check_native_gateway(fake_get({doc.HEALTH_URL: (503, '{"status": "draining", "in_flight": 1}')}))
+        self.assertEqual(r["status"], "warn")
+        self.assertIn("draining", r["detail"])
+
+    def test_503_fails(self):
+        r = doc.check_native_gateway(fake_get({doc.HEALTH_URL: (503, '{"status": "fail"}')}))
+        self.assertEqual(r["status"], "fail")
+        self.assertIn("503", r["detail"])
+        self.assertIn("LCA Core", r["fix"])
+
+    def test_200_without_ok_fails(self):
+        self.assertEqual(doc.check_native_gateway(fake_get({doc.HEALTH_URL: (200, "hi")}))["status"], "fail")
+        self.assertEqual(doc.check_native_gateway(fake_get({doc.HEALTH_URL: (200, '{"status": "x"}')}))["status"],
+                         "fail")
+
+    def test_200_degraded_warns_with_backend_and_store(self):
+        body = '{"status": "degraded", "model_backend": "down", "store": "ok"}'
+        r = doc.check_native_gateway(fake_get({doc.HEALTH_URL: (200, body)}))
+        self.assertEqual(r["status"], "warn")
+        self.assertIn("model_backend=down", r["detail"])
+        self.assertIn("store=ok", r["detail"])
+        self.assertIn("start Ollama", r["fix"])
+
+    def test_draining_only_on_503(self):
+        r = doc.check_native_gateway(fake_get({doc.HEALTH_URL: (500, '{"status": "draining"}')}))
+        self.assertEqual(r["status"], "fail")
+
+    def test_loopback_url_validation(self):
+        for url in (doc.HEALTH_URL, doc.OLLAMA_TAGS_URL, doc.TUNNEL_READY_URL, "http://127.0.0.1/x"):
+            self.assertTrue(doc.loopback_url(url), url)
+        for url in ("http://example.com/", "https://127.0.0.1:8421/", "http://127.0.0.1.evil.com:80/",
+                    "http://user:pw@127.0.0.1:8421/", "http://u@127.0.0.1/", "http://localhost:8421/",
+                    "http://0.0.0.0:8421/", "file:///etc/passwd", "http://127.0.0.1:99999/"):
+            self.assertFalse(doc.loopback_url(url), url)
+            with self.assertRaises(ValueError):
+                doc.real_get(url)
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    hits = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        _Handler.hits.append(self.path)
+        if self.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", "/target")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        code, body = (503, b'{"status": "draining"}') if self.path == "/busy" else (200, b'{"status": "ok"}')
+        if self.path == "/big":
+            body = b"x" * (doc.GET_MAX + 5000)
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class RealGetTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
+        cls.thread = threading.Thread(target=cls.srv.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def setUp(self):
+        _Handler.hits.clear()
+
+    def test_ok_and_503_body(self):
+        self.assertEqual(doc.real_get(self.base + "/healthz"), (200, '{"status": "ok"}'))
+        self.assertEqual(doc.real_get(self.base + "/busy"), (503, '{"status": "draining"}'))
+
+    def test_proxy_env_ignored(self):
+        env = {"http_proxy": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9",
+               "all_proxy": "http://127.0.0.1:9", "no_proxy": "", "NO_PROXY": ""}
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(doc.real_get(self.base + "/healthz")[0], 200)
+        self.assertEqual(_Handler.hits, ["/healthz"])
+
+    def test_redirect_refused(self):
+        status, _ = doc.real_get(self.base + "/redirect")
+        self.assertEqual(status, 302)
+        self.assertEqual(_Handler.hits, ["/redirect"])
+
+    def test_reads_at_most_64_kib(self):
+        status, body = doc.real_get(self.base + "/big")
+        self.assertEqual((status, len(body)), (200, doc.GET_MAX))
+
+    def test_timeout_applies(self):
+        silent = socket.socket()
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(1)  # accepts the connection in the backlog, never answers
+        try:
+            port = silent.getsockname()[1]
+            t = time.monotonic()
+            self.assertEqual(doc.real_get(f"http://127.0.0.1:{port}/", timeout=0.3), (None, ""))
+            self.assertLess(time.monotonic() - t, 5)
+        finally:
+            silent.close()
+
+    def test_garbage_answer_is_no_answer(self):
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+
+        def answer():
+            conn, _ = srv.accept()
+            conn.recv(4096)
+            conn.sendall(b"GARBAGE\r\n\r\n")
+            conn.close()
+        th = threading.Thread(target=answer, daemon=True)
+        th.start()
+        try:
+            self.assertEqual(doc.real_get(f"http://127.0.0.1:{srv.getsockname()[1]}/", timeout=5), (None, ""))
+        finally:
+            th.join(5)
+            srv.close()
+
+    def test_nothing_listening(self):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        self.assertEqual(doc.real_get(f"http://127.0.0.1:{port}/", timeout=2), (None, ""))
+
+
+class NativeModelTests(unittest.TestCase):
+    def test_ok_with_lca(self):
+        r = doc.check_native_models(fake_get(NATIVE_OK))
+        self.assertEqual(r["status"], "ok")
+        self.assertIn("lca-ai:latest", r["detail"])
+
+    def test_ollama_down_fails(self):
+        self.assertEqual(doc.check_native_models(fake_get({}))["status"], "fail")
+
+    def test_bad_answer_fails(self):
+        for answer in ((500, "oops"), (500, TAGS), (200, "not json"), (200, '{"x": 1}')):
+            r = doc.check_native_models(fake_get({doc.OLLAMA_TAGS_URL: answer}))
+            self.assertEqual(r["status"], "fail", answer)
+
+    def test_missing_default_model_fails(self):
+        tags = json.dumps({"models": [{"name": "qwen2.5-coder:0.5b"}]})
+        r = doc.check_native_models(fake_get({doc.OLLAMA_TAGS_URL: (200, tags)}))
+        self.assertEqual(r["status"], "fail")
+        self.assertEqual(r["fix"], "ollama pull qwen2.5-coder:1.5b")
+
+    def test_big_model_warns(self):
+        for big in ("qwen2.5-coder:7b", "llama3:70b-instruct"):
+            tags = json.dumps({"models": [{"name": "qwen2.5-coder:1.5b"}, {"name": big}]})
+            r = doc.check_native_models(fake_get({doc.OLLAMA_TAGS_URL: (200, tags)}))
+            self.assertEqual(r["status"], "warn")
+            self.assertEqual(r["fix"], f"ollama rm {big}")
+
+    def test_dated_fine_tune_is_not_big(self):
+        tags = json.dumps({"models": [{"name": "qwen2.5-coder:1.5b"}, {"name": "lca-tech:20261210-0000007b"}]})
+        self.assertEqual(doc.check_native_models(fake_get({doc.OLLAMA_TAGS_URL: (200, tags)}))["status"], "ok")
+
+
+class NativeTunnelTests(unittest.TestCase):
+    def test_skip_off_windows(self):
+        r = doc.check_native_tunnel(fake_run({"sc query": (0, SC_RUNNING)}), fake_get(NATIVE_OK), "linux")
+        self.assertEqual(r["status"], "skip")
+
+    def test_running_and_ready_ok(self):
+        calls = []
+        base = fake_run({"sc query": (0, SC_RUNNING)})
+        r = doc.check_native_tunnel(lambda argv: calls.append(argv) or base(argv), fake_get(NATIVE_OK), "win32")
+        self.assertEqual(r["status"], "ok")
+        self.assertEqual(calls, [["sc", "query", "cloudflared"]])
+
+    def test_stopped_or_missing_fails(self):
+        r = doc.check_native_tunnel(fake_run({"sc query": (0, SC_STOPPED)}), fake_get(NATIVE_OK), "win32")
+        self.assertEqual(r["status"], "fail")
+        self.assertIn("state 1", r["detail"])
+        self.assertIn("Start-Service cloudflared", r["fix"])
+        r = doc.check_native_tunnel(fake_run({"sc query": (1060, "FAILED 1060")}), fake_get(NATIVE_OK), "win32")
+        self.assertEqual(r["status"], "fail")
+
+    def test_nonzero_exit_with_running_text_fails(self):
+        r = doc.check_native_tunnel(fake_run({"sc query": (1, SC_RUNNING)}), fake_get(NATIVE_OK), "win32")
+        self.assertEqual(r["status"], "fail")
+        self.assertIn("exit 1", r["detail"])
+
+    def test_sc_timeout(self):
+        r = doc.check_native_tunnel(fake_run({"sc query": (124, "")}), fake_get(NATIVE_OK), "win32")
+        self.assertEqual(r["status"], "fail")
+        self.assertIn("sc timed out", r["detail"])
+
+    def test_localised_state_word_uses_the_number(self):
+        german = SC_RUNNING.replace("4  RUNNING", "4  WIRD_AUSGEFUEHRT")
+        self.assertEqual(doc.check_native_tunnel(fake_run({"sc query": (0, german)}), fake_get(NATIVE_OK),
+                                                 "win32")["status"], "ok")
+        french = ("NOM_SERVICE: cloudflared\r\n        TYPE               : 10  WIN32_OWN_PROCESS\r\n"
+                  "        \u00c9TAT              : 4  EN_COURS\r\n        WIN32_EXIT_CODE    : 0  (0x0)\r\n")
+        self.assertEqual(doc.sc_state(french), 4)
+        self.assertEqual(doc.sc_state(french.replace(": 4  EN_COURS", ": 1  ARR\u00caT\u00c9")), 1)
+        self.assertIsNone(doc.sc_state("FAILED 1060"))
+
+    def test_ready_not_200_fails_and_no_metrics_warns(self):
+        run = fake_run({"sc query": (0, SC_RUNNING)})
+        r = doc.check_native_tunnel(run, fake_get({doc.TUNNEL_READY_URL: (503, "{}")}), "win32")
+        self.assertEqual(r["status"], "fail")
+        self.assertEqual(doc.check_native_tunnel(run, fake_get({}), "win32")["status"], "warn")
+
+    def test_no_sc_skips(self):
+        self.assertEqual(doc.check_native_tunnel(fake_run({}), fake_get(NATIVE_OK), "win32")["status"], "skip")
+
+
 class TrainedModelTests(unittest.TestCase):
     def test_absent_valid_invalid(self):
         self.assertEqual(doc.check_trained_model(fake_read({}), Path("d"))["status"], "ok")
@@ -386,13 +636,47 @@ class MainTests(unittest.TestCase):
         self.assertIn("fix: start Docker Desktop", text)
         self.assertIn("[SKIP] pod containers", text)
 
-    def test_nothing_installed_only_skips(self):
+    def test_nothing_installed_off_windows_only_skips(self):
+        def get(url):
+            raise AssertionError("native probe off Windows")
         out = io.StringIO()
         code = doc.main(["--json"], run=fake_run({}), read=self.files(),
-                        out=out, platform="linux")
+                        out=out, platform="linux", get=get)
         data = json.loads(out.getvalue())
         self.assertEqual(code, 0)
         self.assertEqual(data["counts"]["fail"], 0)
+        rows = {c["check"]: c["status"] for c in data["checks"]}
+        for row in ("docker", "pod containers", "gateway /healthz", "ollama models"):
+            self.assertEqual(rows[row], "skip", row)
+
+    def test_no_docker_runs_native_checks(self):
+        out = io.StringIO()
+        code = doc.main(["--json"], run=fake_run({"sc query": (0, SC_RUNNING)}), read=self.files(),
+                        out=out, platform="win32", get=fake_get(NATIVE_OK))
+        data = json.loads(out.getvalue())
+        self.assertEqual(code, 0)
+        rows = {c["check"]: c["status"] for c in data["checks"]}
+        self.assertEqual(len(data["checks"]), 10)
+        self.assertEqual(rows["docker"], "skip")
+        self.assertEqual(rows["tunnel (cloudflared)"], "ok")
+        self.assertEqual(rows["gateway /healthz"], "ok")
+        self.assertEqual(rows["ollama models"], "ok")
+        self.assertNotIn("pod containers", rows)
+
+    def test_no_docker_and_nothing_answers_fails(self):
+        out = io.StringIO()
+        code = doc.main([], run=fake_run({"sc query": (0, SC_RUNNING)}), read=self.files(), out=out,
+                        platform="win32", get=fake_get({}))
+        self.assertEqual(code, 1)
+        self.assertIn('fix: Start-ScheduledTask -TaskName "LCA Core"', out.getvalue())
+
+    def test_docker_present_never_calls_get(self):
+        def get(url):
+            raise AssertionError("native probe with Docker present")
+        out = io.StringIO()
+        code = doc.main(["--json"], run=fake_run(self.TABLE), read=self.files(),
+                        out=out, platform="win32", get=get)
+        self.assertEqual(code, 0)
 
 
 if __name__ == "__main__":
