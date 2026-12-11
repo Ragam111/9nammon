@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { GoogleSignInPanel } from "../components/GoogleSignInPanel";
 import { activeAccount, saveAccount, signOutAccount } from "../lib/accounts";
 import { type Attachment, withAttachments } from "../lib/attach";
-import { type ChatMessage, checkKey, contextNote, type Identity, sendChatStream } from "../lib/coreApi";
+import { type ChatMessage, checkKey, contextNote, fallbackNote, type Identity, sendChatStream } from "../lib/coreApi";
 import { clearHandoff, PROMPT_CHIPS, peekHandoff } from "../lib/handoff";
 import { append, type Conversation, loadHistory, newConversation, saveHistory, upsert } from "../lib/history";
 import { clearKey, saveKey } from "../lib/keyStore";
@@ -18,12 +18,14 @@ import { Message } from "./workspace/Message";
 type Status =
   | { kind: "checking" }
   | { kind: "connected"; me: Identity }
+  | { kind: "restarting"; retryAfter: number }
   | { kind: "offline" }
   | { kind: "error"; message: string };
 
 const STATUS_TONE: Record<Status["kind"], BadgeTone> = {
   checking: "neutral",
   connected: "ok",
+  restarting: "warn",
   offline: "bad",
   error: "warn",
 };
@@ -31,6 +33,7 @@ const STATUS_TONE: Record<Status["kind"], BadgeTone> = {
 function statusLabel(s: Status): string {
   if (s.kind === "checking") return "กำลังตรวจ…";
   if (s.kind === "connected") return s.me.tier ? `เชื่อมต่อแล้ว · ${s.me.tier}` : "เชื่อมต่อแล้ว";
+  if (s.kind === "restarting") return "กำลังรีสตาร์ต…";
   if (s.kind === "offline") return "เครื่องออฟไลน์";
   return "มีปัญหา";
 }
@@ -87,7 +90,8 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
       } else if (r.kind === "invalid") {
         dropWebKey();
         setNotice("คีย์ Web Chat ของบัญชีนี้ใช้ไม่ได้แล้ว (ถูกเพิกถอนหรือหมดอายุ)");
-      } else if (r.kind === "offline") setStatus({ kind: "offline" });
+      } else if (r.kind === "restarting") setStatus({ kind: "restarting", retryAfter: r.retryAfter });
+      else if (r.kind === "offline") setStatus({ kind: "offline" });
       else if (r.kind === "unconfigured") setStatus({ kind: "error", message: "เว็บนี้ยังไม่ได้เชื่อมกับเครื่อง LCA" });
       else setStatus({ kind: "error", message: `เครื่องตอบกลับรหัส ${r.status}` });
     });
@@ -95,6 +99,13 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
       live = false;
     };
   }, [key, coreBase, recheck]);
+
+  // The node is restarting: check the key again once the gateway's retry_after has passed.
+  useEffect(() => {
+    if (status.kind !== "restarting") return;
+    const t = setTimeout(() => setRecheck((n) => n + 1), status.retryAfter * 1000);
+    return () => clearTimeout(t);
+  }, [status]);
 
   useEffect(() => clearHandoff(), []); // a reload must not prefill it again
   useEffect(() => {
@@ -183,7 +194,10 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
     if (result.kind === "ok") {
       setRemaining(result.remaining);
       if (result.quota) setQuota(result.quota);
-      setFitNote(contextNote(result.context));
+      // Honest about who answered: the node may have used another model than the one picked.
+      const info = status.kind === "connected" ? status.me.modelInfo : undefined;
+      const notes = [fallbackNote(result, (m) => modelName(m, info)), contextNote(result.context)].filter(Boolean);
+      setFitNote(notes.length ? notes.join(" · ") : null);
       const done = append(withUser, { role: "assistant", content: result.reply || "(ไม่มีคำตอบ)" });
       setCurrent(done);
       setHistory((h) => upsert(h, done));
@@ -196,6 +210,7 @@ export function Workspace({ coreBase, coreAppUrl }: Props) {
       return;
     }
     if (result.kind === "offline") setStatus({ kind: "offline" });
+    if (result.kind === "restarting") setStatus({ kind: "restarting", retryAfter: result.retryAfter });
     if (result.kind === "modelNotAllowed") setModel(null);
     if (result.kind === "quota" && result.quota) setQuota(result.quota);
     setChatError(chatErrorText(result) ?? "");

@@ -34,6 +34,17 @@ cooling_down() {
   [ $(( $(date +%s) - $(cat "$STAMP") )) -lt "$COOLDOWN_S" ]
 }
 mark() { [ "$DRY" = 1 ] || date +%s > "$STAMP"; }
+# Prints the "status" of core's /healthz JSON, also on a 503 (the healthcheck in compose.yml
+# uses the same URL); prints nothing when the body is not JSON.
+HEALTHZ_PY='import json, urllib.request, urllib.error
+try:
+    body = urllib.request.urlopen("http://127.0.0.1:8421/healthz", timeout=3).read()
+except urllib.error.HTTPError as e:
+    body = e.read()
+try:
+    print(json.loads(body).get("status") or "")
+except Exception:
+    print("")'
 
 CORE="$(docker compose ps -q core 2>/dev/null || true)"
 if [ -z "$CORE" ]; then
@@ -46,7 +57,7 @@ SIDECARS="$(docker compose config --services | grep -vx core || true)"   # tunne
 case "$STATE" in
   "running healthy")
     # Core is fine. Is the tunnel connected? (its metrics listener is in core's namespace)
-    if docker exec "$CORE" python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:20241/ready', timeout=3)" >/dev/null 2>&1; then
+    if timeout 20 docker exec "$CORE" python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:20241/ready', timeout=3)" >/dev/null 2>&1; then
       exit 0
     fi
     if cooling_down; then log "tunnel not ready; waiting for the cooldown"; exit 0; fi
@@ -59,6 +70,13 @@ case "$STATE" in
     ;;
   *)
     if cooling_down; then log "core is '$STATE'; waiting for the cooldown"; exit 0; fi
+    # A draining gateway (graceful stop, up to ~100 s) answers /healthz 503 {"status": "draining"}
+    # and looks unhealthy: leave it to finish. Probed from inside core like the healthcheck; if
+    # the probe fails (core not running, exec error) the body is empty and we restart as before.
+    HEALTH_STATUS="$(timeout 20 docker compose exec -T core python -c "$HEALTHZ_PY" 2>/dev/null || true)"
+    case "$HEALTH_STATUS" in
+      draining) log "core is '$STATE' but draining before a stop; skipping this round"; exit 0 ;;
+    esac
     log "core is '$STATE': restarting core, then re-joining the sidecars"
     run docker compose restart core
     # shellcheck disable=SC2086

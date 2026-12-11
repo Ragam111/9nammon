@@ -52,6 +52,15 @@ test("node offline shows as offline, not as an error page", async ({ page }) => 
   await expect(page.getByRole("region", { name: /รันบนเครื่องของคุณเอง/ }).getByText("ออฟไลน์")).toBeVisible();
 });
 
+test("node draining shows as restarting, not offline", async ({ page }) => {
+  await page.unrouteAll();
+  await fakeNetwork(page, { health: "draining" });
+  await page.goto("/#/");
+  const hero = page.getByRole("region", { name: /รันบนเครื่องของคุณเอง/ });
+  await expect(hero.getByText("กำลังรีสตาร์ต…")).toBeVisible();
+  await expect(hero.getByText("ออฟไลน์")).toHaveCount(0);
+});
+
 test("sign-in dialog: Google only, no Access Key box", async ({ page }) => {
   await page.goto("/#/");
   await page.getByRole("button", { name: "เข้าสู่ระบบ", exact: true }).first().click();

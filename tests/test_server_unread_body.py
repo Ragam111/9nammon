@@ -1,5 +1,6 @@
-"""A POST answered before its body is read (403 Origin, 401 no token, 404 PUT, 400 too big ...)
-must still be read off the socket before the server closes it.
+"""A POST answered before its body is read (403 Origin, 401 no token, 404 PUT ...)
+must still be read off the socket before the server closes it. Bodies over DRAIN_MAX_BYTES
+(such as a 400 too big) are deliberately not drained.
 
 Closing a TCP socket that has unread received bytes sends RST instead of FIN (Windows and
 Linux both). The client then sees ConnectionResetError / [WinError 10054] or 10053 where it

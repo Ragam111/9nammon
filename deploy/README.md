@@ -82,6 +82,7 @@ python3 scripts/doctor.py --json     # one JSON object
 | `[WARN] memory: ... WSL is not capped at 5 GB` | Copy `deploy\core\wslconfig.example` to `%UserProfile%\.wslconfig`, then `wsl --shutdown` |
 | `[FAIL] docker: the Docker daemon does not answer` | Start Docker Desktop (or `sudo service docker start` in WSL) |
 | `[FAIL] pod containers: ...` | `bash scripts/deploy_core.sh` (logs: `docker compose -f deploy/core/compose.yml logs --tail 50 core`) |
+| `[FAIL] gateway /healthz: could not run the check inside the core container` | The gateway listens on 127.0.0.1:8421 inside `core` only, so doctor checks it with `docker compose exec -T core python ...`. `docker compose -f deploy/core/compose.yml ps core`, then `bash scripts/deploy_core.sh` |
 | `[FAIL] gateway /healthz: HTTP 503` | `docker compose -f deploy/core/compose.yml logs --tail 50 core`, then `bash scripts/watchdog_core.sh` |
 | `[WARN] ollama models: ... too big for this 8 GB host` | `docker compose -f deploy/core/compose.yml exec -T ollama ollama rm <model>` |
 | `[WARN] data/models.json: ... invalid` | `python3 scripts/model_refresh.py rollback --apply` |
@@ -182,11 +183,24 @@ python3 scripts/core_governor.py watch             # leave it running; Ctrl+C un
   | tunnel | 0.25 CPU | 1 |
 
   Core 0 stays free for Windows, WSL and the Docker daemon.
-- **Pausing.** Every 5 s it reads the 1-minute load average and the CPU busy share.
-  - It runs `docker pause` on Ollama (the CPU stops; memory is kept) when either number stays high for 3 samples. "High" means load above 4 or more than 90% busy.
-  - It unpauses when load drops below 2.4 and busy below 60%, or after 120 s at most, followed by a 30 s cool-down.
+- **Pausing.** Every 5 s it reads the 1-minute load average and the CPU busy share. It takes Ollama's own CPU (from `docker stats`) out of the busy share, so Ollama's own work never pauses Ollama. Only load from other programs does.
+  - "Others busy" is how busy the CPU time that Ollama does not use is: (busy − Ollama) / (100 − the smaller of Ollama and its cap). With Ollama at its cap (1.5 of 4 CPUs), the other programs can still reach 100%. If Ollama runs over its cap (for example after a failed `docker update`), a little other work still reads as little. Less than one CPU of other work never counts as hot. On a host where the cap leaves less than two CPUs, the limit is half of what the cap leaves instead, so a large `--limit` or a 2-CPU host can still pause.
+  - It runs `docker pause` on Ollama (the CPU stops; memory is kept) after 3 hot samples in a row. "Hot" means others busy is above 90%, or the load is above 4 while others busy is above 60%. Load alone does not count, because the load average cannot be split per container.
+  - It unpauses when load drops below 2.4 and busy below 60%, or after 45 s at most. Either way, a 45 s cool-down follows before the next pause. 45 s stays well inside the gateway's 95 s model timeout.
   - It never pauses core or the tunnel, so `/healthz` keeps answering.
-- **Overrides.** Change the thresholds with `--high-load`, `--low-load`, `--high-busy`, `--low-busy`, `--sustain` and `--max-pause`. Change a cap with `--limit lca-core-ollama-1=1@3`. `reset` removes the caps.
+  - It never pauses Ollama in these cases:
+
+    | When | Why |
+    |---|---|
+    | Docker health is `starting` or `unhealthy`, or the state cannot be read | Such a container is already short of CPU: during a model load, `ollama list` can run past its 10 s healthcheck timeout. While it is paused, `docker compose exec` fails with "container is paused". When the governor is unsure, it does not pause. |
+    | It started less than 300 s ago (`--start-grace`) | Starting up and loading a model is Ollama's own load. |
+    | An `ollama pull` or `ollama create` runs in it, or `docker top` fails | A frozen pull stalls the download. `docker top` works while the container is paused, so no `exec` is needed. The governor sees only the `ollama pull` / `ollama create` commands. It does not see a pull started through the API (`/api/pull`) or the automatic pull of `ollama run`. |
+    | Someone else paused it | The governor leaves it alone and logs this once. It only unpauses what it paused itself. |
+
+    The log says `not pausing lca-core-ollama-1: <reason>` once for each new reason. A container that was not safe to pause is checked again after 30 s, or sooner when its start grace runs out. The checks (`docker inspect`, `top`, `stats`) give up after 10 s.
+  - It records what it paused in `${XDG_STATE_HOME:-~/.local/state}/lca/core-governor.paused`, next to the lock. If the governor is killed while Ollama is paused (SIGKILL, WSL shutdown), the next `watch` unpauses Ollama first, but only if Ollama is still paused, and logs `paused by an earlier watch`. A container that no longer exists is dropped from the record. If an unpause fails, or Docker does not answer, the governor tries again every sample until the unpause succeeds.
+  - Limits on Docker Desktop + WSL2: the container cgroups are in Docker's own WSL distro, not in Ubuntu, so the governor uses `docker stats --no-stream` instead. Its CPU% is divided by the CPU count, which is the same in both distros because they share one WSL2 VM. `docker stats` samples about 1 s, and the busy share covers the whole 5 s, so the split is approximate. The governor calls `docker stats` only when the host is more than 60% busy. If `docker stats` fails, the governor assumes Ollama uses its full cap (1.5 CPUs), which leans toward not pausing.
+- **Overrides.** Change the thresholds with `--high-load`, `--low-load`, `--high-busy`, `--low-busy`, `--sustain`, `--max-pause`, `--cooldown` and `--start-grace`. Change a cap with `--limit lca-core-ollama-1=1@3`. `reset` removes the caps.
 - **Running one heavy command throttled.** For example:
 
   ```bash
@@ -194,7 +208,7 @@ python3 scripts/core_governor.py watch             # leave it running; Ctrl+C un
   ```
 
   The command runs at nice 19 on cores 1–3 and is stopped (SIGSTOP) while the host is hot. This works only for processes on this machine. Work inside a container, such as `docker build` or `docker compose exec ollama ollama pull`, is guarded by `watch`. The governor refuses to pull any model other than `qwen2.5-coder:1.5b` or `0.5b`.
-- **Effect on chat.** With Ollama capped at 1.5 CPUs, replies are a little slower. A pause longer than the gateway's model timeout (95 s) ends that chat with a normal error.
+- **Effect on chat.** With Ollama capped at 1.5 CPUs, replies are a little slower. A pause slows a reply by 45 s at most. If you raise `--max-pause` above the gateway's model timeout (95 s), a long pause ends that chat with a normal error.
 
 #### Start the governor at boot
 
@@ -291,7 +305,7 @@ python3 scripts/lca_longrun.py status --job-dir ~/lr/bugs
   - `--retry-failed` puts failed chunks back in the queue. The merges above them are redone; the map answers are kept.
   - While RAM use is at or above `--ram-threshold` (default 85%), the job pauses.
   - `--allow-fallback` lets the job use `qwen2.5-coder:0.5b` when RAM stays short for 2 minutes, or when 1.5b does not fit at the start.
-  - `--nice` lowers the priority of the runner only. To keep Windows responsive, also run `core_governor.py watch`. A governor pause of up to 120 s stays well inside the 600 s call limit.
+  - `--nice` lowers the priority of the runner only. To keep Windows responsive, also run `core_governor.py watch`. A governor pause of up to 45 s stays well inside the 600 s call limit.
 - **Inputs.** The job skips the same files as the chat context: `.git`, `node_modules`, `.env`, keys, `*.db`, `*.log` and your `.lcaignore`. It also skips binary and empty files. To include a log, name the file itself with `--input`.
   - The default ignore list also skips `data/`, `config.json`, `connections.json`, `secrets.bin`, `org.json`, certificates and `id_rsa*`. To read those, copy what you need to another folder first. Never point a job at secrets.
   - The job plans the input once, on its first run. A file added after that is not read. A file that changes or is deleted after that makes its chunks fail ("changed after planning"). To read the new state of the input, start a new `--job-dir`.
@@ -333,6 +347,65 @@ Release your own fine-tuned model (a GGUF exported from `.venv_gpu`) to the pod'
 | The inbox file is the same as the current one | `unchanged`, nothing runs |
 | Something is wrong after release | `model_refresh.py rollback --apply` points `lca-ai:latest` back at the previous tag |
 | Take LCA AI off the chat list | `model_refresh.py off --apply`; the stock models stay |
+
+### Model suite (lca-tech, lca-pro, lca-core-reasoner, lca-exec)
+
+Four more fine-tunes of the same 1.5b base, released the same way with `--name`, each from its own inbox:
+
+```bash
+python3 scripts/model_refresh.py weekly --name lca-tech --inbox ~/lca-models/lca-tech --base qwen2.5-coder:1.5b --apply
+python3 scripts/model_refresh.py rollback --name lca-tech --apply     # or: off --name lca-tech --apply
+```
+
+Each gets its own `<name>:latest` tag and entry under `"suite"` in `models.json`; `--default` on one clears it on the others. Ollama keeps one model in RAM at a time (`OLLAMA_MAX_LOADED_MODELS=1`, already in `compose.yml`) and the gateway answers one chat at a time (`LCA_CHAT_CONCURRENCY`, default 1: keep it at 1 on the i3), so a switch between suite models costs a reload, not more RAM. A chat for a suite name that is not released, a model that does not fit free RAM, or a fine-tune that fails at once gets the default (or `qwen2.5-coder:0.5b` when RAM is short) and the reply says so (`requested_model`, `model_fallback`). Any other model outside the list (7b and larger included) is still refused with 400 `model_not_allowed`. Training on a rented GPU: `training/vastai/README.md`.
+
+### Recovery: Ollama unhealthy, then load `lca-ai` from a local GGUF
+
+For the HP 14-bs043tx (WSL2 capped at 5 GB, `OLLAMA_MEM_LIMIT=3g`, CPU only, governor running).
+In WSL, from `~/9nammon-git`. Never pull `qwen2.5-coder:7b` or bigger here.
+
+```bash
+cd ~/9nammon-git
+DC="docker compose -f deploy/core/compose.yml --profile ollama"
+
+# 1. Look: state/health, last logs, health log, paused?, memory
+$DC ps --all
+$DC logs --tail 80 ollama
+docker inspect -f '{{.State.Status}} paused={{.State.Paused}} oom={{.State.OOMKilled}} restarts={{.RestartCount}}' lca-core-ollama-1
+docker inspect -f '{{range .State.Health.Log}}{{.End}} exit={{.ExitCode}} {{.Output}}{{end}}' lca-core-ollama-1
+cat "${XDG_STATE_HOME:-$HOME/.local/state}/lca/core-governor.paused" 2>/dev/null; tail -n 20 ~/lca-governor.log
+free -m; docker stats --no-stream
+
+# 2. Paused by the governor and it is not running (or the record is stale): unpause it
+docker unpause lca-core-ollama-1
+
+# 3. Restart Ollama only (it shares core's network namespace; recreate re-joins it)
+$DC up -d --no-deps --force-recreate ollama
+watch -n 10 "$DC ps ollama"        # wait for (healthy); the i3 can take a few minutes; Ctrl+C
+# If core itself is unhealthy too: bash scripts/watchdog_core.sh   (or bash scripts/deploy_core.sh)
+
+# 4. Stock models present? (the release step reads the base model's chat template)
+$DC exec -T ollama ollama list
+$DC exec -T ollama ollama pull qwen2.5-coder:1.5b   # only if it is missing
+
+# 5. Release the GGUF as lca-ai:latest (dry run first, then --apply)
+python3 scripts/model_refresh.py check /mnt/d/ai_core/models/lca-coder-1.5b-q4_k_m.gguf --base qwen2.5-coder:1.5b
+python3 scripts/model_refresh.py release /mnt/d/ai_core/models/lca-coder-1.5b-q4_k_m.gguf --base qwen2.5-coder:1.5b
+python3 scripts/model_refresh.py release /mnt/d/ai_core/models/lca-coder-1.5b-q4_k_m.gguf --base qwen2.5-coder:1.5b --apply
+
+# 6. Verify
+$DC exec -T ollama ollama list                       # lca-ai:latest and lca-ai:<date>-<sha8>
+$DC exec -T ollama ollama run lca-ai:latest "Write a Python hello world in one line."
+cat deploy/core/data/models.json
+python3 scripts/doctor.py
+```
+
+`model_refresh.py release` copies the GGUF into the container's model volume
+(`/root/.ollama/lca-import`), builds the Modelfile (`FROM` that copy plus the base model's
+`TEMPLATE`/`PARAMETER` lines), runs `ollama create`, smoke-tests it, points `lca-ai:latest` at
+it and writes `deploy/core/data/models.json`, which is what makes the gateway offer LCA AI. A
+bare `ollama create lca-ai -f Modelfile` creates the same tag but no `models.json`, so the
+gateway does not list it. The governor does not pause Ollama while `ollama create` runs.
 
 ### Customer model kit
 
@@ -469,6 +542,12 @@ chat finish for up to 100 s, flushes the audit log and exits 0 (`LCA_STOP_DRAIN_
 the 100 s for a gateway run outside compose; compose does not pass it through).
 `stop_grace_period: 110s` on core makes Docker wait that long before SIGKILL, so a stop or restart
 can now take up to ~2 minutes when a chat is running. Ctrl+C twice ends the drain at once.
-The tunnel keeps Docker's default 10 s grace: when compose stops it before core (it depends on
-core), chats going through it can still be cut there.
+The tunnel runs with `--grace-period 30s` (cloudflared's default, set explicitly) and
+`stop_grace_period: 40s`: on SIGTERM it stops taking new requests and lets remote chats going
+through it finish for up to 30 s instead of being killed after Docker's default 10 s.
+`docker compose stop`/`down` stop the tunnel first (up to 40 s), then core (up to 110 s), so
+~2.5 minutes in the worst case. On a deploy (`up -d` recreating core) or the watchdog's
+`restart core`, compose does not stop the tunnel first (`depends_on` has no `restart: true`):
+core drains while the old tunnel stays up, so remote requests in flight still finish, then the
+tunnel is recreated. A watchdog tunnel recreate can now take up to ~40 s instead of ~10 s.
 `LCA_OLLAMA_KEEP_ALIVE` (e.g. `2h`) in `core/.env` is sent with each chat to keep the model loaded.

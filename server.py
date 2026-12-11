@@ -371,6 +371,14 @@ def make_handler(project_root: Path, auth_token: Optional[str],
     # จำนวน request ที่ตอบแล้วแต่ยังบันทึก stats_store ไม่เสร็จ (ดู _send_json / _handle_stats)
     _stats_pending = [0]
     _stats_cv = threading.Condition()
+    # create lca.db and stats.db now, like the gateway does at start: creating a file inside
+    # a request can stall for seconds on Windows (antivirus scan of a new file in %TEMP%),
+    # and the first request then times out. A failure here is not fatal; requests retry lazily.
+    for _init in (org_store.init_storage, stats_store.init, history_store.init):
+        try:
+            _init(project_root)
+        except Exception as e:  # pragma: no cover - disk full, corrupt file, permissions
+            print(f"[server][warn] {_init.__module__}.{_init.__name__} failed: {type(e).__name__}")
     # ตัวชี้ round-robin ของ cluster router (mutable เพื่อให้ preview วนเวียนได้จริง)
     _rr_state = [0]
 

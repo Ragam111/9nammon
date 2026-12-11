@@ -1,0 +1,7 @@
+# Training data (user chats) and weights never go into Git.
+data/
+out/
+llama.cpp/
+*.jsonl
+*.gguf
+*.safetensors

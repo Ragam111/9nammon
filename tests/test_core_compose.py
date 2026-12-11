@@ -87,8 +87,16 @@ class CoreComposeTests(unittest.TestCase):
         self.assertLess(drain, drain_max + 0.001)
         self.assertLess(drain_max, int(grace.group(1)))
         self.assertRegex(core, r"(?m)^      LCA_OLLAMA_KEEP_ALIVE: \$\{LCA_OLLAMA_KEEP_ALIVE:-\}$")
-        for name in ("tunnel", "ollama"):
-            self.assertNotIn("stop_grace_period", self.services[name], name)
+        self.assertNotIn("stop_grace_period", self.services["ollama"])
+        # compose stops the tunnel first: cloudflared drains remote streams before Docker's SIGKILL
+        tunnel = self.services["tunnel"]
+        self.assertRegex(tunnel, r"(?m)^    stop_grace_period:\s*40s\s*$")
+        cmd = re.search(r"^    command:\s*(\[.*\])\s*$", tunnel, re.M).group(1)
+        self.assertIn('"--grace-period", "30s"', cmd)
+        self.assertLess(cmd.index('"--grace-period"'), cmd.index('"run"'), "a tunnel-level flag")
+        stop_s = int(re.search(r"(?m)^    stop_grace_period:\s*(\d+)s\s*$", tunnel).group(1))
+        grace_s = int(re.search(r'"--grace-period", "(\d+)s"', cmd).group(1))
+        self.assertLess(grace_s, stop_s, "cloudflared must finish draining before Docker's SIGKILL")
         self.assertRegex(self.dockerfile, r'(?m)^CMD \["python", "app_server.py"',
                          "exec-form CMD: python is PID 1 and gets SIGTERM")
         example = (CORE / ".env.example").read_text(encoding="utf-8")

@@ -42,6 +42,9 @@ curl "$URL/api/admin/dataset/export?fmt=messages&min_rating=4" -H "X-Auth-Token:
 3. แปลงผลเป็น **GGUF** (llama.cpp) แล้วเอากลับมาที่เครื่อง
 4. `ollama create my-lca -f Modelfile` (ชี้ไป GGUF) → เสิร์ฟผ่าน LCA เหมือนเดิม
 
+ชุดโมเดลเฉพาะทาง 4 ตัว (`lca-tech`, `lca-pro`, `lca-core-reasoner`, `lca-exec`): config QLoRA ต่อโมเดล
+และคำสั่งเช่า GPU บน Vast.ai → GGUF q4_k_m → `scripts/model_refresh.py --name <ชื่อ>` อยู่ที่ `training/vastai/README.md`
+
 ### ให้ลูกค้าดาวน์โหลดไปเทรนต่อ (customer kit)
 ผู้ให้บริการอนุญาตให้ลูกค้าเอาโมเดลที่เทรนแล้วไปเทรนต่อได้ — **base ที่อนุญาตมีตัวเดียว: Qwen2.5-Coder-1.5B**
 (`qwen2.5-coder:1.5b`). แพ็กด้วย `scripts/customer_kit.py` (Python stdlib ล้วน รันได้ทั้ง WSL และ Windows):

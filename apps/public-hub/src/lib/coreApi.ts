@@ -30,12 +30,15 @@ export interface ModelInfo {
 }
 
 /** What the public badge shows before (and without) a key. */
-export type NodeHealth = "online" | "degraded" | "offline" | "unknown";
+/** "restarting": the gateway is draining before a restart (503 `{"status": "draining"}`), back soon. */
+export type NodeHealth = "online" | "degraded" | "restarting" | "offline" | "unknown";
 
 export type KeyCheck =
   | { kind: "unconfigured" }
   | { kind: "connected"; me: Identity }
   | { kind: "invalid" }
+  /** The gateway is draining before a restart (503 `draining`); check again after `retryAfter` s. */
+  | { kind: "restarting"; retryAfter: number }
   | { kind: "offline" }
   | { kind: "error"; status: number };
 
@@ -83,11 +86,36 @@ export function contextNote(c: ChatContext | null): string | null {
   return `${parts.join(" และ")} เพื่อให้พอดีกับความจำของโมเดล (${c.numCtx.toLocaleString("en-US")} token) ถ้าคำตอบลืมเรื่องก่อนหน้า ให้เริ่มแชตใหม่พร้อมสรุปสั้นๆ`;
 }
 
+/** Why the node answered with another model than the one picked (the gateway's `model_fallback`). */
+export type ModelFallback = "not_offered" | "low_ram" | "model_failed";
+
+const FALLBACKS: readonly string[] = ["not_offered", "low_ram", "model_failed"];
+
+/** "ตอบโดย … แทน …" when the node answered with another model, else null. `name` turns a model id into its label. */
+export function fallbackNote(
+  r: { model: string; requestedModel: string | null; modelFallback: ModelFallback | null },
+  name: (model: string) => string = (m) => m,
+): string | null {
+  if (!r.modelFallback || !r.model) return null;
+  const asked = r.requestedModel ? name(r.requestedModel) : "โมเดลที่เลือก";
+  const why =
+    r.modelFallback === "low_ram"
+      ? "แรมว่างบนเครื่องไม่พอ"
+      : r.modelFallback === "model_failed"
+        ? "โมเดลนั้นไม่ตอบ"
+        : "เครื่องนี้ไม่มีโมเดลนั้น";
+  return `ตอบโดย ${name(r.model)} แทน ${asked} (${why})`;
+}
+
 export type ChatResult =
   | {
       kind: "ok";
       reply: string;
+      /** The model that actually answered. */
       model: string;
+      /** Set only when `model` is not the one asked for. */
+      requestedModel: string | null;
+      modelFallback: ModelFallback | null;
       remaining: number | null;
       quota: Quota | null;
       credit: Credit | null;
@@ -99,6 +127,8 @@ export type ChatResult =
   | { kind: "quota"; quota: Quota | null }
   | { kind: "rateLimited"; retryAfter: number }
   | { kind: "busy" }
+  /** The gateway is draining before a restart (503 `draining`); retry after `retryAfter` seconds. */
+  | { kind: "restarting"; retryAfter: number }
   | { kind: "model"; model: string }
   | { kind: "modelNotAllowed"; models: string[] }
   | { kind: "rejected"; message: string }
@@ -212,6 +242,10 @@ export async function checkKey(
     return { kind: "offline" };
   }
   if (res.status === 401 || res.status === 403) return { kind: "invalid" };
+  if (res.status === 503) {
+    const drain = await json(res);
+    if (drain.error === "draining") return { kind: "restarting", retryAfter: retryAfterOf(res, drain, 10) };
+  }
   if (res.status === 502 || res.status === 503 || res.status === 504 || res.status === 530) return { kind: "offline" };
   if (!res.ok) return { kind: "error", status: res.status };
   const body = await json(res);
@@ -250,6 +284,7 @@ export async function checkHealth(
   if (res.ok && body.status === "ok") return "online";
   if (res.ok && body.status === "degraded") return "degraded";
   if (res.status === 503 && body.status === "fail") return "degraded";
+  if (res.status === 503 && body.status === "draining") return "restarting";
   if (res.status >= 500) return "offline";
   return "unknown"; // an older gateway without the route (redirect, 401, 404)
 }
@@ -287,6 +322,11 @@ function chatOk(body: Record<string, unknown>, streamed?: string): ChatResult {
     kind: "ok",
     reply: str(body.reply) ?? streamed ?? "",
     model: str(body.model) ?? "",
+    requestedModel: str(body.requested_model),
+    modelFallback:
+      typeof body.model_fallback === "string" && FALLBACKS.includes(body.model_fallback)
+        ? (body.model_fallback as ModelFallback)
+        : null,
     remaining: typeof body.remaining === "number" ? body.remaining : null,
     quota: parseQuota(body.quota),
     credit: parseCredit(body.credit),
@@ -294,16 +334,33 @@ function chatOk(body: Record<string, unknown>, streamed?: string): ChatResult {
   };
 }
 
-function chatFailure(res: { status: number }, body: Record<string, unknown>): ChatResult {
+/**
+ * Seconds to wait before retrying. The body's `retry_after` is authoritative: the gateway's CORS
+ * response does not expose `Retry-After` (only Content-Type), so a cross-origin page usually
+ * cannot read the header. The header is only a fallback for same-origin callers and tests.
+ * Clamped to RETRY_AFTER_MAX_S so a bogus value cannot park the UI for hours.
+ */
+const RETRY_AFTER_MAX_S = 300;
+
+function retryAfterOf(res: { headers?: Headers }, body: Record<string, unknown>, fallback: number): number {
+  if (typeof body.retry_after === "number" && body.retry_after > 0)
+    return Math.min(Math.ceil(body.retry_after), RETRY_AFTER_MAX_S);
+  const h = Number(res.headers?.get("Retry-After"));
+  return Number.isFinite(h) && h > 0 ? Math.min(Math.ceil(h), RETRY_AFTER_MAX_S) : fallback;
+}
+
+function chatFailure(res: { status: number; headers?: Headers }, body: Record<string, unknown>): ChatResult {
   if (res.status === 401 || res.status === 403) return { kind: "invalid" };
   if (res.status === 402 && body.error === "insufficient_credit")
     return { kind: "credit", credit: parseCredit(body.credit), priceSatangPer1k: int(body.price_satang_per_1k) ?? 0 };
   if (res.status === 429 && body.error === "rate_limited") {
-    const after = typeof body.retry_after === "number" && body.retry_after > 0 ? Math.ceil(body.retry_after) : 5;
+    const after =
+      typeof body.retry_after === "number" && body.retry_after > 0 ? Math.min(Math.ceil(body.retry_after), RETRY_AFTER_MAX_S) : 5;
     return { kind: "rateLimited", retryAfter: after };
   }
   if (res.status === 429) return { kind: "quota", quota: parseQuota(body.quota) };
   if (res.status === 503 && body.error === "busy") return { kind: "busy" };
+  if (res.status === 503 && body.error === "draining") return { kind: "restarting", retryAfter: retryAfterOf(res, body, 10) };
   if (res.status === 502 && body.error === "model_unavailable") return { kind: "model", model: str(body.model) ?? "" };
   if (res.status === 400 && body.error === "model_not_allowed") {
     const models = Array.isArray(body.models) ? body.models.filter((m): m is string => typeof m === "string") : [];

@@ -27,7 +27,7 @@ from collections import deque
 
 # tier -> (bucket size, tokens refilled per second). One token per /api/* request.
 # Chat is also bounded by the model slot and the token quota; this stops a script hammering the node.
-RATE_LIMITS = {"free": (20, 0.5), "paid": (60, 2.0)}   # free 30/min, paid 120/min after the burst
+RATE_LIMITS = {"free": (20, 0.5), "paid": (60, 2.0), "max": (60, 2.0)}   # free 30/min, paid/max 120/min
 MAX_BUCKETS = 10_000
 DEFAULT_WORKERS = 32
 CHAT_MAX_WAITING = 16       # requests queued for the model slot, all keys together

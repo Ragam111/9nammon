@@ -448,6 +448,13 @@ def _today_str() -> str:
     return datetime.now(BANGKOK).date().isoformat()
 
 
+def _key_letter(tier: str) -> str:
+    """The letter after ``lca_``. Only ``f`` and ``p`` pass the Access Key shape check (the gate
+    and the hub), so every paying tier ("paid", "max") is a ``p`` key; the tier itself is read
+    from the key's row, never from its prefix."""
+    return "f" if tier == "free" else "p"
+
+
 def _insert_key(conn, key_id: str, raw_key: str, owner: str, tier: str) -> None:
     conn.execute(
         "INSERT INTO org_api_keys(key_id, key_hash, prefix, owner, tier, daily_limit,"
@@ -467,8 +474,7 @@ def create_api_key(project_root: Path, owner: str, tier: str, actor_role: str) -
     if tier not in VALID_TIERS:
         raise ValueError(f"tier ไม่ถูกต้อง: {tier} (ต้องเป็น {sorted(VALID_TIERS)})")
 
-    tier_letter = tier[0]  # f / p
-    raw_key = f"{_KEY_PREFIX}_{tier_letter}_{secrets.token_urlsafe(32)}"
+    raw_key = f"{_KEY_PREFIX}_{_key_letter(tier)}_{secrets.token_urlsafe(32)}"
     key_id = secrets.token_hex(8)
 
     def op(conn):
@@ -694,10 +700,25 @@ def record_usage_event(project_root: Path, key_id: str | None, owner: str | None
 
 
 def drop_usage_event(project_root: Path, event_id: int) -> bool:
-    """ลบ event ที่เพิ่งบันทึก เมื่อส่งคำตอบไม่ถึงผู้เรียก (คู่กับ refund_quota) — ไม่ raise"""
+    """ลบ event ที่เพิ่งบันทึก เมื่อส่งคำตอบไม่ถึงผู้เรียก (คู่กับ refund_quota) — ไม่ raise
+
+    The sign-up bonus that quota_settle took for this event goes back to the account too, so an
+    answer the caller never received costs neither the weekly window nor the bonus."""
+    def op(conn):
+        row = conn.execute("SELECT e.bonus_tokens, k.owner, k.purpose FROM usage_events e"
+                           " LEFT JOIN org_api_keys k ON k.key_id = e.key_id WHERE e.id=?",
+                           (int(event_id),)).fetchone()
+        if row is None:
+            return False
+        conn.execute("DELETE FROM usage_events WHERE id=?", (int(event_id),))
+        bonus = int(row["bonus_tokens"] or 0)
+        if bonus > 0 and row["owner"] and row["purpose"] is not None:
+            conn.execute("UPDATE account_plans SET bonus_used = MAX(0, bonus_used - ?), updated_ms=?"
+                         " WHERE username=?", (bonus, _now_ms(), row["owner"]))
+        return True
+
     try:
-        return _write(project_root, lambda conn: conn.execute(
-            "DELETE FROM usage_events WHERE id=?", (int(event_id),)).rowcount == 1)
+        return _write(project_root, op)
     except _STORE_ERRORS as e:
         print(f"[org][error] ลบ usage event ไม่สำเร็จ: {type(e).__name__}")
         return False
@@ -1162,6 +1183,27 @@ def list_api_keys(project_root: Path) -> list:
     } for r in rows]
 
 
+_ONCE_PREFIX = "once:"
+
+
+def claim_once(project_root: Path, name: str, now_ms: int, keep_ms: int) -> bool:
+    """Record ``name`` as used, durably (org_meta), in one transaction. True the first time,
+    False if it was already claimed within ``keep_ms``. Survives a restart, unlike an in-memory
+    set, so a signed request cannot be replayed just after the core comes back up.
+    Store errors are raised to the caller (fail closed)."""
+    if not isinstance(name, str) or not 0 < len(name) <= 200:
+        raise ValueError("bad name")
+    now_ms, keep_ms = int(now_ms), max(0, int(keep_ms))
+
+    def op(conn):
+        conn.execute("DELETE FROM org_meta WHERE substr(name, 1, ?) = ? AND CAST(value AS INTEGER) <= ?",
+                     (len(_ONCE_PREFIX), _ONCE_PREFIX, now_ms - keep_ms))
+        return conn.execute("INSERT OR IGNORE INTO org_meta(name, value) VALUES (?, ?)",
+                            (_ONCE_PREFIX + name, str(now_ms))).rowcount == 1
+
+    return _write(project_root, op)
+
+
 # ---------- test compatibility helpers ----------
 
 def get_user_by_api_key(raw_key: str, project_root: Path | str | None = None) -> dict | None:
@@ -1296,7 +1338,8 @@ def issue_google_internal_token(project_root: Path, username: str, tier: str = "
     project_root = Path(project_root)
     if tier not in VALID_TIERS:
         raise ValueError(f"tier ไม่ถูกต้อง: {tier} (ต้องเป็น {sorted(VALID_TIERS)})")
-    raw_key = f"lca_f_g_{secrets.token_urlsafe(16)}"
+    # Must pass the Access Key shape (lca_[fp]_ + 32-64 url-safe chars) or the gate refuses it.
+    raw_key = f"{_KEY_PREFIX}_{_key_letter(tier)}_g{secrets.token_urlsafe(32)}"
     key_id = secrets.token_hex(8)
 
     def op(conn):

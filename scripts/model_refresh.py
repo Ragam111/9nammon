@@ -9,6 +9,16 @@
 
 Without --apply every command only prints what it would run (dry run).
 
+--name picks which model a command works on: lca-ai (default, the general "LCA AI") or one of
+the specialized suite lca-tech, lca-pro, lca-core-reasoner, lca-exec. Each has its own
+<name>:latest tag, its own rollback step and its own entry in models.json; the rules
+(GGUF, <= 2 GiB, base 1.5b/0.5b only) are the same. Give each suite model its own inbox:
+
+    python3 scripts/model_refresh.py weekly --name lca-tech --inbox ~/lca-models/lca-tech --base qwen2.5-coder:1.5b --apply
+
+Only one model is loaded at a time on the host (OLLAMA_MAX_LOADED_MODELS=1 in the pod), so the
+suite costs disk space, not RAM. Training happens elsewhere (training/vastai/README.md).
+
 release:
   1. checks the file: GGUF magic bytes, at most 2 GiB, base qwen2.5-coder 1.5b or 0.5b only
      (CLAUDE.md host limit: nothing bigger runs on the i3)
@@ -49,7 +59,9 @@ from app import trained_model  # noqa: E402
 MAX_GGUF_BYTES = 2 * 1024 ** 3
 GGUF_MAGIC = b"GGUF"
 IMPORT_DIR = "/root/.ollama/lca-import"     # inside the ollama container (its model volume)
+LCA_AI = "lca-ai"
 LATEST = "lca-ai:latest"
+NAMES = (LCA_AI, *trained_model.SUITE_NAMES)
 KEEP_TEMPLATE = ("TEMPLATE", "SYSTEM", "PARAMETER", "LICENSE")
 SMOKE_PROMPT = "Reply with the single word OK."
 BKK = timezone(timedelta(hours=7))
@@ -155,12 +167,63 @@ def read_record(data_dir: Path) -> dict | None:
         return None
 
 
+def latest_of(name: str) -> str:
+    return f"{name}:latest"
+
+
+def _suite_of(doc: dict) -> dict:
+    suite = doc.get("suite")
+    return dict(suite) if isinstance(suite, dict) else {}
+
+
+def read_entry(data_dir: Path, name: str) -> dict:
+    """The release record of one model: lca-ai is the top level of models.json, a suite model
+    its entry under "suite"."""
+    doc = read_record(data_dir)
+    doc = doc if isinstance(doc, dict) else {}
+    if name == LCA_AI:
+        return {k: v for k, v in doc.items() if k not in ("suite", "v")}
+    entry = _suite_of(doc).get(name)
+    return dict(entry) if isinstance(entry, dict) else {}
+
+
+def write_entry(data_dir: Path, name: str, entry: dict | None) -> None:
+    """Replace one model's record and keep the others; None removes it. A new default clears the
+    default flag of every other model. No model left: the file goes away (stock models only)."""
+    doc = read_record(data_dir)
+    doc = doc if isinstance(doc, dict) else {}
+    top = {k: v for k, v in doc.items() if k not in ("suite", "v")}
+    suite = _suite_of(doc)
+    if name == LCA_AI:
+        top = dict(entry or {})
+    elif entry:
+        suite[name] = dict(entry)
+    else:
+        suite.pop(name, None)
+    if entry and entry.get("default"):
+        if name != LCA_AI and top:
+            top["default"] = False
+        for other, e in suite.items():
+            if other != name and isinstance(e, dict):
+                suite[other] = dict(e, default=False)
+    if not top.get("tag") and not suite:
+        write_record(data_dir, None)
+        return
+    record = {"v": 1, **top}
+    if suite:
+        record["suite"] = suite
+    write_record(data_dir, record)
+
+
 def release(gguf: Path, base: str, *, make_default: bool, data_dir: Path, ollama: Ollama,
-            now: datetime | None = None) -> dict:
+            now: datetime | None = None, name: str = LCA_AI) -> dict:
+    if name not in NAMES:
+        raise ValueError(f"--name must be one of {', '.join(NAMES)}")
     info = check_gguf(gguf, base)
     now = (now or datetime.now(BKK)).astimezone(BKK)
-    tag = f"lca-ai:{now:%Y%m%d}-{info['sha256'][:8]}"
-    current = read_record(data_dir) or {}
+    tag = f"{name}:{now:%Y%m%d}-{info['sha256'][:8]}"
+    latest = latest_of(name)
+    current = read_entry(data_dir, name)
     if current.get("sha256") == info["sha256"]:
         return {"ok": True, "action": "unchanged", "tag": current.get("released_tag")}
 
@@ -175,31 +238,31 @@ def release(gguf: Path, base: str, *, make_default: bool, data_dir: Path, ollama
     answer = ollama.run(["run", tag, SMOKE_PROMPT], capture=True, timeout=300, dry_value="OK")
     if not answer.strip():
         ollama.run(["rm", tag], timeout=120)
-        raise StepError(f"smoke test: {tag} gave no answer; {LATEST} not moved")
-    ollama.run(["cp", tag, LATEST], timeout=300)
+        raise StepError(f"smoke test: {tag} gave no answer; {latest} not moved")
+    ollama.run(["cp", tag, latest], timeout=300)
 
     previous = current.get("released_tag")
-    record = {"v": 1, "tag": LATEST, "base": base, "sha256": info["sha256"],
+    record = {"tag": latest, "base": base, "sha256": info["sha256"],
               "released": now.isoformat(timespec="seconds"), "released_tag": tag,
               "default": make_default, "previous": None}
     if previous and previous != tag:
         record["previous"] = {"tag": previous, "sha256": current.get("sha256"), "base": current.get("base")}
     if ollama.apply:
-        write_record(data_dir, record)
-        prune(ollama, keep={tag, previous})
-    return {"ok": True, "action": "released", "tag": tag, "previous": previous, "default": make_default,
+        write_entry(data_dir, name, record)
+        prune(ollama, keep={tag, previous}, name=name)
+    return {"ok": True, "action": "released", "name": name, "tag": tag, "previous": previous, "default": make_default,
             "bytes": info["bytes"], "sha256": info["sha256"]}
 
 
-def prune(ollama: Ollama, keep: set) -> list:
-    """Remove dated lca-ai tags other than ``keep``."""
+def prune(ollama: Ollama, keep: set, name: str = LCA_AI) -> list:
+    """Remove dated tags of model ``name`` other than ``keep`` (never another model's)."""
     listing = ollama.run(["list"], capture=True, timeout=60)
     removed = []
     for line in listing.splitlines()[1:]:
-        name = line.split()[0] if line.split() else ""
-        if name.startswith("lca-ai:") and name != LATEST and name not in keep:
-            ollama.run(["rm", name], timeout=120)
-            removed.append(name)
+        tag = line.split()[0] if line.split() else ""
+        if tag.startswith(f"{name}:") and tag != latest_of(name) and tag not in keep:
+            ollama.run(["rm", tag], timeout=120)
+            removed.append(tag)
     return removed
 
 
@@ -208,18 +271,18 @@ def newest_gguf(inbox: Path) -> Path | None:
     return max(files, key=lambda p: (p.stat().st_mtime, p.name)) if files else None
 
 
-def rollback(data_dir: Path, ollama: Ollama) -> dict:
-    current = read_record(data_dir) or {}
+def rollback(data_dir: Path, ollama: Ollama, name: str = LCA_AI) -> dict:
+    current = read_entry(data_dir, name)
     prev = current.get("previous") or {}
     if not prev.get("tag"):
         raise ValueError("nothing to roll back to")
-    ollama.run(["cp", prev["tag"], LATEST], timeout=300)
+    ollama.run(["cp", prev["tag"], latest_of(name)], timeout=300)
     record = dict(current, sha256=prev["sha256"], base=prev.get("base") or current.get("base"),
                   released_tag=prev["tag"], previous=None,
                   released=datetime.now(BKK).isoformat(timespec="seconds"))
     if ollama.apply:
-        write_record(data_dir, record)
-    return {"ok": True, "action": "rolled_back", "tag": prev["tag"]}
+        write_entry(data_dir, name, record)
+    return {"ok": True, "action": "rolled_back", "name": name, "tag": prev["tag"]}
 
 
 def main(argv=None, *, run=subprocess.run, log=print) -> int:
@@ -232,6 +295,8 @@ def main(argv=None, *, run=subprocess.run, log=print) -> int:
                             help="use `ollama` on this machine, not the pod")
         parser.add_argument("--apply", action="store_true", default=default(False),
                             help="really run it (default: print only)")
+        parser.add_argument("--name", choices=NAMES, default=default(LCA_AI),
+                            help="which model: lca-ai (default) or a suite model")
 
     p = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     common(p, lambda v: v)
@@ -257,17 +322,19 @@ def main(argv=None, *, run=subprocess.run, log=print) -> int:
         if a.cmd == "check":
             out = {"ok": True, **check_gguf(a.gguf, a.base)}
         elif a.cmd == "release":
-            out = release(a.gguf, a.base, make_default=a.default, data_dir=a.data_dir, ollama=ollama)
+            out = release(a.gguf, a.base, make_default=a.default, data_dir=a.data_dir, ollama=ollama,
+                          name=a.name)
         elif a.cmd == "weekly":
             found = newest_gguf(a.inbox) if a.inbox.is_dir() else None
             out = ({"ok": True, "action": "nothing_new"} if found is None else
-                   release(found, a.base, make_default=a.default, data_dir=a.data_dir, ollama=ollama))
+                   release(found, a.base, make_default=a.default, data_dir=a.data_dir, ollama=ollama,
+                           name=a.name))
         elif a.cmd == "rollback":
-            out = rollback(a.data_dir, ollama)
+            out = rollback(a.data_dir, ollama, name=a.name)
         else:
             if a.apply:
-                write_record(a.data_dir, None)
-            out = {"ok": True, "action": "off"}
+                write_entry(a.data_dir, a.name, None)
+            out = {"ok": True, "action": "off", "name": a.name}
     except ValueError as exc:
         log(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
         return 2
