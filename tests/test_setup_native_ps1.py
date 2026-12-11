@@ -1,0 +1,73 @@
+"""deploy/windows/setup-native.ps1: the native Windows setup keeps the pod's safety rules."""
+
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PS1 = ROOT / "deploy" / "windows" / "setup-native.ps1"
+
+
+class SetupNativeTests(unittest.TestCase):
+    def setUp(self):
+        self.raw = PS1.read_bytes()
+        self.text = self.raw.decode("ascii")  # Windows PowerShell 5.1 reads a BOM-less file as ANSI
+
+    def test_gateway_loopback_only_no_firewall(self):
+        self.assertNotIn("0.0.0.0", self.text)
+        self.assertIn("--host 127.0.0.1 --port 8421", self.text)
+        self.assertNotRegex(self.text, r"(?i)New-NetFirewallRule|netsh\s+advfirewall")
+        self.assertIn('"127.0.0.1:11434"', self.text)
+
+    def test_secrets_never_printed(self):
+        # .env values are shown only as lengths; the token goes to cloudflared with output discarded.
+        self.assertRegex(self.text, r'len=\{1\}" -f \$_, \$vals\[\$_\]\.Length')
+        self.assertIn('cloudflared service install $vals["TUNNEL_TOKEN"] *> $null', self.text)
+        for line in self.text.splitlines():
+            if re.search(r"Write-Host|Mark ", line):
+                self.assertNotRegex(line, r"\$vals\[|TUNNEL_TOKEN\"\]|LCA_BACKUP_PASSPHRASE\b(?!.*Remove)",
+                                    line)
+        self.assertIn("Remove-Item Env:LCA_BACKUP_PASSPHRASE", self.text)
+        self.assertIn("-ne 'TUNNEL_TOKEN'", self.text)  # the gateway process never gets the tunnel token
+
+    def test_missing_secret_stops_with_exit_3(self):
+        self.assertIn('@("TUNNEL_TOKEN", "GOOGLE_CLIENT_SECRET", "LCA_ISSUANCE_SECRET")', self.text)
+        self.assertIn("exit 3", self.text)
+
+    def test_only_small_models_pulled(self):
+        pulls = re.findall(r"ollama pull ([\w.:-]+)", self.text)
+        self.assertEqual(pulls, ["qwen2.5-coder:1.5b"])
+
+    def test_wsl_pod_down_keeps_volumes(self):
+        self.assertIn("docker compose --profile ollama down", self.text)
+        self.assertNotRegex(self.text, r"down\s+(-v|--volumes)")
+        self.assertNotIn("--unregister", self.text)
+
+    def test_wsl_pkill_cannot_kill_its_own_shell(self):
+        # bash -lc "pkill -f 'core_governor.py watch'" would match (and kill) that very bash.
+        self.assertIn("pkill -f '[c]ore_governor.py watch' || true", self.text)
+        self.assertNotRegex(self.text, r"pkill -f '(?!\[)[^']*'")
+        self.assertIn("docker compose --profile ollama ps -q", self.text)
+
+    def test_tasks_survive_battery_and_crash(self):
+        self.assertIn("-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries", self.text)
+        self.assertEqual(self.text.count("-Settings $settings"), 2)  # core task and quota task
+        self.assertIn("while (`$true)", self.text)                  # start-core.ps1 restarts the gateway
+        self.assertIn('Start-ScheduledTask -TaskName "LCA Core"', self.text)
+
+    def test_bundle_name_matches_builder(self):
+        self.assertIn('(git rev-parse HEAD).Substring(0, 7)', self.text)
+        self.assertIn("build_backend_bundle.py --out $zip", self.text)
+
+    def test_old_data_kept_outside_the_repo(self):
+        # robocopy /MOVE, because Move-Item cannot move a folder from E: to the profile on C:.
+        self.assertIn('robocopy $DataDir (Join-Path $LcaHome ("data.old-"', self.text)
+        self.assertIn("/E /MOVE", self.text)
+        self.assertNotRegex(self.text, r"(Rename|Move)-Item \$DataDir")
+
+    def test_admin_console_only(self):
+        self.assertTrue(self.text.startswith("#Requires -RunAsAdministrator"))
+        self.assertIn('$Host.Name -ne "ConsoleHost"', self.text)
+
+if __name__ == "__main__":
+    unittest.main()
