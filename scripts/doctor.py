@@ -12,8 +12,8 @@ no admin rights and changes nothing: no docker restart or pull, no file writes.
 Checks: git checkout, memory, docker daemon, pod containers, gateway /healthz (inside core),
 Ollama models in the pod, data/models.json (LCA AI), deploy/core/.env names, cron jobs,
 core governor (scheduled at boot and/or running).
-Without Docker (the native Windows core, deploy/windows/setup-native.ps1) the pod rows become
-native checks: cloudflared service and its 127.0.0.1:20241/ready, gateway 127.0.0.1:8421/healthz
+On Windows without Docker (the native core, deploy/windows/setup-native.ps1) the pod rows
+become native checks: cloudflared service and its 127.0.0.1:20241/ready, gateway 127.0.0.1:8421/healthz
 and Ollama 127.0.0.1:11434/api/tags.
 It never prints a secret: deploy/core/.env is read only to see which NAMES are set.
 
@@ -24,6 +24,7 @@ check failed.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -31,6 +32,7 @@ import shutil
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -104,17 +106,44 @@ def real_run(argv, timeout=20):
     return p.returncode, p.stdout or ""
 
 
+GET_MAX = 64 * 1024
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A 3xx is returned as an HTTPError with its own code, never followed."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def loopback_url(url):
+    """True only for http://127.0.0.1[:port]/... with no user or password."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        return (u.scheme == "http" and u.hostname == "127.0.0.1" and u.username is None
+                and u.password is None and (u.port is None or u.port > 0))
+    except ValueError:
+        return False
+
+
 def real_get(url, timeout=3):
-    """(HTTP status, body text) for a loopback GET; (None, "") when nothing answers."""
-    if not url.startswith("http://127.0.0.1:"):
-        raise ValueError("doctor only probes 127.0.0.1")
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # never via a proxy
+    """(HTTP status, body text) for a loopback GET; (None, "") when nothing answers.
+
+    No proxy (env vars ignored), no redirects, at most 64 KiB of body.
+    """
+    if not loopback_url(url):
+        raise ValueError("doctor only probes http://127.0.0.1")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     try:
         with opener.open(url, timeout=timeout) as r:
-            return r.status, r.read(1 << 20).decode("utf-8", "replace")
+            return r.status, r.read(GET_MAX).decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        return e.code, e.read(4096).decode("utf-8", "replace")
-    except (OSError, ValueError):
+        try:
+            body = e.read(GET_MAX).decode("utf-8", "replace")
+        except (OSError, http.client.HTTPException):
+            body = ""
+        return e.code, body
+    except (OSError, ValueError, http.client.HTTPException):
         return None, ""
 
 
@@ -313,14 +342,18 @@ def check_models(run, docker_ok=True):
     return res(name, OK, detail)
 
 
-def _status_label(body):
+def _health_fields(body):
+    """{status, model_backend, store} as short words from a /healthz body; missing ones are ""."""
     try:
         doc = json.loads(body)
     except ValueError:
-        return ""
-    if isinstance(doc, dict) and isinstance(doc.get("status"), str):
-        return doc["status"][:20]
-    return ""
+        doc = None
+    doc = doc if isinstance(doc, dict) else {}
+    out = {}
+    for k in ("status", "model_backend", "store"):
+        v = doc.get(k)
+        out[k] = re.sub(r"[^A-Za-z0-9_-]", "", v)[:20] if isinstance(v, str) else ""
+    return out
 
 
 def check_native_gateway(get):
@@ -329,14 +362,21 @@ def check_native_gateway(get):
     status, body = get(HEALTH_URL)
     if status is None:
         return res(name, FAIL, f"nothing answers on {HEALTH_URL} (native core)", fix)
-    label = _status_label(body)
+    # The gateway answers 200 ok/degraded and 503 fail/draining (app_server.example.py health()).
+    f = _health_fields(body)
+    label = f["status"]
     shown = f" status={label}" if label else ""
     if status == 200 and label == "ok":
         return res(name, OK, f"HTTP 200{shown} (native core)")
-    if label == "draining":
-        return res(name, WARN, f"HTTP {status}{shown} (stopping or restarting; check again in 2 minutes)",
+    if status == 200 and label == "degraded":
+        return res(name, WARN, f"HTTP 200{shown} (model_backend={f['model_backend'] or '?'}, "
+                   f"store={f['store'] or '?'})",
+                   "start Ollama from the Start menu (or: ollama serve), then run this again")
+    if status == 503 and label == "draining":
+        return res(name, WARN, f"HTTP 503{shown} (stopping or restarting; check again in 2 minutes)",
                    "python scripts/doctor.py   (again in 2 minutes)")
-    return res(name, FAIL, f"HTTP {status}{shown} (key store unreadable or chat slot stuck)", fix)
+    return res(name, FAIL, f"HTTP {status}{shown} (key store unreadable, chat slot stuck, "
+               "or not the gateway)", fix)
 
 
 def check_native_models(get):
@@ -354,14 +394,34 @@ def check_native_models(get):
     big = [t for t in tags if not t.startswith(TRAINED_PREFIXES) and (_size_b(t) or 0) >= 7]
     lca = [t for t in tags if t.startswith(TRAINED_PREFIXES)]
     detail = "models: " + (", ".join(tags) or "none")
-    if big:
-        return res(name, FAIL, detail + f" ({', '.join(big)} is too big for this 8 GB host)",
+    if big:  # WARN, as in check_models: it only wastes disk until something loads it
+        return res(name, WARN, detail + f" ({', '.join(big)} is too big for this 8 GB host)",
                    f"ollama rm {big[0]}")
+    # FAIL, not WARN as in check_models: setup-native.ps1 makes qwen2.5-coder:1.5b the base,
+    # and the gateway falls back to it, so without it chat has no model to fall back to.
     if NATIVE_MODEL not in tags:
         return res(name, FAIL, detail + f" (no {NATIVE_MODEL})", f"ollama pull {NATIVE_MODEL}")
     if lca:
         detail += f" (LCA AI: {', '.join(lca)})"
     return res(name, OK, detail)
+
+
+SC_RUNNING = 4  # SERVICE_RUNNING; sc prints a localised word after it
+
+
+def sc_state(out):
+    """The numeric service state from `sc query` output, or None. Reads the number, not the word."""
+    lines = out.splitlines()
+    for ln in lines:
+        m = re.match(r"\s*STATE\s*:\s*(\d+)\b", ln, re.IGNORECASE)
+        if m:
+            return int(m.group(1))
+    # localised field names: the state is the "<label> : <1-7> <word>" line (TYPE is 10/20/110)
+    for ln in lines:
+        m = re.match(r"\s*\S[^:]*:\s*([1-7])\s+\S", ln)
+        if m:
+            return int(m.group(1))
+    return None
 
 
 def check_native_tunnel(run, get, platform=sys.platform):
@@ -371,12 +431,16 @@ def check_native_tunnel(run, get, platform=sys.platform):
     code, out = run(["sc", "query", "cloudflared"])
     if code == 127:
         return res(name, SKIP, "sc is not available here")
-    m = re.search(r"STATE\s*:\s*\d+\s+(\w+)", out)
-    state = m.group(1).upper() if m else ""
-    if code != 0 or state != "RUNNING":
-        what = f"service is {state}" if state else "service not found"
-        return res(name, FAIL, f"cloudflared {what}",
-                   "Start-Service cloudflared   (admin PowerShell; if missing: deploy/windows/setup-native.ps1)")
+    start = "Start-Service cloudflared   (admin PowerShell; if missing: deploy/windows/setup-native.ps1)"
+    if code == 124:
+        return res(name, FAIL, "sc timed out", start)
+    state = sc_state(out)
+    if code != 0 or state != SC_RUNNING:
+        if code != 0:
+            what = f"sc query exit {code} (service not installed?)"
+        else:
+            what = f"service state {state}" if state is not None else "service state unknown"
+        return res(name, FAIL, f"cloudflared: {what}", start)
     status, _ = get(TUNNEL_READY_URL)
     if status == 200:
         return res(name, OK, "service RUNNING, /ready 200")
@@ -516,7 +580,7 @@ def run_all(run=real_run, read=real_read, fetch=False,
     results = [check_git(run, fetch), check_memory(run, read, platform)]
     docker = check_docker(run)
     results.append(docker)
-    if docker["status"] == SKIP:  # Docker not installed: the native Windows core
+    if docker["status"] == SKIP and platform == "win32":  # no Docker on Windows: the native core
         results.append(check_native_tunnel(run, get, platform))
         results.append(check_native_gateway(get))
         results.append(check_native_models(get))

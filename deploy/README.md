@@ -68,7 +68,7 @@ python3 scripts/build_backend_bundle.py verify dist/backend-<shortsha>.zip
 
 ## Health check
 
-`scripts/doctor.py` prints one checklist of this checkout and the core pod, with the next command for each problem. It is read-only (no restart, no pull, no file writes), needs only Python, and never prints a secret: `deploy/core/.env` is read only to see which names are set. Run it inside WSL for the Docker, Ollama and cron checks; from Windows those say `skip`.
+`scripts/doctor.py` prints one checklist of this checkout and the core pod, with the next command for each problem. It is read-only (no restart, no pull, no file writes), needs only Python, and never prints a secret: `deploy/core/.env` is read only to see which names are set. Run it inside WSL for the Docker, Ollama and cron checks. On Windows without Docker (the native core from `deploy/windows/setup-native.ps1`) the pod, gateway and models rows become native checks: the `cloudflared` service and `127.0.0.1:20241/ready`, `127.0.0.1:8421/healthz`, and Ollama's `127.0.0.1:11434/api/tags`. Elsewhere without Docker those rows say `skip`.
 
 ```bash
 python3 scripts/doctor.py            # checklist; exit 1 if any check says FAIL
@@ -85,6 +85,12 @@ python3 scripts/doctor.py --json     # one JSON object
 | `[FAIL] gateway /healthz: could not run the check inside the core container` | The gateway listens on 127.0.0.1:8421 inside `core` only, so doctor checks it with `docker compose exec -T core python ...`. `docker compose -f deploy/core/compose.yml ps core`, then `bash scripts/deploy_core.sh` |
 | `[FAIL] gateway /healthz: HTTP 503` | `docker compose -f deploy/core/compose.yml logs --tail 50 core`, then `bash scripts/watchdog_core.sh` |
 | `[WARN] ollama models: ... too big for this 8 GB host` | `docker compose -f deploy/core/compose.yml exec -T ollama ollama rm <model>` |
+| `[FAIL] tunnel (cloudflared): ...` (native Windows) | `Start-Service cloudflared` in an admin PowerShell; if the service is missing, run `deploy\windows\setup-native.ps1` |
+| `[WARN] tunnel (cloudflared): ... metrics ... do not answer` or `[FAIL] ... /ready answers HTTP 503` (native Windows) | `Restart-Service cloudflared` in an admin PowerShell |
+| `[FAIL] gateway /healthz: nothing answers` or `HTTP 503` (native Windows) | `Start-ScheduledTask -TaskName "LCA Core"`; the log is `%USERPROFILE%\lca\core.log` |
+| `[WARN] gateway /healthz: HTTP 200 status=degraded` (native Windows) | Start Ollama (Start menu, or `ollama serve`); the row names `model_backend` and `store` |
+| `[FAIL] ollama models: ... no qwen2.5-coder:1.5b` (native Windows) | `ollama pull qwen2.5-coder:1.5b` |
+| `[WARN] ollama models: ... too big for this 8 GB host` (native Windows) | `ollama rm <model>` |
 | `[WARN] data/models.json: ... invalid` | `python3 scripts/model_refresh.py rollback --apply` |
 | `[FAIL] deploy/core/.env: TUNNEL_TOKEN missing or empty` | Edit `deploy/core/.env`, then `python3 scripts/fix_core_env.py` |
 | `[WARN] cron jobs: no cron line for ...` | `crontab -e` and add the line printed after `fix:` |

@@ -265,7 +265,7 @@ python scripts\check_domain_boundary.py; $b = $LASTEXITCODE
 python scripts\doctor.py
 python scripts\check_edge.py --only core; $e = $LASTEXITCODE
 if ($RunTests) { python -m unittest discover -s tests; $u = $LASTEXITCODE } else { $u = "skipped (use -RunTests)" }
-Mark "5 checks" "boundary exit=$b; check_edge exit=$e; unittest exit=$u (doctor: docker/pod rows SKIP is expected)"
+Mark "5 checks" "boundary exit=$b; check_edge exit=$e; unittest exit=$u (doctor: docker SKIP is expected; tunnel, gateway and models are checked natively)"
 
 # ---- 6. backup + bundle ----------------------------------------------------------------------
 if (-not $SkipBackup) {
