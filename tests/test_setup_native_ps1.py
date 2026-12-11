@@ -69,5 +69,13 @@ class SetupNativeTests(unittest.TestCase):
         self.assertTrue(self.text.startswith("#Requires -RunAsAdministrator"))
         self.assertIn('$Host.Name -ne "ConsoleHost"', self.text)
 
+    def test_broken_wsl_stops_with_a_fix_not_a_stack_trace(self):
+        # Wsl/CO_E_SERVER_EXEC_FAILURE: probe before the first WSL step, print the restart steps.
+        probe = self.text.index("wsl.exe -d $WslDistro -- true")
+        self.assertLess(probe, self.text.index('Wsl-Run "pkill'))
+        self.assertIn("Restart-Service WslService -Force", self.text)
+        self.assertIn("exit 2", self.text)
+        self.assertNotRegex(self.text, r"wsl(\.exe)?\s+--unregister")
+
 if __name__ == "__main__":
     unittest.main()

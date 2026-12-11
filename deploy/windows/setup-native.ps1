@@ -74,6 +74,19 @@ if (Get-ScheduledTask -TaskName "LCA Core Governor" -ErrorAction SilentlyContinu
 Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "core_governor" } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 if ($MigrateFromWsl) {
+    # Probe first: a broken WSL service (Wsl/CO_E_SERVER_EXEC_FAILURE) gives exit -1 and a
+    # stack trace otherwise. Restarting the service is not destructive; data stays in the distro.
+    $prevEap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    wsl.exe -d $WslDistro -- true 2>&1 | Out-Null
+    $probe = $LASTEXITCODE; $ErrorActionPreference = $prevEap
+    if ($probe) {
+        Write-Host "   WSL does not start (exit $probe). Run these, then run this script again:" -ForegroundColor Yellow
+        Write-Host "     wsl --shutdown"
+        Write-Host "     Restart-Service WslService -Force   (older Windows: Restart-Service LxssManager -Force)"
+        Write-Host "     wsl -d $WslDistro -- echo ok"
+        Write-Host "   If 'echo ok' still fails, restart Windows and try again."
+        exit 2
+    }
     # The [c] keeps pkill from matching this very bash command line.
     # `down` removes the containers (restart: unless-stopped would bring a second tunnel back),
     # keeps data/ and the ollama volume.
