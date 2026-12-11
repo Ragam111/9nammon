@@ -579,6 +579,10 @@ def run_all(run=real_run, read=real_read, fetch=False,
             platform=sys.platform, data_dir=ROOT / "deploy" / "core" / "data", get=real_get):
     results = [check_git(run, fetch), check_memory(run, read, platform)]
     docker = check_docker(run)
+    if docker["status"] == FAIL and platform == "win32":
+        # Docker Desktop installed but stopped: setup-native.ps1 runs the core without it, so the
+        # native rows below decide (a stopped native gateway still FAILs there).
+        docker = res("docker", SKIP, "Docker does not answer; checking the native Windows core instead")
     results.append(docker)
     if docker["status"] == SKIP and platform == "win32":  # no Docker on Windows: the native core
         results.append(check_native_tunnel(run, get, platform))
