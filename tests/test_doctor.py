@@ -292,6 +292,20 @@ class NativeGatewayTests(unittest.TestCase):
         r = doc.check_native_gateway(fake_get({doc.HEALTH_URL: (500, '{"status": "draining"}')}))
         self.assertEqual(r["status"], "fail")
 
+    def test_status_word_is_cleaned_and_capped(self):
+        body = json.dumps({"status": "ok\u001b[31m" + "A" * 40, "model_backend": "do\nwn",
+                           "store": ["not", "a", "string"]})
+        f = doc._health_fields(body)
+        self.assertNotIn("\u001b", f["status"])
+        self.assertLessEqual(len(f["status"]), 20)
+        self.assertTrue(f["status"].startswith("ok31m"), f["status"])
+        self.assertRegex(f["status"], r"^[A-Za-z0-9_-]*$")
+        self.assertEqual(f["model_backend"], "down")
+        self.assertEqual(f["store"], "")
+        r = doc.check_native_gateway(fake_get({doc.HEALTH_URL: (200, body)}))
+        self.assertEqual(r["status"], "fail")  # not exactly "ok"
+        self.assertNotIn("\u001b", r["detail"])
+
     def test_loopback_url_validation(self):
         for url in (doc.HEALTH_URL, doc.OLLAMA_TAGS_URL, doc.TUNNEL_READY_URL, "http://127.0.0.1/x"):
             self.assertTrue(doc.loopback_url(url), url)
@@ -368,11 +382,28 @@ class RealGetTests(unittest.TestCase):
         silent.listen(1)  # accepts the connection in the backlog, never answers
         try:
             port = silent.getsockname()[1]
+            got = []
+            # in a daemon thread, so a missing timeout fails this test instead of hanging the suite
+            th = threading.Thread(target=lambda: got.append(doc.real_get(f"http://127.0.0.1:{port}/", timeout=0.3)),
+                                  daemon=True)
             t = time.monotonic()
-            self.assertEqual(doc.real_get(f"http://127.0.0.1:{port}/", timeout=0.3), (None, ""))
+            th.start()
+            th.join(5)
+            self.assertFalse(th.is_alive(), "real_get did not time out")
             self.assertLess(time.monotonic() - t, 5)
+            self.assertEqual(got, [(None, "")])
         finally:
             silent.close()
+
+    def test_error_body_incomplete_read(self):
+        import http.client
+        import urllib.error
+        err = urllib.error.HTTPError(self.base + "/x", 503, "x", {}, io.BytesIO(b""))
+        err.read = mock.Mock(side_effect=http.client.IncompleteRead(b"par", 100))
+        opener = mock.Mock()
+        opener.open.side_effect = err
+        with mock.patch.object(doc.urllib.request, "build_opener", return_value=opener):
+            self.assertEqual(doc.real_get(self.base + "/x"), (503, ""))
 
     def test_garbage_answer_is_no_answer(self):
         srv = socket.socket()
@@ -398,6 +429,22 @@ class RealGetTests(unittest.TestCase):
         port = s.getsockname()[1]
         s.close()
         self.assertEqual(doc.real_get(f"http://127.0.0.1:{port}/", timeout=2), (None, ""))
+
+
+class RealRunTests(unittest.TestCase):
+    def test_non_utf8_output_is_replaced_not_raised(self):
+        code, out = doc.real_run([sys.executable, "-c",
+                                  "import sys; sys.stdout.buffer.write(b'STATE : 4  \\xff\\xfe caf\\xe9')"])
+        self.assertEqual(code, 0)
+        self.assertIn("STATE : 4", out)
+        self.assertEqual(doc.sc_state(out), 4)
+
+    def test_passes_errors_replace(self):
+        with mock.patch.object(doc.subprocess, "run",
+                               return_value=mock.Mock(returncode=0, stdout="x")) as run:
+            self.assertEqual(doc.real_run([sys.executable, "-V"]), (0, "x"))
+        self.assertEqual(run.call_args.kwargs.get("errors"), "replace")
+        self.assertTrue(run.call_args.kwargs.get("text"))
 
 
 class NativeModelTests(unittest.TestCase):
