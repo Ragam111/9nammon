@@ -7,6 +7,11 @@ test that never answers, and the request waits until the client times out (seen 
 Windows CI job as "TimeoutError: timed out" in test_hw_meter_api, test_server_request_guard
 and test_server_proxy_hosts). CPython's own test helpers bind with SO_EXCLUSIVEADDRUSE on
 Windows for this reason, as server.find_free_port does. Other platforms are unchanged.
+
+Handler threads are joined by server_close() (daemon_threads False). server.py records request
+stats in SQLite after the response is written, so a test's client can be done while its handler
+still has stats.db open; joining first means tearDown never deletes the temp dir under it
+(Windows refuses to remove an open file). Each handler's socket timeout bounds the wait.
 """
 from __future__ import annotations
 
@@ -18,6 +23,7 @@ EXCLUSIVE_BIND = os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE")
 
 
 class LocalHTTPServer(ThreadingHTTPServer):
+    daemon_threads = False  # server_close() waits for in-flight handlers; see module docstring
     # SO_REUSEADDR and SO_EXCLUSIVEADDRUSE cannot be set together on one socket.
     allow_reuse_address = not EXCLUSIVE_BIND
 

@@ -18,7 +18,8 @@ _DB_NAME = "stats.db"
 # Stats are best-effort: a locked stats.db must never hold a reply for long.
 _BUSY_TIMEOUT_S = 0.5
 
-# record() runs inside every JSON reply, before the reply is sent. It used to run CREATE TABLE,
+# record() runs for every JSON reply, right after the reply is written (server.py; /api/admin/stats
+# waits for writes still in progress). It used to run CREATE TABLE,
 # CREATE INDEX and INSERT as three rollback-journal transactions, so each reply created and
 # deleted three stats.db-journal files. On the Windows CI runner creating a file in %TEMP% can
 # stall for seconds (seen: 5.9 s on a fresh sqlite file), longer than the tests' 5 s client
