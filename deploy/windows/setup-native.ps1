@@ -13,7 +13,8 @@
 # service command line), the backup passphrase is kept DPAPI-encrypted.
 # -MigrateFromWsl copies data\ only when deploy\core\data\data\lca.db does not exist yet: run it
 # on the first setup, before the gateway has created an empty store.
-# Exit codes: 0 ok, 3 a required secret is missing in deploy\core\.env, 1 a step failed.
+# Exit codes: 0 ok, 3 a required secret is missing in deploy\core\.env, 2 WSL does not start
+# (-MigrateFromWsl), 1 a step failed.
 
 [CmdletBinding()]
 param(
@@ -77,12 +78,14 @@ if ($MigrateFromWsl) {
     # Probe first: a broken WSL service (Wsl/CO_E_SERVER_EXEC_FAILURE) gives exit -1 and a
     # stack trace otherwise. Restarting the service is not destructive; data stays in the distro.
     $prevEap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-    wsl.exe -d $WslDistro -- true 2>&1 | Out-Null
+    $said = wsl.exe -d $WslDistro -- true 2>&1 | Out-String
     $probe = $LASTEXITCODE; $ErrorActionPreference = $prevEap
     if ($probe) {
+        Write-Host ("   wsl said: " + ($said -replace "`0", "").Trim())
         Write-Host "   WSL does not start (exit $probe). Run these, then run this script again:" -ForegroundColor Yellow
+        Write-Host "     Restart-Service WslService -Force"
+        Write-Host "     # older Windows: Restart-Service LxssManager -Force"
         Write-Host "     wsl --shutdown"
-        Write-Host "     Restart-Service WslService -Force   (older Windows: Restart-Service LxssManager -Force)"
         Write-Host "     wsl -d $WslDistro -- echo ok"
         Write-Host "   If 'echo ok' still fails, restart Windows and try again."
         exit 2

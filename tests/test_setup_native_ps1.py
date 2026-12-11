@@ -73,7 +73,9 @@ class SetupNativeTests(unittest.TestCase):
         # Wsl/CO_E_SERVER_EXEC_FAILURE: probe before the first WSL step, print the restart steps.
         probe = self.text.index("wsl.exe -d $WslDistro -- true")
         self.assertLess(probe, self.text.index('Wsl-Run "pkill'))
-        self.assertIn("Restart-Service WslService -Force", self.text)
+        self.assertIn('Write-Host "     Restart-Service WslService -Force"', self.text)
+        self.assertIn("# older Windows: Restart-Service LxssManager -Force", self.text)  # each line pastes as-is
+        self.assertIn("2 WSL does not start", self.text)  # header lists the exit code
         self.assertIn("exit 2", self.text)
         self.assertNotRegex(self.text, r"wsl(\.exe)?\s+--unregister")
 
