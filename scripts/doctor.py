@@ -97,8 +97,8 @@ def real_run(argv, timeout=20):
     if shutil.which(argv[0]) is None:
         return 127, ""
     try:
-        p = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, timeout=timeout,
-                           stdin=subprocess.DEVNULL)
+        p = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, errors="replace",
+                           timeout=timeout, stdin=subprocess.DEVNULL)  # localised sc/wmic output
     except subprocess.TimeoutExpired:
         return 124, ""
     except OSError:
