@@ -717,6 +717,26 @@ class MainTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('fix: Start-ScheduledTask -TaskName "LCA Core"', out.getvalue())
 
+    def test_docker_stopped_on_windows_runs_native_checks(self):
+        out = io.StringIO()
+        run = fake_run({"docker info": (1, ""), "sc query": (0, SC_RUNNING)})
+        code = doc.main(["--json"], run=run, read=self.files(), out=out,
+                        platform="win32", get=fake_get(NATIVE_OK))
+        data = json.loads(out.getvalue())
+        self.assertEqual(code, 0)
+        rows = {c["check"]: c["status"] for c in data["checks"]}
+        self.assertEqual(rows["docker"], "skip")
+        self.assertEqual(rows["gateway /healthz"], "ok")
+        self.assertNotIn("pod containers", rows)
+
+    def test_docker_stopped_on_windows_and_no_gateway_still_fails(self):
+        out = io.StringIO()
+        run = fake_run({"docker info": (1, ""), "sc query": (0, SC_RUNNING)})
+        code = doc.main([], run=run, read=self.files(), out=out, platform="win32", get=fake_get({}))
+        self.assertEqual(code, 1)
+        self.assertNotIn("fix: start Docker Desktop", out.getvalue())
+        self.assertIn('fix: Start-ScheduledTask -TaskName "LCA Core"', out.getvalue())
+
     def test_docker_present_never_calls_get(self):
         def get(url):
             raise AssertionError("native probe with Docker present")
