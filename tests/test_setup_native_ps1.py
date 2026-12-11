@@ -60,8 +60,10 @@ class SetupNativeTests(unittest.TestCase):
         self.assertIn("build_backend_bundle.py --out $zip", self.text)
 
     def test_old_data_kept_outside_the_repo(self):
-        self.assertIn('Move-Item $DataDir (Join-Path $LcaHome ("data.old-"', self.text)
-        self.assertNotIn("Rename-Item $DataDir", self.text)
+        # robocopy /MOVE, because Move-Item cannot move a folder from E: to the profile on C:.
+        self.assertIn('robocopy $DataDir (Join-Path $LcaHome ("data.old-"', self.text)
+        self.assertIn("/E /MOVE", self.text)
+        self.assertNotRegex(self.text, r"(Rename|Move)-Item \$DataDir")
 
     def test_admin_console_only(self):
         self.assertTrue(self.text.startswith("#Requires -RunAsAdministrator"))

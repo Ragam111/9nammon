@@ -9,8 +9,10 @@
 # The gateway binds 127.0.0.1:8421 only (app_server refuses anything else); the public way in
 # is the Cloudflare tunnel to core.lcacode.com. No firewall port is opened.
 # Secrets are never printed: .env values are shown as lengths only, TUNNEL_TOKEN goes straight
-# to `cloudflared service install` (cloudflared keeps it in its service command line, as it
-# does on any Windows install), the backup passphrase is kept DPAPI-encrypted.
+# to `cloudflared service install` (newer cloudflared keeps it in a token file, older ones in the
+# service command line), the backup passphrase is kept DPAPI-encrypted.
+# -MigrateFromWsl copies data\ only when deploy\core\data\data\lca.db does not exist yet: run it
+# on the first setup, before the gateway has created an empty store.
 # Exit codes: 0 ok, 3 a required secret is missing in deploy\core\.env, 1 a step failed.
 
 [CmdletBinding()]
@@ -76,9 +78,9 @@ if ($MigrateFromWsl) {
     # `down` removes the containers (restart: unless-stopped would bring a second tunnel back),
     # keeps data/ and the ollama volume.
     Wsl-Run "pkill -f '[c]ore_governor.py watch' || true; cd $WslRepo/deploy/core && docker compose --profile ollama down"
-    $left = wsl.exe -d $WslDistro -- bash -lc "cd $WslRepo/deploy/core && docker compose --profile ollama ps -q"
+    $left = wsl.exe -d $WslDistro -- bash -c "cd $WslRepo/deploy/core && docker compose --profile ollama ps -q"
     if ($LASTEXITCODE -or $left) { throw "the WSL pod is still running; stop it before copying data\" }
-    $dd = wsl.exe -d $WslDistro -- bash -lc "grep -E '^LCA_DATA_DIR=' $WslRepo/deploy/core/.env | cut -d= -f2-"
+    $dd = wsl.exe -d $WslDistro -- bash -c "grep -E '^LCA_DATA_DIR=' $WslRepo/deploy/core/.env | cut -d= -f2-"
     if ($dd -and $dd.Trim() -notin @("./data", "data")) { throw "LCA_DATA_DIR in the WSL .env is not ./data; copy that folder by hand" }
 }
 Mark "0 stop old" "ok"
@@ -100,7 +102,11 @@ if ($MigrateFromWsl) {
     $wslCore = "\\wsl.localhost\$WslDistro" + ($WslRepo -replace "/", "\") + "\deploy\core"
     if (-not (Test-Path (Join-Path $DataDir "data\lca.db"))) {
         # An older folder holds keys: keep it outside the repo, never under a name git could add.
-        if (Test-Path $DataDir) { Move-Item $DataDir (Join-Path $LcaHome ("data.old-" + (Get-Date -Format "yyyyMMdd-HHmm"))) }
+        if (Test-Path $DataDir) {
+            # robocopy /MOVE works across drives (repo on E:, profile on C:); Move-Item does not.
+            robocopy $DataDir (Join-Path $LcaHome ("data.old-" + (Get-Date -Format "yyyyMMdd-HHmm"))) /E /MOVE /R:1 /W:1 /NFL /NDL /NJH /NJS | Out-Null
+            if ($LASTEXITCODE -ge 8) { throw "could not move the old data\ folder ($LASTEXITCODE)" }
+        }
         robocopy "$wslCore\data" $DataDir /E /R:1 /W:1 /NFL /NDL /NJH /NJS | Out-Null
         if ($LASTEXITCODE -ge 8) { throw "robocopy of data\ failed ($LASTEXITCODE)" }
     }
@@ -196,14 +202,15 @@ Register-ScheduledTask -TaskName "LCA Core" -Action $action -Trigger $trigger -S
 
 # Always restart, so a second run serves the code just pulled.
 Stop-ScheduledTask -TaskName "LCA Core" -ErrorAction SilentlyContinue
-Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "start-core\.ps1|app_server\.example\.py" } |
+$mine = [regex]::Escape($start) + "|" + [regex]::Escape($Repo) + ".*app_server\.example\.py.*--port 8421"
+Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match $mine } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep 2
 Start-ScheduledTask -TaskName "LCA Core"
 $code = 0
 foreach ($i in 1..45) { Start-Sleep 2; $code = Get-HealthCode "http://127.0.0.1:8421/healthz"; if ($code -eq 200) { break } }
 if ($code -ne 200) {
-    Get-Content $log -Tail 20
+    Get-Content $log -Tail 20 -ErrorAction SilentlyContinue
     if ($code) { throw "gateway answers /healthz with HTTP $code (see core.log above)" } else { throw "gateway /healthz does not answer" }
 }
 Mark "4a core" ("ok: /healthz " + ((Invoke-RestMethod http://127.0.0.1:8421/healthz) | ConvertTo-Json -Compress -Depth 3))
@@ -233,13 +240,19 @@ if (-not $SkipTunnel) {
     $ErrorActionPreference = "Stop"
     if ($code -or -not (Get-Service cloudflared -ErrorAction SilentlyContinue)) { throw "cloudflared service install failed ($code)" }
     # Expose the tunnel's metrics on loopback, as in the pod, so /healthz can report the tunnel.
-    $svcKey = "HKLM:\SYSTEM\CurrentControlSet\Services\cloudflared"
-    $img = (Get-ItemProperty $svcKey).ImagePath
-    if ($img -notmatch "--metrics" -and $img -match " tunnel run") {
-        Set-ItemProperty $svcKey ImagePath ($img -replace " tunnel run", " tunnel --metrics $Metrics run")
+    # Changed through the Service Control Manager (no token on any command line), then checked.
+    $svc = Get-CimInstance Win32_Service -Filter "Name='cloudflared'"
+    if ($svc.PathName -notmatch "--metrics") {
+        if ($svc.PathName -match " tunnel run") {
+            $r = Invoke-CimMethod -InputObject $svc -MethodName Change -Arguments @{ PathName = ($svc.PathName -replace " tunnel run", " tunnel --metrics $Metrics run") }
+            if ($r.ReturnValue -ne 0) { Write-Host "   WARNING: could not add --metrics to the cloudflared service (code $($r.ReturnValue))" }
+        } else { Write-Host "   WARNING: unexpected cloudflared service command; /healthz will not report the tunnel" }
     }
-    Remove-Variable img
+    Remove-Variable svc
     Restart-Service cloudflared
+    if ((Get-CimInstance Win32_Service -Filter "Name='cloudflared'").PathName -notmatch "--metrics") {
+        Write-Host "   WARNING: cloudflared runs without --metrics $Metrics; /healthz will not report the tunnel"
+    }
     $pub = 0
     foreach ($i in 1..15) { Start-Sleep 4; $pub = Get-HealthCode "https://core.lcacode.com/api/health"; if ($pub -eq 200) { break } }
     Mark "4b tunnel" ("service " + (Get-Service cloudflared).Status + "; core.lcacode.com/api/health HTTP $pub")
