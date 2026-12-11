@@ -43,6 +43,29 @@ class SetupNativeTests(unittest.TestCase):
         self.assertNotRegex(self.text, r"down\s+(-v|--volumes)")
         self.assertNotIn("--unregister", self.text)
 
+    def test_wsl_pkill_cannot_kill_its_own_shell(self):
+        # bash -lc "pkill -f 'core_governor.py watch'" would match (and kill) that very bash.
+        self.assertIn("pkill -f '[c]ore_governor.py watch' || true", self.text)
+        self.assertNotRegex(self.text, r"pkill -f '(?!\[)[^']*'")
+        self.assertIn("docker compose --profile ollama ps -q", self.text)
+
+    def test_tasks_survive_battery_and_crash(self):
+        self.assertIn("-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries", self.text)
+        self.assertEqual(self.text.count("-Settings $settings"), 2)  # core task and quota task
+        self.assertIn("while (`$true)", self.text)                  # start-core.ps1 restarts the gateway
+        self.assertIn('Start-ScheduledTask -TaskName "LCA Core"', self.text)
+
+    def test_bundle_name_matches_builder(self):
+        self.assertIn('(git rev-parse HEAD).Substring(0, 7)', self.text)
+        self.assertIn("build_backend_bundle.py --out $zip", self.text)
+
+    def test_old_data_kept_outside_the_repo(self):
+        self.assertIn('Move-Item $DataDir (Join-Path $LcaHome ("data.old-"', self.text)
+        self.assertNotIn("Rename-Item $DataDir", self.text)
+
+    def test_admin_console_only(self):
+        self.assertTrue(self.text.startswith("#Requires -RunAsAdministrator"))
+        self.assertIn('$Host.Name -ne "ConsoleHost"', self.text)
 
 if __name__ == "__main__":
     unittest.main()

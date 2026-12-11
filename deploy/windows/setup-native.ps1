@@ -1,13 +1,16 @@
+#Requires -RunAsAdministrator
 # Run the LCA core natively on Windows (no WSL, no Docker): gateway + Ollama + cloudflared.
 #
-# Run from an elevated PowerShell in the repo root (for example E:\9nammon-git):
+# Run from an elevated Windows PowerShell console (not ISE) in the repo root, e.g. E:\9nammon-git:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\setup-native.ps1 -MigrateFromWsl
 #
-# Safe to run again: every step checks what is already there.
+# Safe to run again: every step checks what is already there, and the gateway is restarted on
+# the freshly pulled code each run.
 # The gateway binds 127.0.0.1:8421 only (app_server refuses anything else); the public way in
 # is the Cloudflare tunnel to core.lcacode.com. No firewall port is opened.
 # Secrets are never printed: .env values are shown as lengths only, TUNNEL_TOKEN goes straight
-# to `cloudflared service install`, the backup passphrase is kept DPAPI-encrypted.
+# to `cloudflared service install` (cloudflared keeps it in its service command line, as it
+# does on any Windows install), the backup passphrase is kept DPAPI-encrypted.
 # Exit codes: 0 ok, 3 a required secret is missing in deploy\core\.env, 1 a step failed.
 
 [CmdletBinding()]
@@ -18,17 +21,20 @@ param(
     [string]$Gguf = "D:\ai_core\models\lca-coder-1.5b-q4_k_m.gguf",
     [switch]$SkipModelRelease,
     [switch]$SkipTunnel,
+    [switch]$ReinstallTunnel,                # re-register cloudflared, e.g. after rotating TUNNEL_TOKEN
     [switch]$RunTests,                       # full unittest run (about 5 minutes on an i3)
     [switch]$SkipBackup,
     [switch]$SkipBundle
 )
 
 $ErrorActionPreference = "Stop"
+if ($Host.Name -ne "ConsoleHost") { throw "run this in a PowerShell console, not $($Host.Name) (ISE turns native stderr into errors)" }
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $Core = Join-Path $Repo "deploy\core"
 $EnvFile = Join-Path $Core ".env"
 $DataDir = Join-Path $Core "data"
 $LcaHome = Join-Path $env:USERPROFILE "lca"
+$Metrics = "127.0.0.1:20241"
 $Results = [ordered]@{}
 
 function Step($name) { Write-Host ""; Write-Host "== $name ==" -ForegroundColor Cyan }
@@ -40,11 +46,23 @@ function Refresh-Path {
 function Need($cmd, $hint) {
     if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) { throw "$cmd not found: $hint" }
 }
+function Sq($s) { $s -replace "'", "''" }    # for a value placed inside '...' in generated code
+function Get-HealthCode($url) {
+    # Windows PowerShell 5.1 throws on 4xx/5xx; return the status code either way (0 = no answer).
+    try { return [int](Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 5).StatusCode }
+    catch { if ($_.Exception.Response) { return [int]$_.Exception.Response.StatusCode } else { return 0 } }
+}
+function Wsl-Run($cmd) {
+    wsl.exe -d $WslDistro -- bash -lc $cmd
+    if ($LASTEXITCODE) { throw "WSL step failed ($LASTEXITCODE): $cmd" }
+}
 
 New-Item -ItemType Directory -Force $LcaHome | Out-Null
 Set-Location $Repo
 Need git "install Git for Windows"
 Need python "install Python 3.12 and tick 'Add to PATH'"
+python -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"
+if ($LASTEXITCODE) { throw "python on PATH is not a real Python 3.10+ (the Windows Store stub?)" }
 
 # ---- 0. stop the old Docker-era pieces -------------------------------------------------------
 Step "0. stop the old governor and the WSL pod"
@@ -54,9 +72,14 @@ if (Get-ScheduledTask -TaskName "LCA Core Governor" -ErrorAction SilentlyContinu
 Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "core_governor" } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 if ($MigrateFromWsl) {
+    # The [c] keeps pkill from matching this very bash command line.
     # `down` removes the containers (restart: unless-stopped would bring a second tunnel back),
     # keeps data/ and the ollama volume.
-    wsl.exe -d $WslDistro -- bash -lc "pkill -f 'core_governor.py watch'; cd $WslRepo/deploy/core && docker compose --profile ollama down"
+    Wsl-Run "pkill -f '[c]ore_governor.py watch' || true; cd $WslRepo/deploy/core && docker compose --profile ollama down"
+    $left = wsl.exe -d $WslDistro -- bash -lc "cd $WslRepo/deploy/core && docker compose --profile ollama ps -q"
+    if ($LASTEXITCODE -or $left) { throw "the WSL pod is still running; stop it before copying data\" }
+    $dd = wsl.exe -d $WslDistro -- bash -lc "grep -E '^LCA_DATA_DIR=' $WslRepo/deploy/core/.env | cut -d= -f2-"
+    if ($dd -and $dd.Trim() -notin @("./data", "data")) { throw "LCA_DATA_DIR in the WSL .env is not ./data; copy that folder by hand" }
 }
 Mark "0 stop old" "ok"
 
@@ -76,19 +99,24 @@ Step "2. data and .env"
 if ($MigrateFromWsl) {
     $wslCore = "\\wsl.localhost\$WslDistro" + ($WslRepo -replace "/", "\") + "\deploy\core"
     if (-not (Test-Path (Join-Path $DataDir "data\lca.db"))) {
-        if (Test-Path $DataDir) { Rename-Item $DataDir ("data.old-" + (Get-Date -Format "yyyyMMdd-HHmm")) }
+        # An older folder holds keys: keep it outside the repo, never under a name git could add.
+        if (Test-Path $DataDir) { Move-Item $DataDir (Join-Path $LcaHome ("data.old-" + (Get-Date -Format "yyyyMMdd-HHmm"))) }
         robocopy "$wslCore\data" $DataDir /E /R:1 /W:1 /NFL /NDL /NJH /NJS | Out-Null
         if ($LASTEXITCODE -ge 8) { throw "robocopy of data\ failed ($LASTEXITCODE)" }
     }
     if (-not (Test-Path $EnvFile)) { Copy-Item "$wslCore\.env" $EnvFile }
 }
 if (-not (Test-Path $EnvFile)) { Write-Host "MISSING: deploy\core\.env (copy deploy\core\.env.example and fill it in)"; exit 3 }
-Copy-Item $EnvFile (Join-Path $LcaHome "core.env.bak") -Force
+if ([IO.File]::ReadAllBytes($EnvFile) | Where-Object { $_ -gt 127 }) { throw ".env has non-ASCII characters; fix them by hand first (this script rewrites it as ASCII)" }
+$bak = Join-Path $LcaHome "core.env.bak"
+Copy-Item $EnvFile $bak -Force
 $lines = @(Get-Content $EnvFile | Where-Object {
     $_ -ne "# OLLAMA_MEM_LIMIT=6gOLLAMA_MEM_LIMIT=3g" -and $_ -notmatch "^LCA_OLLAMA_KEEP_ALIVE=" })
 $lines += "LCA_OLLAMA_KEEP_ALIVE=2h"
 Set-Content -Path $EnvFile -Value $lines -Encoding ascii
-icacls $EnvFile /inheritance:r /grant:r "${env:USERNAME}:(M)" "SYSTEM:(F)" "Administrators:(F)" | Out-Null
+foreach ($f in @($EnvFile, $bak)) {
+    icacls $f /inheritance:r /grant:r "${env:USERNAME}:(M)" "SYSTEM:(F)" "Administrators:(F)" | Out-Null
+}
 $vals = @{}
 foreach ($l in $lines) { if ($l -match "^([A-Za-z_][A-Za-z0-9_]*)=(.*)$") { $vals[$Matches[1]] = $Matches[2].Trim().Trim('"') } }
 $vals.Keys | Sort-Object | ForEach-Object { "   {0,-28} len={1}" -f $_, $vals[$_].Length }
@@ -99,31 +127,30 @@ Mark "2 env" "ok (secrets present, values not shown)"
 
 # ---- 3. Ollama -------------------------------------------------------------------------------
 Step "3. Ollama"
-$ollamaExe = Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama.exe"
-if (-not (Test-Path $ollamaExe) -and -not (Get-Command ollama -ErrorAction SilentlyContinue)) {
-    winget install --id Ollama.Ollama -e --silent --accept-source-agreements --accept-package-agreements
-    Refresh-Path
-}
+# Set the limits before installing: the installer starts the app, which reads them at start.
+$changed = $false
 foreach ($kv in @(@("OLLAMA_HOST", "127.0.0.1:11434"), @("OLLAMA_MAX_LOADED_MODELS", "1"), @("OLLAMA_NUM_PARALLEL", "1"))) {
+    if ([Environment]::GetEnvironmentVariable($kv[0], "User") -ne $kv[1]) { $changed = $true }
     [Environment]::SetEnvironmentVariable($kv[0], $kv[1], "User"); Set-Item "Env:$($kv[0])" $kv[1]
 }
-Refresh-Path
-if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) { $env:Path += ";" + (Split-Path $ollamaExe) }
-$up = $false
-try { Invoke-RestMethod http://127.0.0.1:11434/api/version -TimeoutSec 5 | Out-Null; $up = $true } catch {}
-if (-not $up) {
-    $app = Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama app.exe"
-    if (Test-Path $app) { Start-Process $app } else { Start-Process ollama -ArgumentList "serve" -WindowStyle Hidden }
-    foreach ($i in 1..30) {
-        Start-Sleep 2
-        try { Invoke-RestMethod http://127.0.0.1:11434/api/version -TimeoutSec 5 | Out-Null; $up = $true; break } catch {}
-    }
+$ollamaDir = Join-Path $env:LOCALAPPDATA "Programs\Ollama"
+if (-not (Test-Path (Join-Path $ollamaDir "ollama.exe")) -and -not (Get-Command ollama -ErrorAction SilentlyContinue)) {
+    winget install --id Ollama.Ollama -e --silent --accept-source-agreements --accept-package-agreements
+    if ($LASTEXITCODE) { throw "winget install Ollama failed ($LASTEXITCODE)" }
+    $changed = $true
 }
-if (-not $up) { throw "Ollama does not answer on 127.0.0.1:11434" }
-$tags = (Invoke-RestMethod http://127.0.0.1:11434/api/tags).models.name
+Refresh-Path
+if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) { $env:Path += ";$ollamaDir" }
+Need ollama "Ollama did not install; get it from https://ollama.com/download/windows"
+if ($changed) { Get-Process "ollama*" -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2 }
+if ((Get-HealthCode "http://127.0.0.1:11434/api/version") -ne 200) {
+    $app = Join-Path $ollamaDir "ollama app.exe"
+    if (Test-Path $app) { Start-Process $app } else { Start-Process ollama -ArgumentList "serve" -WindowStyle Hidden }
+    foreach ($i in 1..30) { Start-Sleep 2; if ((Get-HealthCode "http://127.0.0.1:11434/api/version") -eq 200) { break } }
+}
+if ((Get-HealthCode "http://127.0.0.1:11434/api/version") -ne 200) { throw "Ollama does not answer on 127.0.0.1:11434" }
+$tags = @((Invoke-RestMethod http://127.0.0.1:11434/api/tags).models.name)
 if ($tags -notcontains "qwen2.5-coder:1.5b") { ollama pull qwen2.5-coder:1.5b; if ($LASTEXITCODE) { throw "pull failed" } }
-$big = (Invoke-RestMethod http://127.0.0.1:11434/api/tags).models.name | Where-Object { $_ -match ":(7|14|32)b" }
-if ($big) { Write-Host "   WARNING: large model present ($($big -join ', ')); this host should keep only 1.5b/0.5b" }
 if (-not $SkipModelRelease) {
     if (-not (Test-Path $Gguf)) { throw "GGUF not found: $Gguf" }
     python scripts\model_refresh.py check $Gguf --base qwen2.5-coder:1.5b --ollama-host
@@ -133,65 +160,89 @@ if (-not $SkipModelRelease) {
     $reply = ollama run lca-ai:latest "Reply with the single word: ready"
     Write-Host "   lca-ai says: $reply"
 }
-Mark "3 ollama" ("ok: " + (((Invoke-RestMethod http://127.0.0.1:11434/api/tags).models.name) -join ", "))
+$tags = @((Invoke-RestMethod http://127.0.0.1:11434/api/tags).models.name)
+$other = $tags | Where-Object { $_ -notmatch "^(qwen2\.5-coder:(1\.5b|0\.5b)|lca-[a-z-]+:.*)$" }
+if ($other) { Write-Host "   WARNING: models this 8 GB host should not keep: $($other -join ', ') (ollama rm <name>)" }
+Mark "3 ollama" ("ok: " + ($tags -join ", "))
 
 # ---- 4. gateway + tunnel ---------------------------------------------------------------------
 Step "4. core gateway (127.0.0.1:8421) and tunnel"
 python -m pip install --quiet "psutil==7.2.2" "cryptography==50.0.1"
 if ($LASTEXITCODE) { throw "pip install failed" }
 $start = Join-Path $LcaHome "start-core.ps1"
+$log = Join-Path $LcaHome "core.log"
+# The loop restarts a crashed gateway (Task Scheduler only retries a failed launch) and rotates
+# the log at 10 MB, like the pod's json-file driver.
 @"
 `$ErrorActionPreference = 'Stop'
-Get-Content '$EnvFile' | ForEach-Object {
+Get-Content '$(Sq $EnvFile)' | ForEach-Object {
   if (`$_ -match '^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$' -and `$Matches[1] -ne 'TUNNEL_TOKEN') {
     [Environment]::SetEnvironmentVariable(`$Matches[1], `$Matches[2].Trim().Trim('"'), 'Process') } }
 `$env:PYTHONUNBUFFERED = '1'
+`$env:LCA_TUNNEL_METRICS = '$Metrics'
 `$ErrorActionPreference = 'Continue'   # the gateway logs to stderr; 5.1 must not treat that as an error
-Set-Location '$Repo'
-python '$Repo\deploy\gateway\app_server.example.py' --project-dir '$DataDir' --host 127.0.0.1 --port 8421 *>> '$LcaHome\core.log'
+Set-Location '$(Sq $Repo)'
+while (`$true) {
+  if ((Test-Path '$(Sq $log)') -and (Get-Item '$(Sq $log)').Length -gt 10MB) { Move-Item '$(Sq $log)' '$(Sq $log).1' -Force }
+  python '$(Sq $Repo)\deploy\gateway\app_server.example.py' --project-dir '$(Sq $DataDir)' --host 127.0.0.1 --port 8421 *>> '$(Sq $log)'
+  Start-Sleep 5
+}
 "@ | Set-Content $start -Encoding utf8
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable -MultipleInstances IgnoreNew
 $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$start`""
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-$settings = New-ScheduledTaskSettingsSet -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1) `
-    -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable
 Register-ScheduledTask -TaskName "LCA Core" -Action $action -Trigger $trigger -Settings $settings -RunLevel Limited -Force | Out-Null
-$healthy = $false
-try { Invoke-RestMethod http://127.0.0.1:8421/healthz -TimeoutSec 5 | Out-Null; $healthy = $true } catch {}
-if (-not $healthy) {
-    Start-ScheduledTask -TaskName "LCA Core"
-    foreach ($i in 1..45) {
-        Start-Sleep 2
-        try { $h = Invoke-RestMethod http://127.0.0.1:8421/healthz -TimeoutSec 5; $healthy = $true; break } catch {}
-    }
+
+# Always restart, so a second run serves the code just pulled.
+Stop-ScheduledTask -TaskName "LCA Core" -ErrorAction SilentlyContinue
+Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "start-core\.ps1|app_server\.example\.py" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep 2
+Start-ScheduledTask -TaskName "LCA Core"
+$code = 0
+foreach ($i in 1..45) { Start-Sleep 2; $code = Get-HealthCode "http://127.0.0.1:8421/healthz"; if ($code -eq 200) { break } }
+if ($code -ne 200) {
+    Get-Content $log -Tail 20
+    if ($code) { throw "gateway answers /healthz with HTTP $code (see core.log above)" } else { throw "gateway /healthz does not answer" }
 }
-if (-not $healthy) { Get-Content (Join-Path $LcaHome "core.log") -Tail 20; throw "gateway /healthz does not answer" }
 Mark "4a core" ("ok: /healthz " + ((Invoke-RestMethod http://127.0.0.1:8421/healthz) | ConvertTo-Json -Compress -Depth 3))
 
 $a = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c cd /d `"$Repo`" && python scripts\quota_rollover.py >> `"$LcaHome\quota.log`" 2>&1"
 $t = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Wednesday -At "15:05"
-Register-ScheduledTask -TaskName "LCA Quota Rollover" -Action $a -Trigger $t -RunLevel Limited -Force | Out-Null
+Register-ScheduledTask -TaskName "LCA Quota Rollover" -Action $a -Trigger $t -Settings $settings -RunLevel Limited -Force | Out-Null
 
 if (-not $SkipTunnel) {
     if (-not (Get-Command cloudflared -ErrorAction SilentlyContinue)) {
         winget install --id Cloudflare.cloudflared -e --silent --accept-source-agreements --accept-package-agreements
+        if ($LASTEXITCODE) { throw "winget install cloudflared failed ($LASTEXITCODE)" }
         Refresh-Path
     }
+    Need cloudflared "install it from https://github.com/cloudflare/cloudflared/releases"
+    # Windows PowerShell 5.1 turns redirected native stderr into a terminating error under
+    # ErrorActionPreference=Stop, so relax it around cloudflared (its output is discarded).
+    $ErrorActionPreference = "Continue"
+    if ($ReinstallTunnel -and (Get-Service cloudflared -ErrorAction SilentlyContinue)) {
+        cloudflared service uninstall *> $null; Start-Sleep 3
+    }
+    $code = 0
     if (-not (Get-Service cloudflared -ErrorAction SilentlyContinue)) {
-        # Windows PowerShell 5.1 turns redirected native stderr into a terminating error under
-        # ErrorActionPreference=Stop, so relax it for this one call (output is discarded anyway).
-        $ErrorActionPreference = "Continue"
         cloudflared service install $vals["TUNNEL_TOKEN"] *> $null
         $code = $LASTEXITCODE
-        $ErrorActionPreference = "Stop"
-        if ($code) { throw "cloudflared service install failed ($code)" }
     }
-    Start-Service cloudflared -ErrorAction SilentlyContinue
-    $pub = "no answer"
-    foreach ($i in 1..15) {
-        Start-Sleep 4
-        try { $pub = (Invoke-RestMethod https://core.lcacode.com/api/health -TimeoutSec 10 | ConvertTo-Json -Compress -Depth 3); break } catch {}
+    $ErrorActionPreference = "Stop"
+    if ($code -or -not (Get-Service cloudflared -ErrorAction SilentlyContinue)) { throw "cloudflared service install failed ($code)" }
+    # Expose the tunnel's metrics on loopback, as in the pod, so /healthz can report the tunnel.
+    $svcKey = "HKLM:\SYSTEM\CurrentControlSet\Services\cloudflared"
+    $img = (Get-ItemProperty $svcKey).ImagePath
+    if ($img -notmatch "--metrics" -and $img -match " tunnel run") {
+        Set-ItemProperty $svcKey ImagePath ($img -replace " tunnel run", " tunnel --metrics $Metrics run")
     }
-    Mark "4b tunnel" ("service " + (Get-Service cloudflared).Status + "; core.lcacode.com/api/health: " + $pub)
+    Remove-Variable img
+    Restart-Service cloudflared
+    $pub = 0
+    foreach ($i in 1..15) { Start-Sleep 4; $pub = Get-HealthCode "https://core.lcacode.com/api/health"; if ($pub -eq 200) { break } }
+    Mark "4b tunnel" ("service " + (Get-Service cloudflared).Status + "; core.lcacode.com/api/health HTTP $pub")
 }
 $vals.Clear()
 
@@ -228,8 +279,9 @@ if (-not $SkipBackup) {
 }
 if (-not $SkipBundle) {
     Step "6b. backend bundle"
-    python scripts\build_backend_bundle.py; if ($LASTEXITCODE) { throw "bundle build failed" }
-    $zip = Join-Path $Repo ("dist\backend-" + (git rev-parse --short HEAD) + ".zip")
+    # Same name the builder uses by default (backend-<first 7 of the sha>.zip), passed explicitly.
+    $zip = Join-Path $Repo ("dist\backend-" + (git rev-parse HEAD).Substring(0, 7) + ".zip")
+    python scripts\build_backend_bundle.py --out $zip; if ($LASTEXITCODE) { throw "bundle build failed" }
     python scripts\build_backend_bundle.py verify $zip; if ($LASTEXITCODE) { throw "bundle verify failed" }
     Mark "6b bundle" ("$zip  sha256 " + (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())
 }
