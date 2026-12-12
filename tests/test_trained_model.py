@@ -70,7 +70,9 @@ class FakeOllama:
         self.cmds, self.smoke = [], smoke
         self.tags = {"qwen2.5-coder:1.5b"}
 
-    def __call__(self, cmd, capture_output=True, text=True, timeout=None):
+    def __call__(self, cmd, capture_output=True, text=True, timeout=None, encoding=None, errors=None):
+        # ollama prints UTF-8; a Thai Windows locale (cp874) must not crash the reader thread.
+        assert (encoding, errors) == ("utf-8", "replace"), (encoding, errors)
         self.cmds.append(cmd)
         args = None
         if cmd[0] == "ollama":
