@@ -73,9 +73,12 @@ class SetupNativeTests(unittest.TestCase):
         stop = self.text.index('Stop-ScheduledTask -TaskName "LCA Core"')
         wait_stop = self.text.index('.State -ne "Running") { break }; Start-Sleep 1 }')
         start = self.text.index('Start-ScheduledTask -TaskName "LCA Core"\n')
-        check = self.text.index('throw "the LCA Core task did not start')
+        not_stopped = self.text.index('throw "the LCA Core task did not stop within 15 s')
+        check = self.text.index('throw ("the LCA Core task did not start')
         self.assertLess(stop, wait_stop)
-        self.assertLess(wait_stop, start)
+        self.assertLess(wait_stop, not_stopped)
+        self.assertLess(not_stopped, start)
+        self.assertIn("LastTaskResult, $log)", self.text)
         self.assertLess(start, check)
 
     def test_gateway_wait_allows_a_slow_cold_start(self):

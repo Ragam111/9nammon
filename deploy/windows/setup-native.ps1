@@ -231,11 +231,15 @@ Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match $mine } |
 # The task is IgnoreNew: a Start while the old run still reads Running is dropped silently
 # (seen on the HP: nothing listened on 8421). Wait until it has stopped, then check it started.
 foreach ($i in 1..15) { if ((Get-ScheduledTask -TaskName "LCA Core").State -ne "Running") { break }; Start-Sleep 1 }
+if ((Get-ScheduledTask -TaskName "LCA Core").State -eq "Running") {
+    throw "the LCA Core task did not stop within 15 s; a new start would be ignored (Task Scheduler: End the task, then run this again)"
+}
 Start-Sleep 2
 Start-ScheduledTask -TaskName "LCA Core"
 foreach ($i in 1..10) { if ((Get-ScheduledTask -TaskName "LCA Core").State -eq "Running") { break }; Start-Sleep 1 }
 if ((Get-ScheduledTask -TaskName "LCA Core").State -ne "Running") {
-    throw "the LCA Core task did not start (Task Scheduler state: $((Get-ScheduledTask -TaskName 'LCA Core').State))"
+    throw ("the LCA Core task did not start (state: {0}, last result: {1}; see {2})" -f `
+        (Get-ScheduledTask -TaskName "LCA Core").State, (Get-ScheduledTaskInfo -TaskName "LCA Core").LastTaskResult, $log)
 }
 $code = 0
 # On the HP (HDD) the first /healthz after a cold start took over 10 s. About 2 min while the
