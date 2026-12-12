@@ -60,6 +60,13 @@ function Wsl-Run($cmd) {
     if ($LASTEXITCODE) { throw "WSL step failed ($LASTEXITCODE): $cmd" }
 }
 
+if ((Test-Path $LcaHome) -and -not (Test-Path $LcaHome -PathType Container)) {
+    # Seen on the HP: %USERPROFILE%\lca was a plain file, so every copy into it failed.
+    # Keep that file (renamed), never delete it.
+    $aside = $LcaHome + ".file-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+    Move-Item $LcaHome $aside
+    Write-Host "   $LcaHome was a file, not a folder; kept it as $aside" -ForegroundColor Yellow
+}
 New-Item -ItemType Directory -Force $LcaHome | Out-Null
 Set-Location $Repo
 Need git "install Git for Windows"
