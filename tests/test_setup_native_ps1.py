@@ -82,6 +82,17 @@ class SetupNativeTests(unittest.TestCase):
         self.assertIn("LastTaskResult, $log)", self.text)
         self.assertLess(start, check)
 
+    def test_port_8421_must_be_free_before_the_task_starts(self):
+        # A leftover listener would keep 8421; the setup names it and stops, it never kills it.
+        kill = self.text.index("ForEach-Object { Stop-Process -Id $_.ProcessId")
+        held = self.text.index("Get-NetTCPConnection -LocalPort 8421 -State Listen")
+        refuse = self.text.index('throw "port 8421 is still in use after stopping LCA Core')
+        start = re.search(r'Start-ScheduledTask -TaskName "LCA Core"\r?\n', self.text).start()
+        self.assertLess(kill, held)
+        self.assertLess(held, refuse)
+        self.assertLess(refuse, start)
+        self.assertNotRegex(self.text, r"Stop-Process[^\n]*OwningProcess")
+
     def test_gateway_wait_allows_a_slow_cold_start(self):
         self.assertIn("-UseBasicParsing -TimeoutSec 15).StatusCode", self.text)
         self.assertIn("foreach ($i in 1..60) { Start-Sleep 2; $code = Get-HealthCode", self.text)

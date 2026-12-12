@@ -1633,8 +1633,27 @@ def default_data_dir() -> Path:
     return Path(base) / "LocalCodeAssistant" / "data"
 
 
+# On Windows, SO_REUSEADDR (http.server's default) lets a second process bind and listen on a
+# port another socket already listens on, and which one gets a new connection is undefined. A
+# gateway left over from an earlier start could then keep 8421 alongside the new one and never
+# answer, so /healthz hangs until the client gives up (seen on the HP: WinError 10053 in core.log,
+# setup step 4 "gateway /healthz does not answer"). SO_EXCLUSIVEADDRUSE makes the second bind fail
+# instead, as tests/localserver.py does for the test servers. Other platforms are unchanged.
+EXCLUSIVE_BIND = os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE")
+
+
 class GatewayServer(BoundedWorkersMixIn, HTTPServer):
-    """The HTTP server with a fixed worker pool (F4): at most ``LCA_MAX_WORKERS`` handler threads."""
+    """The HTTP server with a fixed worker pool (F4): at most ``LCA_MAX_WORKERS`` handler threads.
+
+    It never shares its port with another listener (see ``EXCLUSIVE_BIND``)."""
+
+    # SO_REUSEADDR and SO_EXCLUSIVEADDRUSE cannot be set together on one socket.
+    allow_reuse_address = not EXCLUSIVE_BIND
+
+    def server_bind(self):
+        if EXCLUSIVE_BIND:
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 def stop_drain_s(env) -> float:
