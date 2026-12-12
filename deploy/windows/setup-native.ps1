@@ -60,6 +60,13 @@ function Wsl-Run($cmd) {
     if ($LASTEXITCODE) { throw "WSL step failed ($LASTEXITCODE): $cmd" }
 }
 
+if ((Test-Path $LcaHome) -and -not (Test-Path $LcaHome -PathType Container)) {
+    # Seen on the HP: %USERPROFILE%\lca was a plain file, so every copy into it failed.
+    # Keep that file (renamed), never delete it.
+    $aside = $LcaHome + ".file-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+    Move-Item $LcaHome $aside
+    Write-Host "   $LcaHome was a file, not a folder; kept it as $aside" -ForegroundColor Yellow
+}
 New-Item -ItemType Directory -Force $LcaHome | Out-Null
 Set-Location $Repo
 Need git "install Git for Windows"
@@ -131,8 +138,6 @@ if ($MigrateFromWsl) {
 if (-not (Test-Path $EnvFile)) { Write-Host "MISSING: deploy\core\.env (copy deploy\core\.env.example and fill it in)"; exit 3 }
 if ([IO.File]::ReadAllBytes($EnvFile) | Where-Object { $_ -gt 127 }) { throw ".env has non-ASCII characters; fix them by hand first (this script rewrites it as ASCII)" }
 $bak = Join-Path $LcaHome "core.env.bak"
-# Seen on the HP: %USERPROFILE%\lca was gone by this step; make sure it is there again.
-New-Item -ItemType Directory -Force $LcaHome | Out-Null
 Copy-Item $EnvFile $bak -Force
 $lines = @(Get-Content $EnvFile | Where-Object {
     $_ -ne "# OLLAMA_MEM_LIMIT=6gOLLAMA_MEM_LIMIT=3g" -and $_ -notmatch "^LCA_OLLAMA_KEEP_ALIVE=" })

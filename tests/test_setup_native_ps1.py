@@ -69,10 +69,13 @@ class SetupNativeTests(unittest.TestCase):
         self.assertTrue(self.text.startswith("#Requires -RunAsAdministrator"))
         self.assertIn('$Host.Name -ne "ConsoleHost"', self.text)
 
-    def test_lca_home_exists_before_env_backup(self):
-        mk = self.text.rindex("New-Item -ItemType Directory -Force $LcaHome")
+    def test_lca_home_that_is_a_file_is_renamed_not_deleted(self):
+        guard = self.text.index("-not (Test-Path $LcaHome -PathType Container)")
+        mk = self.text.index("New-Item -ItemType Directory -Force $LcaHome")
+        self.assertLess(guard, mk)
+        self.assertIn("Move-Item $LcaHome $aside", self.text)
+        self.assertNotRegex(self.text, r"Remove-Item[^\n]*\$LcaHome")
         self.assertLess(mk, self.text.index("Copy-Item $EnvFile $bak -Force"))
-        self.assertGreater(mk, self.text.index('Step "2. data and .env"'))
 
     def test_broken_wsl_stops_with_a_fix_not_a_stack_trace(self):
         # Wsl/CO_E_SERVER_EXEC_FAILURE: probe before the first WSL step, print the restart steps.
