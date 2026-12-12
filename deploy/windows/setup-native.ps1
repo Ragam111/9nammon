@@ -50,9 +50,9 @@ function Need($cmd, $hint) {
     if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) { throw "$cmd not found: $hint" }
 }
 function Sq($s) { $s -replace "'", "''" }    # for a value placed inside '...' in generated code
-function Get-HealthCode($url) {
+function Get-HealthCode($url, $timeout = 15) {
     # Windows PowerShell 5.1 throws on 4xx/5xx; return the status code either way (0 = no answer).
-    try { return [int](Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 15).StatusCode }
+    try { return [int](Invoke-WebRequest $url -UseBasicParsing -TimeoutSec $timeout).StatusCode }
     catch { if ($_.Exception.Response) { return [int]$_.Exception.Response.StatusCode } else { return 0 } }
 }
 function Wsl-Run($cmd) {
@@ -258,14 +258,19 @@ if ((Get-ScheduledTask -TaskName "LCA Core").State -ne "Running") {
         (Get-ScheduledTask -TaskName "LCA Core").State, (Get-ScheduledTaskInfo -TaskName "LCA Core").LastTaskResult, $log)
 }
 $code = 0
-# On the HP (HDD) the first /healthz after a cold start took over 10 s. About 2 min while the
-# port refuses; up to ~17 min (60 x (2 s + 15 s)) if every probe hangs.
-foreach ($i in 1..60) { Start-Sleep 2; $code = Get-HealthCode "http://127.0.0.1:8421/healthz"; if ($code -eq 200) { break } }
+# On the HP (HDD, 8 GB, model loaded) /healthz sometimes stalled ~33 s and then answered in
+# 0.1 s; a 15 s probe gave up every time. Give each probe 60 s and the whole wait 10 min.
+$deadline = (Get-Date).AddMinutes(10)
+while ((Get-Date) -lt $deadline) {
+    Start-Sleep 2
+    $code = Get-HealthCode "http://127.0.0.1:8421/healthz" 60
+    if ($code -eq 200) { break }
+}
 if ($code -ne 200) {
     Get-Content $log -Tail 20 -ErrorAction SilentlyContinue
     if ($code) { throw "gateway answers /healthz with HTTP $code (see core.log above)" } else { throw "gateway /healthz does not answer" }
 }
-Mark "4a core" ("ok: /healthz " + ((Invoke-RestMethod http://127.0.0.1:8421/healthz) | ConvertTo-Json -Compress -Depth 3))
+Mark "4a core" ("ok: /healthz " + ((Invoke-RestMethod http://127.0.0.1:8421/healthz -TimeoutSec 60) | ConvertTo-Json -Compress -Depth 3))
 
 $a = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c cd /d `"$Repo`" && python scripts\quota_rollover.py >> `"$LcaHome\quota.log`" 2>&1"
 $t = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Wednesday -At "15:05"

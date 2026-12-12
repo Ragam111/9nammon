@@ -193,6 +193,7 @@ LOADED_FOR_S = 600
 # A fine-tune that fails faster than this (not in Ollama, bad file) is retried once on the
 # default; a slow failure is not, so the answer still ends inside Cloudflare's 100 s.
 FAST_FAIL_S = 10.0
+HEALTH_SLOW_S = 5.0           # /healthz slower than this logs which probe took the time
 STUCK_SLOT_S = 150            # a chat holding the slot longer than this is stuck (model timeout is 95 s)
 SOCKET_TIMEOUT_S = 30         # slow or half-open clients lose their thread after this
 # Graceful stop: in-flight requests get this long after SIGTERM/SIGINT. A chat ends inside
@@ -550,7 +551,9 @@ class Gateway:
     def health(self) -> tuple[int, dict]:
         if self.draining.is_set():   # stopping: nothing should route new work here
             return 503, {"status": "draining", "in_flight": self.inflight}
+        t0 = time.monotonic()
         store = org_store.store_health(self.project_root)
+        t_store = time.monotonic()
         store_state = {"backup": "backup", "unreadable": "unreadable"}.get(store["source"], "ok")
         now = time.monotonic()
         held = max((now - t for t in list(self.slot_started.values())), default=0.0)
@@ -558,6 +561,7 @@ class Gateway:
             backend_up = bool(model_backend.get_backend(self.project_root).is_available())
         except Exception:  # noqa: BLE001 — health must answer even if the probe breaks
             backend_up = False
+        t_backend = time.monotonic()
         body = {"store": store_state, "model_backend": "up" if backend_up else "down",
                 "chat_slot_held_s": round(held, 1), "chat_waiting": self.chat_slots.waiting,
                 "default_model": self.default_model}
@@ -566,6 +570,11 @@ class Gateway:
                                "refused": self.server.refused}
         if self.tunnel_metrics:
             body["tunnel"] = "ready" if _http_ok(f"http://{self.tunnel_metrics}/ready") else "not_ready"
+        t_end = time.monotonic()
+        if t_end - t0 > HEALTH_SLOW_S:   # say which probe stalled (seen on the HP: ~33 s, then 0.1 s)
+            print(f"[healthz][warn] slow: {t_end - t0:.1f} s (store {t_store - t0:.1f} s, "
+                  f"backend {t_backend - t_store:.1f} s, rest {t_end - t_backend:.1f} s)",
+                  file=sys.stderr, flush=True)
         failed = store_state == "unreadable" or held > STUCK_SLOT_S
         body["status"] = "fail" if failed else ("ok" if backend_up and store_state == "ok" else "degraded")
         return (503 if failed else 200), body
