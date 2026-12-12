@@ -69,6 +69,10 @@ class SetupNativeTests(unittest.TestCase):
         self.assertTrue(self.text.startswith("#Requires -RunAsAdministrator"))
         self.assertIn('$Host.Name -ne "ConsoleHost"', self.text)
 
+    def test_gateway_wait_allows_a_slow_cold_start(self):
+        self.assertIn("-UseBasicParsing -TimeoutSec 15).StatusCode", self.text)
+        self.assertIn("foreach ($i in 1..60) { Start-Sleep 2; $code = Get-HealthCode", self.text)
+
     def test_lca_home_that_is_a_file_is_renamed_not_deleted(self):
         guard = self.text.index("-not (Test-Path $LcaHome -PathType Container)")
         mk = self.text.index("New-Item -ItemType Directory -Force $LcaHome")

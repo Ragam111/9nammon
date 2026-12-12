@@ -52,7 +52,7 @@ function Need($cmd, $hint) {
 function Sq($s) { $s -replace "'", "''" }    # for a value placed inside '...' in generated code
 function Get-HealthCode($url) {
     # Windows PowerShell 5.1 throws on 4xx/5xx; return the status code either way (0 = no answer).
-    try { return [int](Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 5).StatusCode }
+    try { return [int](Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 15).StatusCode }
     catch { if ($_.Exception.Response) { return [int]$_.Exception.Response.StatusCode } else { return 0 } }
 }
 function Wsl-Run($cmd) {
@@ -231,7 +231,8 @@ Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match $mine } |
 Start-Sleep 2
 Start-ScheduledTask -TaskName "LCA Core"
 $code = 0
-foreach ($i in 1..45) { Start-Sleep 2; $code = Get-HealthCode "http://127.0.0.1:8421/healthz"; if ($code -eq 200) { break } }
+# Up to ~4 min: on the HP (HDD) the first /healthz after a cold start took over 10 s.
+foreach ($i in 1..60) { Start-Sleep 2; $code = Get-HealthCode "http://127.0.0.1:8421/healthz"; if ($code -eq 200) { break } }
 if ($code -ne 200) {
     Get-Content $log -Tail 20 -ErrorAction SilentlyContinue
     if ($code) { throw "gateway answers /healthz with HTTP $code (see core.log above)" } else { throw "gateway /healthz does not answer" }
