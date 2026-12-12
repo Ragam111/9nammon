@@ -98,8 +98,12 @@ class SetupNativeTests(unittest.TestCase):
         self.assertLess(time_wait, start)
 
     def test_gateway_wait_allows_a_slow_cold_start(self):
-        self.assertIn("-UseBasicParsing -TimeoutSec 15).StatusCode", self.text)
-        self.assertIn("foreach ($i in 1..60) { Start-Sleep 2; $code = Get-HealthCode", self.text)
+        # Seen on the HP: /healthz stalled ~33 s, then answered in 0.1 s.
+        self.assertIn("function Get-HealthCode($url, $timeout = 15)", self.text)
+        self.assertIn("-UseBasicParsing -TimeoutSec $timeout).StatusCode", self.text)
+        self.assertIn("$deadline = (Get-Date).AddMinutes(10)", self.text)
+        self.assertIn('$code = Get-HealthCode "http://127.0.0.1:8421/healthz" 60', self.text)
+        self.assertIn("Invoke-RestMethod http://127.0.0.1:8421/healthz -TimeoutSec 60", self.text)
 
     def test_lca_home_that_is_a_file_is_renamed_not_deleted(self):
         guard = self.text.index("-not (Test-Path $LcaHome -PathType Container)")
