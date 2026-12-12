@@ -92,6 +92,10 @@ class SetupNativeTests(unittest.TestCase):
         self.assertLess(held, refuse)
         self.assertLess(refuse, start)
         self.assertNotRegex(self.text, r"Stop-Process[^\n]*OwningProcess")
+        # An exclusive bind is refused while 8421 has TIME_WAIT connections: wait them out first.
+        time_wait = self.text.index("Get-NetTCPConnection -LocalPort 8421 -State TimeWait")
+        self.assertLess(refuse, time_wait)
+        self.assertLess(time_wait, start)
 
     def test_gateway_wait_allows_a_slow_cold_start(self):
         self.assertIn("-UseBasicParsing -TimeoutSec 15).StatusCode", self.text)

@@ -244,6 +244,13 @@ if ($held.Count) {
         "PID {0} {1}" -f $_.OwningProcess, $(if ($p) { $p.CommandLine } else { "(gone)" }) }) -join "; "
     throw "port 8421 is still in use after stopping LCA Core: $who (stop it, then run this again)"
 }
+# The gateway binds 8421 with SO_EXCLUSIVEADDRUSE, which Windows refuses while connections the
+# old gateway closed still sit in TIME_WAIT (up to ~4 min). Wait them out so the first start binds.
+foreach ($i in 1..50) {
+    if (-not @(Get-NetTCPConnection -LocalPort 8421 -State TimeWait -ErrorAction SilentlyContinue).Count) { break }
+    if ($i -eq 1) { Write-Host "   waiting for old connections on 8421 to close (up to 4 min)" }
+    Start-Sleep 5
+}
 Start-ScheduledTask -TaskName "LCA Core"
 foreach ($i in 1..10) { if ((Get-ScheduledTask -TaskName "LCA Core").State -eq "Running") { break }; Start-Sleep 1 }
 if ((Get-ScheduledTask -TaskName "LCA Core").State -ne "Running") {
