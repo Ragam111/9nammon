@@ -228,8 +228,15 @@ Stop-ScheduledTask -TaskName "LCA Core" -ErrorAction SilentlyContinue
 $mine = [regex]::Escape($start) + "|" + [regex]::Escape($Repo) + ".*app_server\.example\.py.*--port 8421"
 Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match $mine } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+# The task is IgnoreNew: a Start while the old run still reads Running is dropped silently
+# (seen on the HP: nothing listened on 8421). Wait until it has stopped, then check it started.
+foreach ($i in 1..15) { if ((Get-ScheduledTask -TaskName "LCA Core").State -ne "Running") { break }; Start-Sleep 1 }
 Start-Sleep 2
 Start-ScheduledTask -TaskName "LCA Core"
+foreach ($i in 1..10) { if ((Get-ScheduledTask -TaskName "LCA Core").State -eq "Running") { break }; Start-Sleep 1 }
+if ((Get-ScheduledTask -TaskName "LCA Core").State -ne "Running") {
+    throw "the LCA Core task did not start (Task Scheduler state: $((Get-ScheduledTask -TaskName 'LCA Core').State))"
+}
 $code = 0
 # On the HP (HDD) the first /healthz after a cold start took over 10 s. About 2 min while the
 # port refuses; up to ~17 min (60 x (2 s + 15 s)) if every probe hangs.

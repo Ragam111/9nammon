@@ -69,6 +69,15 @@ class SetupNativeTests(unittest.TestCase):
         self.assertTrue(self.text.startswith("#Requires -RunAsAdministrator"))
         self.assertIn('$Host.Name -ne "ConsoleHost"', self.text)
 
+    def test_core_task_restart_waits_for_stop_and_checks_start(self):
+        stop = self.text.index('Stop-ScheduledTask -TaskName "LCA Core"')
+        wait_stop = self.text.index('.State -ne "Running") { break }; Start-Sleep 1 }')
+        start = self.text.index('Start-ScheduledTask -TaskName "LCA Core"\n')
+        check = self.text.index('throw "the LCA Core task did not start')
+        self.assertLess(stop, wait_stop)
+        self.assertLess(wait_stop, start)
+        self.assertLess(start, check)
+
     def test_gateway_wait_allows_a_slow_cold_start(self):
         self.assertIn("-UseBasicParsing -TimeoutSec 15).StatusCode", self.text)
         self.assertIn("foreach ($i in 1..60) { Start-Sleep 2; $code = Get-HealthCode", self.text)
