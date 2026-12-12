@@ -1744,17 +1744,24 @@ def main(argv=None) -> int:
     p.add_argument("--port", type=int, default=DASHBOARD_PORT)
     a = p.parse_args(argv)
     gw = Gateway(a.project_dir, a.web_root, default_data_dir() / "dashboard-audit.log")
+    # Prepare the store before opening the port: a listening socket that is not served yet
+    # queues connections with no answer (on the HP's HDD this took ~30 s; clients timed out).
+    t0 = time.monotonic()
+    try:
+        org_store.init_storage(gw.project_root)  # migrate + one-time org.json import, logged by org_store
+    except Exception as exc:  # noqa: BLE001 — still start: /healthz reports the store as unreadable
+        print(f"app_server: key store not ready ({type(exc).__name__}); /healthz will say so", file=sys.stderr)
+    try:
+        if org_store.bootstrap_needed(gw.project_root):
+            print("app_server: no users yet; create the CEO and a key in the console first", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 — an unreadable store is reported by /healthz
+        print(f"app_server: cannot check for users ({type(exc).__name__})", file=sys.stderr)
+    print(f"app_server: store ready in {time.monotonic() - t0:.1f} s", file=sys.stderr, flush=True)
     try:
         server = build_server(gw, a.host, a.port)
     except (ValueError, OSError) as exc:
         print(f"app_server: {exc}", file=sys.stderr)
         return 2
-    try:
-        org_store.init_storage(gw.project_root)  # migrate + one-time org.json import, logged by org_store
-    except Exception as exc:  # noqa: BLE001 — still start: /healthz reports the store as unreadable
-        print(f"app_server: key store not ready ({type(exc).__name__}); /healthz will say so", file=sys.stderr)
-    if org_store.bootstrap_needed(gw.project_root):
-        print("app_server: no users yet; create the CEO and a key in the console first", file=sys.stderr)
     GracefulStop(gw, server, stop_drain_s(gw.env)).install()
     print(f"app_server on http://{a.host}:{server.server_address[1]}  keys from {gw.project_root / 'data' / 'lca.db'}",
           file=sys.stderr)
