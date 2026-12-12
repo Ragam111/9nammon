@@ -231,7 +231,8 @@ Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match $mine } |
 Start-Sleep 2
 Start-ScheduledTask -TaskName "LCA Core"
 $code = 0
-# Up to ~4 min: on the HP (HDD) the first /healthz after a cold start took over 10 s.
+# On the HP (HDD) the first /healthz after a cold start took over 10 s. About 2 min while the
+# port refuses; up to ~17 min (60 x (2 s + 15 s)) if every probe hangs.
 foreach ($i in 1..60) { Start-Sleep 2; $code = Get-HealthCode "http://127.0.0.1:8421/healthz"; if ($code -eq 200) { break } }
 if ($code -ne 200) {
     Get-Content $log -Tail 20 -ErrorAction SilentlyContinue
