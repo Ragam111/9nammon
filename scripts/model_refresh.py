@@ -110,7 +110,8 @@ class Ollama:
         self.log("+ " + shlex.join(cmd))
         if not self.apply:
             return dry_value
-        out = self.run_fn(cmd, capture_output=True, text=True, timeout=timeout)
+        out = self.run_fn(cmd, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=timeout)
         if out.returncode != 0:
             raise StepError(f"{args[0]} failed: {(out.stderr or '').strip()[:200]}")
         return out.stdout if capture else ""
@@ -124,7 +125,8 @@ class Ollama:
                     ["docker", "compose", "-f", str(self.compose), "cp", str(src), f"ollama:{dest}"]):
             self.log("+ " + shlex.join(cmd))
             if self.apply:
-                out = self.run_fn(cmd, capture_output=True, text=True, timeout=1800)
+                out = self.run_fn(cmd, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", timeout=1800)
                 if out.returncode != 0:
                     raise StepError(f"copy failed: {(out.stderr or '').strip()[:200]}")
         return dest
