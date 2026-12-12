@@ -100,6 +100,7 @@ import base64
 import hashlib
 import hmac
 import html
+import http.client
 import json
 import math
 import mimetypes
@@ -356,11 +357,21 @@ def _pkce_challenge(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
-def _http_ok(url: str, timeout: float = 0.5) -> bool:
+def _metrics_ready(hostport: str, timeout: float = 0.5) -> bool:
+    """GET http://<hostport>/ready on cloudflared's metrics server; True on 2xx.
+
+    http.client, not urllib: on Windows urlopen first consults the registry proxy settings,
+    and with a proxy override it resolves the host name (getfqdn), outside the socket timeout.
+    On the HP that made this 0.5 s probe take ~32 s and /healthz time out."""
+    host, _, port = hostport.rpartition(":")
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:
-            return 200 <= r.status < 300
-    except (OSError, ValueError):
+        conn = http.client.HTTPConnection(host or hostport, int(port) if host else 80, timeout=timeout)
+        try:
+            conn.request("GET", "/ready")
+            return 200 <= conn.getresponse().status < 300
+        finally:
+            conn.close()
+    except (OSError, ValueError, http.client.HTTPException):
         return False
 
 
@@ -569,7 +580,7 @@ class Gateway:
             body["workers"] = {"active": self.server.active, "max": self.server.max_workers,
                                "refused": self.server.refused}
         if self.tunnel_metrics:
-            body["tunnel"] = "ready" if _http_ok(f"http://{self.tunnel_metrics}/ready") else "not_ready"
+            body["tunnel"] = "ready" if _metrics_ready(self.tunnel_metrics) else "not_ready"
         t_end = time.monotonic()
         if t_end - t0 > HEALTH_SLOW_S:   # say which probe stalled (seen on the HP: ~33 s, then 0.1 s)
             print(f"[healthz][warn] slow: {t_end - t0:.1f} s (store {t_store - t0:.1f} s, "
