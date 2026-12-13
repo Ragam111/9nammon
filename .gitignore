@@ -79,9 +79,13 @@ agent_workspace/
 
 # local secrets for docker compose
 .env
+.env.lcacode
 .env.bak
 .env.tmp
 .env.*.bak
+apps/public-hub/.env
+apps/public-hub/.env.*
+!apps/public-hub/.env.example
 
 
 # agents_team runtime queue (legacy/agents_team.py keeps it beside itself)
