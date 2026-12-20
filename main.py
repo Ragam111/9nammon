@@ -131,3 +131,22 @@ async def chat(request: Request, body: ChatIn, auth: Auth = Depends(authenticate
         "answer": data["message"]["content"],
         "tokens": {"prompt": p_tokens, "completion": c_tokens, "used_this_month": used + p_tokens + c_tokens},
     }
+
+
+# --- Added for quiet Docker healthcheck ---
+import logging as _logging
+
+class _HealthCheckFilter(_logging.Filter):
+    def filter(self, record: _logging.LogRecord) -> bool:
+        return "/health" not in record.getMessage()
+
+_logging.getLogger("uvicorn.access").addFilter(_HealthCheckFilter())
+
+@app.get("/health")
+def health_check():
+    return {"status": "ok"}
+
+
+@app.api_route("/", methods=["GET", "HEAD"])
+def root():
+    return {"status": "ok", "service": "lca-api"}
