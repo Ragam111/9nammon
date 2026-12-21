@@ -75,6 +75,7 @@ flowchart TB
 | roles | `lca_core.roles` | แมปชื่อบทบาทไปที่โมดูล. `network` เป็นเท็จทุกแถว |
 | routes | `lca_core.routes` | `dispatch()` คืน dict ให้เกตเวย์เขียนลงซ็อกเก็ตเอง |
 | stubs | `lca_core.stubs` | `RagIndex` และ `McpEndpoint` โยน `NotImplementedError` |
+| resilience | `lca_core.resilience` | routing Plan A/B/C: 1.5B เป็นหลัก, 0.5B หรือ heuristic แบบกำหนดได้ และ hard stop สำหรับ C |
 
 เทมเพลตในลูปสั้นทั้งสี่บรรทัด: `obs:{n}`, `next:{n}`, `do:{n}`, `done?`
 
