@@ -14,6 +14,8 @@ PR นี้ไม่แก้ไฟล์ Python สองตัวนั้น
 - Windows 10 Pro x64, Intel Core i5-7400 (4 คอร์ / 4 เธรด), RAM 8GB, HDD หรือ SSD, การ์ดจอออนบอร์ด
 - `http://127.0.0.1:8420` และ `http://localhost:8420` = worker nodes (`local_dashboard/server.py`)
 - `http://127.0.0.1:8421` และ `http://localhost:8421` = main dashboard UI (`app_server.py` เสิร์ฟ `local_dashboard/web/`)
+- `https://lcacode.com` และ `https://core.lcacode.com` = public/LCA origin ที่ gateway ต้องอนุญาตตาม `DASHBOARD_ORIGINS`
+- OAuth redirect URI ที่อนุญาต: `http://localhost:8421/auth/google`, `http://127.0.0.1:8421/auth/google`, `https://lcacode.com/auth/google`, `https://core.lcacode.com/api/account/google/callback`
 - หน้าเว็บไม่ยิงไปหาพอร์ต 8420 เอง. มันถามเกตเวย์ที่ `/api/cluster/status` เท่านั้น
 
 ## ไฟล์ที่เกตเวย์ต้องเสิร์ฟที่รากของพอร์ต 8421

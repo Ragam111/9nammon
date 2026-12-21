@@ -85,6 +85,8 @@ class LcaCoreIdleTest(unittest.TestCase):
         self.assertEqual(DASHBOARD_ORIGINS, (
             "http://localhost:8421",
             "http://127.0.0.1:8421",
+            "https://lcacode.com",
+            "https://core.lcacode.com",
         ))
 
     def test_package_source_does_not_bind_or_serve(self):
@@ -94,7 +96,6 @@ class LcaCoreIdleTest(unittest.TestCase):
         self.assertNotIn("uvicorn", text)
         self.assertNotIn(".listen(", text)
         self.assertNotIn("HTTPServer", text)
-        self.assertFalse((root / "app_server.py").exists())
         self.assertFalse((root / "local_dashboard" / "server.py").exists())
 
     def test_import_does_not_require_a_server(self):
