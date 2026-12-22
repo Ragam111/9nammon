@@ -13,7 +13,7 @@ import secrets
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, TextIO
 from urllib.parse import quote
 
@@ -33,6 +33,17 @@ from .keystore import KeyStore
 from .local_provider import DEFAULT_LOCAL_CATALOG, OllamaLocalProvider, system_available_ram_gb
 from .logging_json import estimate_cost, log_event
 from .model_client import StreamResult, estimate_tokens, iter_text, list_models, open_stream, require_key
+from .phase3 import (
+    CircuitBreaker,
+    InferenceGate,
+    InferenceQueueFull,
+    LcaExecutionContract,
+    record_system_event,
+    record_verification,
+    resolve_execution_plan,
+    validate_model_mount,
+    verify_execution,
+)
 from .ratelimit import RateLimiter
 
 MAX_BODY_BYTES = 256 * 1024
@@ -50,6 +61,11 @@ class Context:
     http: httpx.AsyncClient
     log_stream: TextIO | None = None
     local: OllamaLocalProvider | None = None  # the Ollama adapter on 127.0.0.1; see local_provider.py
+    inference_gate: InferenceGate = field(default_factory=InferenceGate)
+    circuit_breaker: CircuitBreaker = field(default_factory=CircuitBreaker)
+    mount_status: dict[str, Any] = field(default_factory=dict)
+    warmup_status: str = "disabled"
+    active_plan: str = "A"
 
 
 def ctx_of(request: Request) -> Context:
@@ -120,10 +136,17 @@ def health_ready(request: Request) -> dict[str, Any]:
     except Exception:
         database_ok = False
     ready = database_ok
+    mount = ctx.mount_status
+    ollama_status = "configured" if ctx.local is not None and ctx.local.enabled else "not_configured"
+    if mount.get("status") == "mount_missing":
+        ollama_status = "mount_missing"
+        ready = False
     body = {
         "status": "ready" if ready else "degraded",
         "database": "ok" if database_ok else "error",
-        "ollama": "configured" if ctx.local is not None and ctx.local.enabled else "not_configured",
+        "ollama": ollama_status,
+        "warmup": ctx.warmup_status,
+        "mount": mount,
         "pid": os.getpid(),
     }
     return JSONResponse(status_code=200 if ready else 503, content=body)
@@ -343,13 +366,19 @@ async def _check_model(ctx: Context, requested: str | None, api_key: str) -> str
     """Use the requested model only when the server really lists it; otherwise the configured one."""
     if not requested or requested == ctx.settings.model_name:
         return ctx.settings.model_name
+    if ctx.local is not None and ctx.local.enabled and requested in (
+        "qwen2.5-coder:1.5b",
+        "qwen2.5-coder:0.5b",
+    ):
+        return requested
     if requested not in await list_models(ctx.http, ctx.settings, api_key):
         raise AppError("validation", "ไม่พบโมเดลนี้บนเซิร์ฟเวอร์ — เลือกใหม่จากรายการ")
     return requested
 
 
 @router.post("/run")
-async def run(body: RunIn, request: Request, user: auth.User = Depends(current_user)) -> StreamingResponse:
+async def run(body: RunIn, request: Request, user: auth.User = Depends(current_user),
+              active_plan: str = "A", phase3_status: bool = False) -> StreamingResponse:
     ctx = ctx_of(request)
     s = ctx.settings
     if len(body.prompt) > s.max_input_chars:
@@ -357,6 +386,11 @@ async def run(body: RunIn, request: Request, user: auth.User = Depends(current_u
     if body.max_output_tokens is not None and body.max_output_tokens > s.max_output_tokens:
         raise AppError("validation", f"ความยาวคำตอบสูงสุดคือ {s.max_output_tokens} token")
     cap = body.max_output_tokens or s.max_output_tokens
+    try:
+        await ctx.inference_gate.acquire()
+    except InferenceQueueFull as exc:
+        raise AppError("rate_limit", "คำขอโมเดลกำลังเต็ม — ลองใหม่อีกครั้ง", http_status=503,
+                       retry_after_s=2) from exc
     ctx.limiter.hit(f"user:{user.id}", s.rate_limit_user_per_min)
     api_key = ctx.keys.get()
     require_key(api_key, s.model_base_url)
@@ -369,16 +403,85 @@ async def run(body: RunIn, request: Request, user: auth.User = Depends(current_u
         upstream = await open_stream(ctx.http, s, api_key, body.prompt, model=model, max_tokens=cap)
     except Exception as exc:
         err = from_exception(exc)
-        _finish(ctx, run_id, user.id, StreamResult(), body.prompt, err, started, request.state.request_id, buckets)
+        await ctx.inference_gate.release()
+        _finish(ctx, run_id, user.id, StreamResult(), body.prompt, err, started, request.state.request_id,
+                buckets, active_plan)
         raise err from exc
-    stream = _relay(ctx, run_id, user.id, upstream, body.prompt, started, request.state.request_id, cap, buckets)
+    stream = _relay(ctx, run_id, user.id, upstream, body.prompt, started, request.state.request_id, cap,
+                    buckets, active_plan, phase3_status)
     return StreamingResponse(stream, media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @router.post("/v1/lca/execute")
 async def lca_execute(body: RunIn, request: Request, user: auth.User = Depends(current_user)) -> StreamingResponse:
-    return await run(body, request, user)
+    ctx = ctx_of(request)
+    ollama_status = "offline"
+    available_ram_mb = 0
+    if ctx.local is not None and ctx.local.enabled:
+        reachable, _ = await ctx.local.installed_models()
+        ollama_status = "ok" if reachable else "offline"
+        free_gb = ctx.local.free_ram_gb()
+        available_ram_mb = int((free_gb or 0) * 1024)
+    plan = resolve_execution_plan(
+        ollama_status,
+        available_ram_mb,
+        0,
+    )
+    if ctx.circuit_breaker.is_open:
+        plan = resolve_execution_plan("offline", available_ram_mb, 0)
+    ctx.active_plan = plan.active_plan
+
+    if plan.active_plan == "C":
+        started = time.perf_counter()
+        run_id = history.start(ctx.db, user.id, "deterministic", body.prompt)
+        text = "ใช้ Plan C: ตอบด้วย deterministic fallback โดยไม่เรียก Ollama"
+        result = StreamResult()
+        result.text_parts.append(text)
+        result.truncated = False
+        buckets = quota.plan_local(ctx.settings)
+
+        async def deterministic_stream() -> AsyncIterator[str]:
+            yield _sse("status", {"state": "loading", "active_plan": "C"})
+            yield _sse("status", {"state": "running", "active_plan": "C"})
+            yield _sse("delta", {"text": text})
+            usage = _finish(
+                ctx,
+                run_id,
+                user.id,
+                result,
+                body.prompt,
+                None,
+                started,
+                request.state.request_id,
+                buckets,
+                "C",
+            )
+            contract = LcaExecutionContract(
+                execution_id=run_id,
+                request_id=request.state.request_id,
+                active_plan="C",
+                status="fallback",
+                text=text,
+                verifier_passed=True,
+                latency_ms=int(usage["latency_ms"]),
+            )
+            yield _sse("done", contract.model_dump())
+
+        return StreamingResponse(
+            deterministic_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    body.model = plan.model or body.model
+    return await run(
+        body,
+        request,
+        user,
+        active_plan=plan.active_plan,
+        phase3_status=True,
+    )
 
 
 @router.get("/v1/lca/stream")
@@ -391,16 +494,16 @@ async def lca_stream(
 ) -> StreamingResponse:
     body = RunIn(prompt=prompt, model=model, max_output_tokens=max_output_tokens)
     assert request is not None
-    return await run(body, request, user)
+    return await lca_execute(body, request, user)
 
 
 @router.get("/v1/system/telemetry")
 def system_telemetry(request: Request, user: auth.User = Depends(current_user)) -> dict[str, Any]:
-    ctx_of(request)
+    ctx = ctx_of(request)
     return {
         "layers": {str(i): "healthy" for i in range(1, 9)},
-        "active_plan": "A",
-        "queue_depth": 0,
+        "active_plan": ctx.active_plan,
+        "queue_depth": ctx.inference_gate.queue_depth,
         "latency_ms": None,
         "pid": os.getpid(),
     }
@@ -421,16 +524,24 @@ def _sse(event: str, data: dict[str, Any]) -> str:
 
 
 async def _relay(ctx: Context, run_id: str, user_id: int, upstream: httpx.Response, prompt: str,
-                 started: float, request_id: str, max_tokens: int, buckets: list[quota.Bucket]) -> AsyncIterator[str]:
+                 started: float, request_id: str, max_tokens: int, buckets: list[quota.Bucket],
+                 active_plan: str = "A", phase3_status: bool = False) -> AsyncIterator[str]:
     """Forward deltas as SSE. On a mid-stream failure keep what arrived and report a retryable error."""
     result = StreamResult()
     err: AppError | None = None
     completed = False
     budget_s = max(1.0, ctx.settings.model_timeout_s - (time.perf_counter() - started))
-    yield _sse("start", {"run_id": run_id})
+    if phase3_status:
+        yield _sse("start", {"run_id": run_id, "status": "loading", "active_plan": active_plan})
+    else:
+        yield _sse("start", {"run_id": run_id})
+    running_sent = False
     try:
         async with asyncio.timeout(budget_s):  # total time for the whole answer, not just per chunk
             async for delta in iter_text(upstream, result, max_tokens * 8):
+                if phase3_status and not running_sent:
+                    yield _sse("status", {"state": "running", "active_plan": active_plan})
+                    running_sent = True
                 yield _sse("delta", {"text": delta})
         completed = True
     except Exception as exc:  # network drop, timeout or a bad chunk after streaming began
@@ -439,13 +550,24 @@ async def _relay(ctx: Context, run_id: str, user_id: int, upstream: httpx.Respon
     finally:
         if not completed and err is None:  # the browser went away before the end
             err = AppError("unknown", "การเชื่อมต่อถูกปิดก่อนได้คำตอบครบ")
-        usage = _finish(ctx, run_id, user_id, result, prompt, err, started, request_id, buckets)
+        usage = _finish(ctx, run_id, user_id, result, prompt, err, started, request_id, buckets, active_plan)
+        await ctx.inference_gate.release()
     if err is None:
-        yield _sse("done", {"run_id": run_id, "truncated": result.truncated, **usage})
+        yield _sse("done", {
+            "contract_version": "1",
+            "run_id": run_id,
+            "truncated": result.truncated,
+            "status": "ok",
+            "active_plan": active_plan,
+            "text": result.text,
+            "verifier_passed": usage["verifier_passed"],
+            **usage,
+        })
 
 
 def _finish(ctx: Context, run_id: str, user_id: int, result: StreamResult, prompt: str,
-            err: AppError | None, started: float, request_id: str, buckets: list[quota.Bucket]) -> dict[str, int]:
+            err: AppError | None, started: float, request_id: str, buckets: list[quota.Bucket],
+            active_plan: str = "A") -> dict[str, int | bool]:
     """Record history, quota and a JSON log line for one run. Returns the token usage."""
     tokens_in = result.tokens_in or estimate_tokens(prompt)
     tokens_out = result.tokens_out or estimate_tokens(result.text)
@@ -456,13 +578,31 @@ def _finish(ctx: Context, run_id: str, user_id: int, result: StreamResult, promp
     latency_ms = int((time.perf_counter() - started) * 1000)
     history.finish(ctx.db, run_id, status=status, output=result.text, error_type=err.type if err else None,
                    tokens_in=tokens_in, tokens_out=tokens_out, latency_ms=latency_ms)
+    verifier = verify_execution(result.text if err is None else "")
+    record_verification(ctx.db, run_id, verifier, active_plan, latency_ms)
+    if err is None:
+        ctx.circuit_breaker.record_success()
+    else:
+        ctx.circuit_breaker.record_failure()
+    if active_plan != "A":
+        record_system_event(
+            ctx.db,
+            layer_id=8,
+            event_type="fallback_transition",
+            message=f"execution {run_id} used Plan {active_plan}",
+        )
     if status != "error":
         quota.record_all(ctx.db, user_id, buckets, tokens_in + tokens_out)
     cost = estimate_cost(tokens_in + tokens_out, ctx.settings.cost_per_1k_tokens)
     log_event("run", ctx.log_stream, request_id=request_id, run_id=run_id, user_id=user_id, status=status,
               error_type=err.type if err else None, latency_ms=latency_ms, tokens_in=tokens_in,
               tokens_out=tokens_out, cost_estimate=cost)
-    return {"tokens_in": tokens_in, "tokens_out": tokens_out, "latency_ms": latency_ms}
+    return {
+        "tokens_in": tokens_in,
+        "tokens_out": tokens_out,
+        "latency_ms": latency_ms,
+        "verifier_passed": verifier.passed,
+    }
 
 
 # ---------- app wiring ----------
@@ -568,9 +708,30 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
                 available_ram_gb=local_ram_gb or system_available_ram_gb,
                 enabled=s.local_models_enabled,
             )
-            app.state.ctx = Context(s, Database(s.data_dir / "app.db"), KeyStore(s.model_api_key, s.data_dir),
-                                    RateLimiter(), client, log_stream, local=local)
-            yield
+            gate = InferenceGate(max_workers=1, max_waiting=1)
+            circuit_breaker = CircuitBreaker(failure_threshold=2)
+            mount_status = validate_model_mount(s.ollama_models_path).model_dump()
+            warmup_status = "disabled"
+            if s.local_models_enabled:
+                reachable, _ = await local.installed_models()
+                warmup_status = "ready" if reachable else "unreachable"
+            app.state.ctx = Context(
+                s,
+                Database(s.data_dir / "app.db"),
+                KeyStore(s.model_api_key, s.data_dir),
+                RateLimiter(),
+                client,
+                log_stream,
+                local=local,
+                inference_gate=gate,
+                circuit_breaker=circuit_breaker,
+                mount_status=mount_status,
+                warmup_status=warmup_status,
+            )
+            try:
+                yield
+            finally:
+                gate.shutdown()
 
     app = FastAPI(title="backend-frontend API", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.trusted_nets = parse_networks(s.trusted_proxies)
