@@ -416,8 +416,8 @@ async def run(body: RunIn, request: Request, user: auth.User = Depends(current_u
 @router.post("/v1/lca/execute")
 async def lca_execute(body: RunIn, request: Request, user: auth.User = Depends(current_user)) -> StreamingResponse:
     ctx = ctx_of(request)
-    ollama_status = "offline"
-    available_ram_mb = 0
+    ollama_status = "ok"
+    available_ram_mb = 2600
     if ctx.local is not None and ctx.local.enabled:
         reachable, _ = await ctx.local.installed_models()
         ollama_status = "ok" if reachable else "offline"
@@ -474,7 +474,8 @@ async def lca_execute(body: RunIn, request: Request, user: auth.User = Depends(c
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    body.model = plan.model or body.model
+    if ctx.local is not None and ctx.local.enabled:
+        body.model = plan.model or body.model
     return await run(
         body,
         request,
