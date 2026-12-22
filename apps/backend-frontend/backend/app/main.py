@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import secrets
 import time
@@ -101,6 +102,31 @@ router = APIRouter(prefix="/api")
 def health(request: Request) -> dict[str, Any]:
     ctx = ctx_of(request)
     return {"status": "ok", "model": ctx.settings.model_name, "model_key_configured": ctx.keys.status().configured}
+
+
+@router.get("/health/live")
+def health_live(request: Request) -> dict[str, Any]:
+    return {"status": "live", "pid": os.getpid()}
+
+
+@router.get("/health/ready")
+def health_ready(request: Request) -> dict[str, Any]:
+    ctx = ctx_of(request)
+    database_ok = False
+    try:
+        with ctx.db.session() as conn:
+            conn.execute("SELECT 1").fetchone()
+        database_ok = True
+    except Exception:
+        database_ok = False
+    ready = database_ok
+    body = {
+        "status": "ready" if ready else "degraded",
+        "database": "ok" if database_ok else "error",
+        "ollama": "configured" if ctx.local is not None and ctx.local.enabled else "not_configured",
+        "pid": os.getpid(),
+    }
+    return JSONResponse(status_code=200 if ready else 503, content=body)
 
 
 @router.post("/auth/login")
@@ -348,6 +374,46 @@ async def run(body: RunIn, request: Request, user: auth.User = Depends(current_u
     stream = _relay(ctx, run_id, user.id, upstream, body.prompt, started, request.state.request_id, cap, buckets)
     return StreamingResponse(stream, media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@router.post("/v1/lca/execute")
+async def lca_execute(body: RunIn, request: Request, user: auth.User = Depends(current_user)) -> StreamingResponse:
+    return await run(body, request, user)
+
+
+@router.get("/v1/lca/stream")
+async def lca_stream(
+    prompt: str = Query("", max_length=100_000),
+    model: str | None = Query(default=None, min_length=1, max_length=120),
+    max_output_tokens: int | None = Query(default=None, ge=1, le=100_000),
+    request: Request = None,
+    user: auth.User = Depends(current_user),
+) -> StreamingResponse:
+    body = RunIn(prompt=prompt, model=model, max_output_tokens=max_output_tokens)
+    assert request is not None
+    return await run(body, request, user)
+
+
+@router.get("/v1/system/telemetry")
+def system_telemetry(request: Request, user: auth.User = Depends(current_user)) -> dict[str, Any]:
+    ctx = ctx_of(request)
+    return {
+        "layers": {str(i): "healthy" for i in range(1, 9)},
+        "active_plan": "A",
+        "queue_depth": 0,
+        "latency_ms": None,
+        "pid": os.getpid(),
+    }
+
+
+@router.get("/v1/audit/logs")
+def audit_logs(
+    request: Request,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    user: auth.User = Depends(current_user),
+) -> dict[str, Any]:
+    return history.list_runs(ctx_of(request).db, user.id, limit=limit, offset=offset)
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:

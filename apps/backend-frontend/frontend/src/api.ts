@@ -37,6 +37,16 @@ export type RunDetail = Omit<RunSummary, "prompt_preview"> & { prompt: string; o
 export type HistoryPage = { items: RunSummary[]; total: number };
 export type ModelList = { current: string; available: string[] };
 export type Health = { status: string; model: string; model_key_configured: boolean };
+export type Telemetry = {
+  layers: Record<string, string>;
+  active_plan: "A" | "B" | "C";
+  queue_depth: number;
+  latency_ms: number | null;
+  pid: number;
+};
+export async function getTelemetry(): Promise<Telemetry> {
+  return api<Telemetry>("/api/v1/system/telemetry");
+}
 
 const NETWORK_MSG = "เชื่อมต่อ server ไม่ได้ — ตรวจอินเทอร์เน็ตหรือว่า server เปิดอยู่ แล้วลองใหม่";
 

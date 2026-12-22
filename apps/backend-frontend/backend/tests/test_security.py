@@ -20,6 +20,8 @@ from tests.helpers import FakeModel, make_settings, ok_stream
 
 PUBLIC = {
     ("GET", "/api/health"),
+    ("GET", "/api/health/live"),
+    ("GET", "/api/health/ready"),
     ("POST", "/api/auth/login"),
     ("POST", "/api/auth/logout"),
     ("GET", "/api/auth/oauth/providers"),
@@ -70,10 +72,10 @@ class AuthEverywhereTest(unittest.TestCase):
         with client:
             found = set(endpoints(client.app))
         self.assertTrue(PUBLIC <= found)
-        # 30 = 6 public (health, login, logout, and the 3 OAuth routes) + 24 that need login
+        # 36 = 8 public (health/live/ready, login, logout, and the 3 OAuth routes) + 28 that need login
         # (incl. 3 account routes, 3 admin routes in admin.py which also need the admin role,
         # and 8 chat routes in chat.py, among them GET /api/chat/local/health).
-        self.assertEqual(len(found), 30, "new endpoint added: add it to PUBLIC or check its auth here")
+        self.assertEqual(len(found), 36, "new endpoint added: add it to PUBLIC or check its auth here")
 
     def test_admin_only_endpoints_refuse_normal_users(self) -> None:
         client, _ = build()

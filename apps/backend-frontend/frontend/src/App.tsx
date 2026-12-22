@@ -8,6 +8,8 @@ import { Login } from "./pages/Login";
 import { Onboarding } from "./pages/Onboarding";
 import { Settings } from "./pages/Settings";
 import { Workbench } from "./pages/Workbench";
+import { System } from "./pages/System";
+import { HostStatus } from "./components/HostStatus";
 import { hrefFor, navigate, useRoute, type Route } from "./router";
 import { Showcase } from "./Showcase";
 
@@ -30,7 +32,7 @@ function applyTheme(theme: Theme): void {
 }
 
 const NAV: { route: Route; label: string }[] = [
-  { route: "workbench", label: "หน้าทำงาน" }, { route: "chat", label: "แชท" }, { route: "history", label: "ประวัติ" }, { route: "settings", label: "ตั้งค่า" },
+  { route: "workbench", label: "หน้าทำงาน" }, { route: "chat", label: "แชท" }, { route: "system", label: "ระบบ" }, { route: "history", label: "ประวัติ" }, { route: "settings", label: "ตั้งค่า" },
 ];
 
 export function App() {
@@ -74,6 +76,7 @@ export function App() {
                   </a>
                 ))}
               </nav>
+              <HostStatus />
               <div className="ml-auto w-36">
                 <Select label="ธีม" value={theme} onChange={(e) => setTheme(e.target.value as Theme)} options={[
                   { value: "system", label: "ตามระบบ" }, { value: "light", label: "สว่าง" }, { value: "dark", label: "มืด" },
@@ -85,6 +88,7 @@ export function App() {
             {route === "workbench" && <Workbench onAuthLost={onAuthLost} />}
             {route === "chat" && <Chat onAuthLost={onAuthLost} />}
             {route === "history" && <History onAuthLost={onAuthLost} />}
+            {route === "system" && <System />}
             {route === "settings" && <Settings onLogout={() => void onLogout()} onAuthLost={onAuthLost} />}
             {route === "onboarding" && <Onboarding user={user} />}
           </main>

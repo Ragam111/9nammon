@@ -1,11 +1,11 @@
 // Minimal hash router: #/, #/history, #/settings, #/onboarding, #/showcase. No dependency needed.
 import { useEffect, useState } from "react";
 
-export type Route = "workbench" | "history" | "settings" | "onboarding" | "showcase" | "chat";
+export type Route = "workbench" | "history" | "settings" | "onboarding" | "showcase" | "chat" | "system";
 
 const ROUTES: Record<string, Route> = {
   "": "workbench", "#/": "workbench", "#/history": "history", "#/settings": "settings",
-  "#/onboarding": "onboarding", "#/showcase": "showcase", "#/chat": "chat",
+  "#/onboarding": "onboarding", "#/showcase": "showcase", "#/chat": "chat", "#/system": "system",
 };
 
 export const hrefFor = (route: Route): string => (route === "workbench" ? "#/" : `#/${route}`);
