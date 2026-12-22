@@ -10,7 +10,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal
 
-from lca_core.resilience import plan_route
 from pydantic import BaseModel, Field
 
 from .db import Database
@@ -147,23 +146,23 @@ def resolve_execution_plan(
             model=None,
             reason="Ollama unavailable: deterministic fallback",
         )
-    decision = plan_route(
-        ollama_status=ollama_status,
-        available_ram_mb=available_ram_mb,
-        latency_ms=latency_ms,
-    )
-    plan = decision["plan"]
-    if plan == "A":
-        status = "ok"
-    elif plan == "B":
+    ram = int(available_ram_mb or 0)
+    latency = int(latency_ms or 0)
+    if ram < 2200 or latency > 3000:
+        plan = "B"
         status = "fallback"
+        model = "qwen2.5-coder:0.5b"
+        reason = "low RAM or high latency"
     else:
-        status = "error"
+        plan = "A"
+        status = "ok"
+        model = "qwen2.5-coder:1.5b"
+        reason = "healthy Ollama, sufficient RAM, and low latency"
     return ExecutionPlan(
         active_plan=plan,
         status=status,
-        model=decision["model"],
-        reason=decision["reason"],
+        model=model,
+        reason=reason,
     )
 
 
