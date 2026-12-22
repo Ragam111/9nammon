@@ -35,7 +35,7 @@ export function HostStatus() {
   const database = ready?.database ?? "unknown";
   const model = ready?.ollama ?? "unknown";
   return (
-    <div className="flex flex-wrap items-center gap-2 text-xs" aria-label="HostAtom status">
+    <div className="flex flex-wrap items-center gap-2 text-xs" role="status" aria-label="HostAtom status">
       <span className="rounded-sm border border-line px-2 py-1">Backend: {backend}</span>
       <span className="rounded-sm border border-line px-2 py-1">DB: {database}</span>
       <span className="rounded-sm border border-line px-2 py-1">Ollama: {model}</span>
