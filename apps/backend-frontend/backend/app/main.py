@@ -500,11 +500,21 @@ async def lca_stream(
 @router.get("/v1/system/telemetry")
 def system_telemetry(request: Request, user: auth.User = Depends(current_user)) -> dict[str, Any]:
     ctx = ctx_of(request)
+    with ctx.db.session() as conn:
+        fallback_events = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT id, layer_id, event_type, message, created_at "
+                "FROM system_events WHERE event_type='fallback_transition' "
+                "ORDER BY id DESC LIMIT 20",
+            ).fetchall()
+        ]
     return {
         "layers": {str(i): "healthy" for i in range(1, 9)},
         "active_plan": ctx.active_plan,
         "queue_depth": ctx.inference_gate.queue_depth,
         "latency_ms": None,
+        "fallback_events": fallback_events,
         "pid": os.getpid(),
     }
 
@@ -632,6 +642,12 @@ def _check_request(request: Request, ctx: Context) -> None:
         raise AppError("validation", "ต้องระบุขนาดข้อมูล (Content-Length)", http_status=411)
     origin = request.headers.get("origin")
     same = f"{request.url.scheme}://{request.url.netloc}"
+    if (
+        request.url.path.startswith("/api/v1/")
+        and ctx.settings.internal_proxy_token
+        and request.headers.get("x-lca-internal-proxy") != ctx.settings.internal_proxy_token
+    ):
+        raise AppError("auth", "internal proxy authentication required")
     if request.method in _UNSAFE and origin and origin not in ctx.settings.cors_origins and origin != same:
         raise AppError("auth", "คำขอนี้มาจากโดเมนที่ไม่ได้รับอนุญาต")
     if request.url.path != "/api/health":

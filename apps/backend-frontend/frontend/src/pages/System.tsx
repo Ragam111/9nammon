@@ -50,6 +50,18 @@ export function System() {
               </article>
             ))}
           </div>
+          <section className="grid gap-2" aria-label="Fallback events">
+            <h2 className="text-sm font-semibold">Fallback events</h2>
+            {telemetry.fallback_events.length === 0 && (
+              <p className="text-sm text-muted">ยังไม่มีเหตุการณ์ fallback</p>
+            )}
+            {telemetry.fallback_events.map((event) => (
+              <article key={event.id} className="rounded-md border border-line bg-surface p-3 text-sm">
+                <span className="text-muted">Layer {event.layer_id}</span>
+                <span> · {event.event_type} · {event.message}</span>
+              </article>
+            ))}
+          </section>
         </>
       )}
     </section>

@@ -43,6 +43,7 @@ export type Telemetry = {
   queue_depth: number;
   latency_ms: number | null;
   pid: number;
+  fallback_events: Array<{ id: number; layer_id: number; event_type: string; message: string; created_at: string }>;
 };
 export async function getTelemetry(): Promise<Telemetry> {
   return api<Telemetry>("/api/v1/system/telemetry");
@@ -84,8 +85,20 @@ export const json = (method: string, body?: unknown): RequestInit =>
 
 // ---------- streaming run ----------
 
-export type RunHandlers = { onStart?: (runId: string) => void; onDelta: (text: string) => void; signal?: AbortSignal };
-export type RunDone = { runId: string; tokens_in: number; tokens_out: number; latency_ms: number };
+export type RunHandlers = {
+  onStart?: (runId: string) => void;
+  onStatus?: (status: "loading" | "running", activePlan: "A" | "B" | "C") => void;
+  onDelta: (text: string) => void;
+  signal?: AbortSignal;
+};
+export type RunDone = {
+  runId: string;
+  tokens_in: number;
+  tokens_out: number;
+  latency_ms: number;
+  active_plan: "A" | "B" | "C";
+  verifier_passed: boolean;
+};
 
 type SseEvent = { event: string; data: Record<string, unknown> };
 
@@ -107,12 +120,25 @@ function parseBlock(block: string): SseEvent | null {
 function handleEvent(ev: SseEvent, h: RunHandlers, state: { runId: string; gotText: boolean }): RunDone | null {
   const d = ev.data;
   if (ev.event === "start") { state.runId = String(d.run_id); h.onStart?.(state.runId); }
+  if (ev.event === "status") {
+    h.onStatus?.(
+      String(d.state) === "running" ? "running" : "loading",
+      d.active_plan === "B" || d.active_plan === "C" ? d.active_plan : "A",
+    );
+  }
   if (ev.event === "delta") { state.gotText = true; h.onDelta(String(d.text)); }
   if (ev.event === "error") {
     throw new ApiError(d.type as ErrorType, String(d.message), Boolean(d.retryable), d.request_id as string | undefined, undefined, Boolean(d.partial));
   }
   if (ev.event === "done") {
-    return { runId: state.runId, tokens_in: Number(d.tokens_in), tokens_out: Number(d.tokens_out), latency_ms: Number(d.latency_ms) };
+    return {
+      runId: state.runId,
+      tokens_in: Number(d.tokens_in),
+      tokens_out: Number(d.tokens_out),
+      latency_ms: Number(d.latency_ms),
+      active_plan: d.active_plan === "B" || d.active_plan === "C" ? d.active_plan : "A",
+      verifier_passed: d.verifier_passed === true,
+    };
   }
   return null;
 }
@@ -127,7 +153,7 @@ export async function streamRun(prompt: string, h: RunHandlers, opts: RunOptions
     ...(opts.model ? { model: opts.model } : {}),
     ...(opts.maxOutputTokens ? { max_output_tokens: opts.maxOutputTokens } : {}),
   };
-  const res = await send("/api/run", { ...json("POST", body), signal: h.signal });
+  const res = await send("/api/v1/lca/execute", { ...json("POST", body), signal: h.signal });
   const reader = res.body?.getReader();
   if (!reader) throw new ApiError("unknown", "browser นี้อ่านคำตอบแบบ streaming ไม่ได้", false);
   const decoder = new TextDecoder();
