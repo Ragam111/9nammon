@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import secrets
 import hashlib
 import re
+import secrets
 from typing import Any
 
 from .db import Database

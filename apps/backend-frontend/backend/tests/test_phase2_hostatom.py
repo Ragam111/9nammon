@@ -1,10 +1,10 @@
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 
+from app.auth import create_user
 from app.db import Database
 from app.history import start
-from app.auth import create_user
 
 
 class Phase2ContractsTest(unittest.TestCase):

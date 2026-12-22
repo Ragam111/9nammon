@@ -396,7 +396,7 @@ async def lca_stream(
 
 @router.get("/v1/system/telemetry")
 def system_telemetry(request: Request, user: auth.User = Depends(current_user)) -> dict[str, Any]:
-    ctx = ctx_of(request)
+    ctx_of(request)
     return {
         "layers": {str(i): "healthy" for i in range(1, 9)},
         "active_plan": "A",
