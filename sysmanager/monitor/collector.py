@@ -47,7 +47,7 @@ class Collector:
         disk_io_start = psutil.disk_io_counters(perdisk=True) or {}
         net_start = psutil.net_io_counters()
         # Prime per-process CPU counters; the first call always reads 0.
-        procs = self._prime_processes()
+        procs = [] if self.top_n <= 0 else self._prime_processes()
 
         # cpu_percent(interval=...) blocks for the whole window and doubles as
         # our timer, so disk/net deltas below are measured over the same span.
@@ -63,7 +63,9 @@ class Collector:
         disks = self._disk_usage()
         disk_io = self._disk_io_metrics(disk_io_start, disk_io_end, wall)
         network = self._network_metrics(net_start, net_end, wall)
-        top_by_cpu, top_by_memory = self._top_processes(procs)
+        top_by_cpu, top_by_memory = (
+            ([], []) if self.top_n <= 0 else self._top_processes(procs)
+        )
 
         return Snapshot(
             timestamp=time.time(),
