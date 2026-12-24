@@ -10,6 +10,7 @@ async function login(page: Page): Promise<void> {
   const password = process.env.E2E_PASSWORD;
   if (!password) throw new Error("E2E_PASSWORD is not set (playwright.config.ts sets it)");
   await page.goto("/");
+  await page.getByRole("button", { name: "Login", exact: true }).click();
   await page.getByLabel("ชื่อผู้ใช้").fill(USER);
   await page.getByLabel("รหัสผ่าน").fill(password);
   await page.getByRole("button", { name: "เข้าสู่ระบบ" }).click();

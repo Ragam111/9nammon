@@ -10,6 +10,7 @@ import { Settings } from "./pages/Settings";
 import { Workbench } from "./pages/Workbench";
 import { hrefFor, navigate, useRoute, type Route } from "./router";
 import { Showcase } from "./Showcase";
+import { EnterpriseCore } from "./enterprise/EnterpriseCore";
 
 type Theme = "system" | "light" | "dark";
 const THEME_KEY = "bf-theme";
@@ -30,7 +31,7 @@ function applyTheme(theme: Theme): void {
 }
 
 const NAV: { route: Route; label: string }[] = [
-  { route: "workbench", label: "หน้าทำงาน" }, { route: "chat", label: "แชท" }, { route: "history", label: "ประวัติ" }, { route: "settings", label: "ตั้งค่า" },
+  { route: "workbench", label: "หน้าทำงาน" }, { route: "enterprise", label: "Agent Core" }, { route: "chat", label: "แชท" }, { route: "history", label: "ประวัติ" }, { route: "settings", label: "ตั้งค่า" },
 ];
 
 export function App() {
@@ -81,8 +82,9 @@ export function App() {
               </div>
             </div>
           </header>
-          <main className="mx-auto max-w-5xl p-4">
+          <main className={`mx-auto p-4 ${route === "enterprise" ? "max-w-[1600px]" : "max-w-5xl"}`}>
             {route === "workbench" && <Workbench onAuthLost={onAuthLost} />}
+            {route === "enterprise" && <EnterpriseCore />}
             {route === "chat" && <Chat onAuthLost={onAuthLost} />}
             {route === "history" && <History onAuthLost={onAuthLost} />}
             {route === "settings" && <Settings onLogout={() => void onLogout()} onAuthLost={onAuthLost} />}

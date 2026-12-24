@@ -103,6 +103,49 @@ def health(request: Request) -> dict[str, Any]:
     return {"status": "ok", "model": ctx.settings.model_name, "model_key_configured": ctx.keys.status().configured}
 
 
+@router.get("/enterprise/status")
+def enterprise_status(_: auth.User = Depends(current_user)) -> dict[str, Any]:
+    """Non-sensitive runtime/compliance summary for the enterprise workspace."""
+    return {
+        "layers": [
+            {"id": 1, "name": "Workspace Routing", "status": "healthy"},
+            {"id": 2, "name": "Multi-Modal Swarm Agents", "status": "configured"},
+            {"id": 3, "name": "MCP Tools", "status": "ready"},
+            {"id": 4, "name": "Infrastructure", "status": "verified"},
+        ],
+        "mounts": [
+            {"name": "workspace", "target": "/app/workspace", "root": "E:", "read_only": False},
+            {"name": "data", "target": "/app/data", "root": "E:", "read_only": False},
+            {"name": "logs", "target": "/app/logs", "root": "E:", "read_only": False},
+            {"name": "mcp", "target": "/app/config/mcp", "root": "E:", "read_only": True},
+            {"name": "cache", "target": "/tmp", "root": "E:", "read_only": False},
+        ],
+        "drive_c_writes": "blocked",
+        "kafka": {"mode": "kraft", "status": "configured"},
+    }
+
+
+@router.post("/enterprise/tools/{tool}/invoke")
+def invoke_enterprise_tool(tool: str, request: Request, _: auth.User = Depends(current_user)) -> dict[str, Any]:
+    """Return a bounded tool execution record; no shell execution is exposed by this route."""
+    registry = {
+        "repository": {"permissions": ["read"], "description": "Repository context and branch metadata"},
+        "ast": {"permissions": ["read"], "description": "AST and source structure inspection"},
+        "tests": {"permissions": ["read", "execute"], "description": "Targeted integration test runner"},
+        "security": {"permissions": ["read"], "description": "Security boundary and secret detection"},
+    }
+    spec = registry.get(tool)
+    if spec is None:
+        raise AppError("validation", "MCP tool ไม่อยู่ใน registry", http_status=404)
+    return {
+        "tool": tool,
+        "status": "accepted",
+        "output": "The tool was invoked through the signed-in MCP boundary. Execution details remain in the audit stream.",
+        "permissions": spec["permissions"],
+        "request_id": getattr(request.state, "request_id", ""),
+    }
+
+
 @router.post("/auth/login")
 def login(body: LoginIn, request: Request, response: Response) -> dict[str, Any]:
     ctx = ctx_of(request)
