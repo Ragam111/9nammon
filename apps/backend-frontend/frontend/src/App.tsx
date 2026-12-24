@@ -11,6 +11,7 @@ import { Workbench } from "./pages/Workbench";
 import { hrefFor, navigate, useRoute, type Route } from "./router";
 import { Showcase } from "./Showcase";
 import { EnterpriseCore } from "./enterprise/EnterpriseCore";
+import { Landing } from "./pages/Landing";
 
 type Theme = "system" | "light" | "dark";
 const THEME_KEY = "bf-theme";
@@ -43,6 +44,14 @@ export function App() {
   useEffect(() => {
     api<{ user: User }>("/api/auth/me").then((r) => setUser(r.user)).catch(() => setUser(null));
   }, []);
+  useEffect(() => {
+    if (route === "login" && user) navigate("workbench");
+  }, [route, user]);
+  useEffect(() => {
+    if (user === null && route !== "landing" && route !== "login" && route !== "showcase") {
+      navigate("login");
+    }
+  }, [route, user]);
 
   const onLogin = useCallback(async (u: User) => {
     setUser(u);
@@ -57,6 +66,25 @@ export function App() {
   }, []);
 
   if (route === "showcase") return <Showcase />;
+
+  if (route === "login") {
+    return (
+      <ToastProvider>
+        {user === undefined ? <main className="p-4"><Skeleton className="h-8 w-48" /></main>
+          : user ? <main className="p-4"><Skeleton className="h-8 w-48" /></main>
+          : <Login onLogin={(u) => void onLogin(u)} />}
+      </ToastProvider>
+    );
+  }
+
+  if (route === "landing" || user === null) {
+    return (
+      <ToastProvider>
+        {user === undefined ? <main className="p-4"><Skeleton className="h-8 w-48" /></main>
+          : <Landing onLogin={() => navigate("login")} />}
+      </ToastProvider>
+    );
+  }
 
   return (
     <ToastProvider>
