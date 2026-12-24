@@ -4,8 +4,15 @@ import { BiomeCanvas } from "./BiomeCanvas";
 
 type WorkspaceRole = "Admin" | "Engineer" | "Auditor" | "Viewer";
 
+const readWorkspaceRole = (): WorkspaceRole => {
+  const role = window.localStorage.getItem("lca-workspace-role");
+  return role === "Admin" || role === "Engineer" || role === "Auditor" || role === "Viewer"
+    ? role
+    : "Engineer";
+};
+
 export function Landing({ onLogin }: { onLogin: () => void }) {
-  const [role, setRole] = useState<WorkspaceRole>("Engineer");
+  const [role, setRole] = useState<WorkspaceRole>(readWorkspaceRole);
   const [menuOpen, setMenuOpen] = useState(false);
 
   return (
@@ -19,7 +26,11 @@ export function Landing({ onLogin }: { onLogin: () => void }) {
             <Select
               label="Workspace"
               value={role}
-              onChange={(event) => setRole(event.target.value as WorkspaceRole)}
+              onChange={(event) => {
+                const nextRole = event.target.value as WorkspaceRole;
+                setRole(nextRole);
+                window.localStorage.setItem("lca-workspace-role", nextRole);
+              }}
               options={["Admin", "Engineer", "Auditor", "Viewer"].map((value) => ({ value, label: value }))}
               className="min-h-10 w-36 border-white/10 bg-[#0b1d21]/80 text-[#edf7f3]"
             />
@@ -40,10 +51,15 @@ export function Landing({ onLogin }: { onLogin: () => void }) {
       {menuOpen && (
         <aside className="absolute right-4 top-20 z-30 w-[min(22rem,calc(100vw-2rem))] rounded-md border border-white/10 bg-[#0b1d21]/95 p-3 shadow-2xl backdrop-blur-xl">
           <p className="mb-2 text-xs uppercase tracking-[0.16em] text-[#96aaa4]">System</p>
-          {["Documentation", "Runtime status", "Audit console", "Admin views"].map((item) => (
-            <button key={item} type="button" className="block w-full rounded-sm px-3 py-2 text-left text-sm hover:bg-white/5">
+          {[
+            ["Documentation", "#/enterprise"],
+            ["Runtime status", "#/enterprise"],
+            ["Audit console", "#/history"],
+            ["Admin views", "#/settings"],
+          ].map(([item, href]) => (
+            <a key={item} href={href} className="block rounded-sm px-3 py-2 text-left text-sm text-[#edf7f3] no-underline hover:bg-white/5">
               {item}
-            </button>
+            </a>
           ))}
         </aside>
       )}

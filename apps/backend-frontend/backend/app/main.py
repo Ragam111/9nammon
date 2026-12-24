@@ -9,6 +9,7 @@ import asyncio
 import json
 import re
 import secrets
+import socket
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -106,6 +107,11 @@ def health(request: Request) -> dict[str, Any]:
 @router.get("/enterprise/status")
 def enterprise_status(_: auth.User = Depends(current_user)) -> dict[str, Any]:
     """Non-sensitive runtime/compliance summary for the enterprise workspace."""
+    try:
+        with socket.create_connection(("kafka", 9092), timeout=0.5):
+            kafka_status = "healthy"
+    except OSError:
+        kafka_status = "offline"
     return {
         "layers": [
             {"id": 1, "name": "Workspace Routing", "status": "healthy"},
@@ -121,7 +127,7 @@ def enterprise_status(_: auth.User = Depends(current_user)) -> dict[str, Any]:
             {"name": "cache", "target": "/tmp", "root": "E:", "read_only": False},
         ],
         "drive_c_writes": "blocked",
-        "kafka": {"mode": "kraft", "status": "configured"},
+        "kafka": {"mode": "kraft", "status": kafka_status},
     }
 
 

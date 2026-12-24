@@ -108,6 +108,8 @@ class AuthTest(unittest.TestCase):
             body = status.json()
             self.assertEqual(body["drive_c_writes"], "blocked")
             self.assertEqual(len(body["layers"]), 4)
+            self.assertEqual(body["kafka"]["mode"], "kraft")
+            self.assertIn(body["kafka"]["status"], {"healthy", "offline"})
             self.assertTrue(all(not mount["read_only"] or mount["target"] == "/app/config/mcp" for mount in body["mounts"]))
 
             invoke = client.post("/api/enterprise/tools/security/invoke", json={"action": "inspect"})

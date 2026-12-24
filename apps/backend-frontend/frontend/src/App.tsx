@@ -52,6 +52,10 @@ export function App() {
       navigate("login");
     }
   }, [route, user]);
+  useEffect(() => {
+    if (!user) return;
+    if (route === "settings" && user.role !== "admin") navigate("workbench");
+  }, [route, user]);
 
   const onLogin = useCallback(async (u: User) => {
     setUser(u);
