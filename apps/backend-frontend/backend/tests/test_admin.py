@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import io
 import hashlib
 import hmac
+import io
 import unittest
 
 from fastapi.testclient import TestClient

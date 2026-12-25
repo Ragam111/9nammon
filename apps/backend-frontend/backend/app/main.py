@@ -134,7 +134,7 @@ async def payment_webhook(provider: str, request: Request) -> dict[str, Any]:
     try:
         event = json.loads(payload)
     except json.JSONDecodeError:
-        raise AppError("validation", "รูปแบบ Webhook JSON ไม่ถูกต้อง", http_status=400)
+        raise AppError("validation", "รูปแบบ Webhook JSON ไม่ถูกต้อง", http_status=400) from None
     if not isinstance(event, dict):
         raise AppError("validation", "Webhook payload ต้องเป็น JSON object", http_status=400)
 
@@ -158,7 +158,7 @@ async def payment_webhook(provider: str, request: Request) -> dict[str, Any]:
         timestamp = parts.get("t")
         supplied = parts.get("v1")
         if timestamp and supplied:
-            signed_payload = f"{timestamp}.{payload.decode('utf-8')}".encode("utf-8")
+            signed_payload = f"{timestamp}.{payload.decode('utf-8')}".encode()
             expected = hmac.new(
                 ctx.settings.payment_webhook_secret.encode("utf-8"),
                 signed_payload,
@@ -203,7 +203,8 @@ def enterprise_status(_: auth.User = Depends(current_user)) -> dict[str, Any]:
             {"name": "data", "target": "/app/data", "root": "E:", "read_only": False},
             {"name": "logs", "target": "/app/logs", "root": "E:", "read_only": False},
             {"name": "mcp", "target": "/app/config/mcp", "root": "E:", "read_only": True},
-            {"name": "cache", "target": "/tmp", "root": "E:", "read_only": False},
+            # Container /tmp is explicitly bind-mounted to the Drive E cache.
+            {"name": "cache", "target": "/tmp", "root": "E:", "read_only": False},  # noqa: S108
         ],
         "drive_c_writes": "blocked",
         "kafka": {"mode": "kraft", "status": kafka_status},
@@ -225,22 +226,53 @@ def invoke_enterprise_tool(tool: str, request: Request, _: auth.User = Depends(c
     return {
         "tool": tool,
         "status": "accepted",
-        "output": "The tool was invoked through the signed-in MCP boundary. Execution details remain in the audit stream.",
+        "output": (
+            "The tool was invoked through the signed-in MCP boundary. "
+            "Execution details remain in the audit stream."
+        ),
         "permissions": spec["permissions"],
         "request_id": getattr(request.state, "request_id", ""),
     }
 
 
 @router.post("/enterprise/swarm/run")
-def start_enterprise_swarm(body: SwarmRunIn, request: Request, user: auth.User = Depends(current_user)) -> dict[str, Any]:
+def start_enterprise_swarm(
+    body: SwarmRunIn,
+    request: Request,
+    user: auth.User = Depends(current_user),
+) -> dict[str, Any]:
     """Create a metadata-only swarm run and DAG. Prompt text and source are never persisted."""
     ctx = ctx_of(request)
     run_id = f"swarm_{secrets.token_hex(8)}"
     tasks = [
-        {"id": f"{run_id}:planner", "agent": "Planner", "role": "Task DAG and LCA routing", "status": "complete", "dependencies": []},
-        {"id": f"{run_id}:vision", "agent": "Vision", "role": "Layout and visual context", "status": "complete", "dependencies": ["planner"]},
-        {"id": f"{run_id}:coder", "agent": "Coder", "role": "Minimal source patch", "status": "running", "dependencies": ["planner", "vision"]},
-        {"id": f"{run_id}:verifier", "agent": "Verifier", "role": "AST, tests, and security", "status": "waiting", "dependencies": ["coder"]},
+        {
+            "id": f"{run_id}:planner",
+            "agent": "Planner",
+            "role": "Task DAG and LCA routing",
+            "status": "complete",
+            "dependencies": [],
+        },
+        {
+            "id": f"{run_id}:vision",
+            "agent": "Vision",
+            "role": "Layout and visual context",
+            "status": "complete",
+            "dependencies": ["planner"],
+        },
+        {
+            "id": f"{run_id}:coder",
+            "agent": "Coder",
+            "role": "Minimal source patch",
+            "status": "running",
+            "dependencies": ["planner", "vision"],
+        },
+        {
+            "id": f"{run_id}:verifier",
+            "agent": "Verifier",
+            "role": "AST, tests, and security",
+            "status": "waiting",
+            "dependencies": ["coder"],
+        },
     ]
     with ctx.db.session() as conn:
         conn.execute(
@@ -293,7 +325,11 @@ def enterprise_swarm_status(request: Request, user: auth.User = Depends(current_
 
 
 @router.post("/enterprise/swarm/checkpoint")
-def save_enterprise_checkpoint(body: SwarmCheckpointIn, request: Request, user: auth.User = Depends(current_user)) -> dict[str, Any]:
+def save_enterprise_checkpoint(
+    body: SwarmCheckpointIn,
+    request: Request,
+    user: auth.User = Depends(current_user),
+) -> dict[str, Any]:
     """Persist a metadata-only resumable checkpoint, never prompt/source payloads."""
     ctx = ctx_of(request)
     checkpoint_id = f"cp_{secrets.token_hex(8)}"

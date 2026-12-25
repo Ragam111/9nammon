@@ -7,9 +7,9 @@ identity gets its own user row, so a provider login cannot take over a password 
 
 from __future__ import annotations
 
-import hmac
-import hashlib
 import base64
+import hashlib
+import hmac
 import secrets
 from dataclasses import dataclass
 from urllib.parse import urlencode

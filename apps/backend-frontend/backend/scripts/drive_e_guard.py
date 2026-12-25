@@ -20,7 +20,7 @@ def main() -> int:
         return 2
 
     try:
-        mounts = open("/proc/mounts", "r", encoding="utf-8").read().lower()
+        mounts = open("/proc/mounts", encoding="utf-8").read().lower()
     except OSError:
         print("SOC2 guard could not inspect mounts", file=sys.stderr)
         return 2
