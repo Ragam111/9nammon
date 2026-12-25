@@ -93,6 +93,22 @@ class RunIn(BaseModel):
     max_output_tokens: int | None = Field(default=None, ge=1, le=100_000)
 
 
+class SwarmRunIn(BaseModel):
+    prompt: str = Field(min_length=1, max_length=100_000)
+    latency_ms: int = Field(default=0, ge=0, le=60_000)
+    cost_usd: float = Field(default=0.08, ge=0.0, le=1.5)
+
+
+class SwarmCheckpointIn(BaseModel):
+    run_id: str = Field(min_length=1, max_length=64)
+    phase: str = Field(pattern=r"^(OBSERVE|HYPOTHESIZE|EXECUTE|VERIFY|DONE|BLOCKED)$")
+    iteration: int = Field(default=1, ge=1, le=100)
+    hypothesis: str = Field(default="", max_length=1000)
+    error_signature: str = Field(default="", max_length=500)
+    verified_changes: list[str] = Field(default_factory=list, max_length=64)
+    next_action: str = Field(default="", max_length=1000)
+
+
 # ---------- routes ----------
 
 router = APIRouter(prefix="/api")
@@ -150,6 +166,95 @@ def invoke_enterprise_tool(tool: str, request: Request, _: auth.User = Depends(c
         "permissions": spec["permissions"],
         "request_id": getattr(request.state, "request_id", ""),
     }
+
+
+@router.post("/enterprise/swarm/run")
+def start_enterprise_swarm(body: SwarmRunIn, request: Request, user: auth.User = Depends(current_user)) -> dict[str, Any]:
+    """Create a metadata-only swarm run and DAG. Prompt text and source are never persisted."""
+    ctx = ctx_of(request)
+    run_id = f"swarm_{secrets.token_hex(8)}"
+    tasks = [
+        {"id": f"{run_id}:planner", "agent": "Planner", "role": "Task DAG and LCA routing", "status": "complete", "dependencies": []},
+        {"id": f"{run_id}:vision", "agent": "Vision", "role": "Layout and visual context", "status": "complete", "dependencies": ["planner"]},
+        {"id": f"{run_id}:coder", "agent": "Coder", "role": "Minimal source patch", "status": "running", "dependencies": ["planner", "vision"]},
+        {"id": f"{run_id}:verifier", "agent": "Verifier", "role": "AST, tests, and security", "status": "waiting", "dependencies": ["coder"]},
+    ]
+    with ctx.db.session() as conn:
+        conn.execute(
+            "INSERT INTO enterprise_runs (id, user_id, prompt_chars, status, latency_ms, cost_budget_usd) "
+            "VALUES (?, ?, ?, 'executing', ?, ?)",
+            (run_id, user.id, len(body.prompt), body.latency_ms, body.cost_usd),
+        )
+        for task in tasks:
+            conn.execute(
+                "INSERT INTO enterprise_tasks (id, run_id, agent, role, status, dependencies) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (task["id"], run_id, task["agent"], task["role"], task["status"], json.dumps(task["dependencies"])),
+            )
+    return {"run_id": run_id, "status": "executing", "tasks": tasks}
+
+
+@router.get("/enterprise/swarm/status")
+def enterprise_swarm_status(request: Request, user: auth.User = Depends(current_user)) -> dict[str, Any]:
+    """Return the latest tenant-scoped DAG and checkpoint metadata."""
+    ctx = ctx_of(request)
+    with ctx.db.session() as conn:
+        run = conn.execute(
+            "SELECT id, prompt_chars, status, latency_ms, cost_budget_usd, created_at, updated_at "
+            "FROM enterprise_runs WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (user.id,),
+        ).fetchone()
+        if run is None:
+            return {"run": None, "tasks": [], "checkpoints": []}
+        tasks = conn.execute(
+            "SELECT id, agent, role, status, dependencies FROM enterprise_tasks "
+            "WHERE run_id = ? ORDER BY created_at",
+            (run["id"],),
+        ).fetchall()
+        checkpoints = conn.execute(
+            "SELECT id, phase, iteration, hypothesis, error_signature, verified_changes, next_action, created_at "
+            "FROM enterprise_checkpoints WHERE run_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 20",
+            (run["id"],),
+        ).fetchall()
+    return {
+        "run": dict(run),
+        "tasks": [
+            {**dict(task), "dependencies": json.loads(task["dependencies"])}
+            for task in tasks
+        ],
+        "checkpoints": [
+            {**dict(checkpoint), "verified_changes": json.loads(checkpoint["verified_changes"])}
+            for checkpoint in checkpoints
+        ],
+    }
+
+
+@router.post("/enterprise/swarm/checkpoint")
+def save_enterprise_checkpoint(body: SwarmCheckpointIn, request: Request, user: auth.User = Depends(current_user)) -> dict[str, Any]:
+    """Persist a metadata-only resumable checkpoint, never prompt/source payloads."""
+    ctx = ctx_of(request)
+    checkpoint_id = f"cp_{secrets.token_hex(8)}"
+    with ctx.db.session() as conn:
+        run = conn.execute(
+            "SELECT id FROM enterprise_runs WHERE id = ? AND user_id = ?",
+            (body.run_id, user.id),
+        ).fetchone()
+        if run is None:
+            raise AppError("validation", "ไม่พบ swarm run ของผู้ใช้นี้", http_status=404)
+        conn.execute(
+            "INSERT INTO enterprise_checkpoints "
+            "(id, run_id, phase, iteration, hypothesis, error_signature, verified_changes, next_action) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (checkpoint_id, body.run_id, body.phase, body.iteration, body.hypothesis,
+             body.error_signature, json.dumps(body.verified_changes), body.next_action),
+        )
+        run_status = "done" if body.phase == "DONE" else "blocked" if body.phase == "BLOCKED" else "verifying"
+        conn.execute(
+            "UPDATE enterprise_runs SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') "
+            "WHERE id = ?",
+            (run_status, body.run_id),
+        )
+    return {"checkpoint_id": checkpoint_id, "run_id": body.run_id, "phase": body.phase}
 
 
 @router.post("/auth/login")

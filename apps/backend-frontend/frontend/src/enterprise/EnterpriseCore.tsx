@@ -23,9 +23,14 @@ export function EnterpriseCore() {
   const [toolOutput, setToolOutput] = useState("Repository MCP is idle.");
   const [toolBusy, setToolBusy] = useState(false);
   const [compliance, setCompliance] = useState<EnterpriseStatus | null>(null);
+  const [dagStatus, setDagStatus] = useState("DAG ready");
+  const [swarmRunId, setSwarmRunId] = useState("");
 
   useEffect(() => {
     api<EnterpriseStatus>("/api/enterprise/status").then(setCompliance).catch(() => setCompliance(null));
+    api<SwarmStatus>("/api/enterprise/swarm/status").then((status) => {
+      if (status.run) setDagStatus(`${status.run.status} · ${status.tasks.length} subtasks`);
+    }).catch(() => setDagStatus("DAG ready"));
   }, []);
 
   const selectedThread = useMemo(
@@ -33,7 +38,19 @@ export function EnterpriseCore() {
     [thread],
   );
 
-  const runSwarm = () => {
+  const runSwarm = async () => {
+    let runId = swarmRunId;
+    try {
+      const result = await api<{ run_id: string; status: string; tasks: unknown[] }>(
+        "/api/enterprise/swarm/run",
+        json("POST", { prompt, latency_ms: 1200, cost_usd: 0.08 }),
+      );
+      runId = result.run_id;
+      setSwarmRunId(runId);
+      setDagStatus(`executing · ${result.tasks.length} subtasks`);
+    } catch {
+      setDagStatus("blocked · session unavailable");
+    }
     setAgents((current) => current.map((agent) => ({
       ...agent,
       status: agent.name === "Planner" || agent.name === "Vision"
@@ -54,6 +71,19 @@ export function EnterpriseCore() {
       setAgents((current) => current.map((agent) => agent.name === "Verifier"
         ? { ...agent, status: "complete", progress: 100 }
         : agent));
+      if (runId) {
+        void api<unknown>(
+          "/api/enterprise/swarm/checkpoint",
+          json("POST", {
+            run_id: runId,
+            phase: "DONE",
+            iteration: 1,
+            hypothesis: "Swarm DAG completed within the interactive LCA budget",
+            verified_changes: ["metadata-only swarm checkpoint"],
+            next_action: "Present artifact for graduation",
+          }),
+        ).then(() => setDagStatus("done · 4 subtasks")).catch(() => setDagStatus("blocked · checkpoint unavailable"));
+      }
     }, 1300);
   };
 
@@ -160,11 +190,11 @@ export function EnterpriseCore() {
               <Button variant="primary" onClick={runSwarm} disabled={!prompt.trim()}>
                 Run swarm
               </Button>
-              <Button variant="secondary">Open task DAG</Button>
+              <Button variant="secondary" onClick={() => setActivePreview("topology")}>Open task DAG</Button>
             </div>
           </Card>
 
-          <Card title="Swarm coordination" actions={<Badge status="warn">DAG in progress</Badge>}>
+          <Card title="Swarm coordination" actions={<Badge status={dagStatus.startsWith("done") ? "ok" : "warn"}>{dagStatus}</Badge>}>
             <div className="grid gap-2 sm:grid-cols-2">
               {agents.map((agent) => (
                 <div key={agent.name} className="rounded-sm border border-line bg-surface-2 p-3">
@@ -363,6 +393,12 @@ type EnterpriseStatus = {
   mounts: { name: string; target: string; root: string; read_only: boolean }[];
   drive_c_writes: string;
   kafka: { mode: string; status: string };
+};
+
+type SwarmStatus = {
+  run: { id: string; status: string } | null;
+  tasks: { id: string; agent: string; status: string }[];
+  checkpoints: { phase: string }[];
 };
 
 function TopologyView() {

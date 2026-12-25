@@ -73,6 +73,36 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS chat_messages_conversation ON chat_messages (conversation_id, created_at);
+CREATE TABLE IF NOT EXISTS enterprise_runs (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    prompt_chars INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL CHECK (status IN ('observing','planning','executing','verifying','done','blocked')),
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    cost_budget_usd REAL NOT NULL DEFAULT 0.08,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE TABLE IF NOT EXISTS enterprise_tasks (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES enterprise_runs(id) ON DELETE CASCADE,
+    agent TEXT NOT NULL CHECK (agent IN ('Planner','Vision','Coder','Verifier')),
+    role TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('waiting','running','complete','blocked')),
+    dependencies TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE TABLE IF NOT EXISTS enterprise_checkpoints (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES enterprise_runs(id) ON DELETE CASCADE,
+    phase TEXT NOT NULL CHECK (phase IN ('OBSERVE','HYPOTHESIZE','EXECUTE','VERIFY','DONE','BLOCKED')),
+    iteration INTEGER NOT NULL DEFAULT 1,
+    hypothesis TEXT NOT NULL DEFAULT '',
+    error_signature TEXT NOT NULL DEFAULT '',
+    verified_changes TEXT NOT NULL DEFAULT '[]',
+    next_action TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
 """
 
 

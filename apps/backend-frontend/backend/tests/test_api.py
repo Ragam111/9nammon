@@ -118,6 +118,38 @@ class AuthTest(unittest.TestCase):
             self.assertEqual(invoke.json()["tool"], "security")
             self.assertEqual(client.post("/api/enterprise/tools/unknown/invoke", json={"action": "inspect"}).status_code, 404)
 
+    def test_enterprise_swarm_checkpoint_is_metadata_only_and_resumable(self) -> None:
+        with client_for(FakeModel([ok_stream(["x"])])) as (client, _):
+            login(client)
+            started = client.post("/api/enterprise/swarm/run", json={
+                "prompt": "Sensitive implementation prompt",
+                "latency_ms": 1200,
+                "cost_usd": 0.08,
+            })
+            self.assertEqual(started.status_code, 200)
+            body = started.json()
+            self.assertEqual(len(body["tasks"]), 4)
+            run_id = body["run_id"]
+
+            saved = client.post("/api/enterprise/swarm/checkpoint", json={
+                "run_id": run_id,
+                "phase": "VERIFY",
+                "iteration": 1,
+                "hypothesis": "The targeted patch passes the AST gate",
+                "error_signature": "",
+                "verified_changes": ["backend/app/main.py"],
+                "next_action": "Run focused verification",
+            })
+            self.assertEqual(saved.status_code, 200)
+
+            status = client.get("/api/enterprise/swarm/status")
+            self.assertEqual(status.status_code, 200)
+            payload = status.json()
+            self.assertEqual(payload["run"]["id"], run_id)
+            self.assertEqual(payload["run"]["prompt_chars"], len("Sensitive implementation prompt"))
+            self.assertNotIn("Sensitive", str(payload))
+            self.assertEqual(payload["checkpoints"][0]["phase"], "VERIFY")
+
 
 class KeyOnboardingTest(unittest.TestCase):
     def test_admin_sets_key_and_only_last4_comes_back(self) -> None:
