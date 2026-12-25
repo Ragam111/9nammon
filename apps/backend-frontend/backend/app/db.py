@@ -73,6 +73,63 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS chat_messages_conversation ON chat_messages (conversation_id, created_at);
+CREATE TABLE IF NOT EXISTS subscription_tiers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    base_thb INTEGER NOT NULL,
+    vat_rate REAL NOT NULL DEFAULT 0.07,
+    gross_thb REAL NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1
+);
+INSERT OR IGNORE INTO subscription_tiers (id, name, base_thb, vat_rate, gross_thb, active)
+VALUES ('standard', 'Standard Monthly', 189, 0.07, 202.23, 1),
+       ('pro', 'Pro Monthly', 249, 0.07, 266.43, 1);
+CREATE TABLE IF NOT EXISTS subscriptions (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    tier_id TEXT NOT NULL REFERENCES subscription_tiers(id),
+    status TEXT NOT NULL CHECK (status IN ('inactive','pending','active','cancelled','past_due')),
+    provider TEXT NOT NULL DEFAULT '',
+    provider_reference TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE TABLE IF NOT EXISTS payment_events (
+    event_id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    received_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE TABLE IF NOT EXISTS enterprise_runs (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    prompt_chars INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL CHECK (status IN ('observing','planning','executing','verifying','done','blocked')),
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    cost_budget_usd REAL NOT NULL DEFAULT 0.08,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE TABLE IF NOT EXISTS enterprise_tasks (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES enterprise_runs(id) ON DELETE CASCADE,
+    agent TEXT NOT NULL CHECK (agent IN ('Planner','Vision','Coder','Verifier')),
+    role TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('waiting','running','complete','blocked')),
+    dependencies TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE TABLE IF NOT EXISTS enterprise_checkpoints (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES enterprise_runs(id) ON DELETE CASCADE,
+    phase TEXT NOT NULL CHECK (phase IN ('OBSERVE','HYPOTHESIZE','EXECUTE','VERIFY','DONE','BLOCKED')),
+    iteration INTEGER NOT NULL DEFAULT 1,
+    hypothesis TEXT NOT NULL DEFAULT '',
+    error_signature TEXT NOT NULL DEFAULT '',
+    verified_changes TEXT NOT NULL DEFAULT '[]',
+    next_action TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
 """
 
 

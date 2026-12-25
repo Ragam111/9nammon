@@ -70,3 +70,11 @@ export type Stats = {
   tokens_this_window: number;
   generated_at: string;
 };
+
+export type BillingCatalog = {
+  tiers: { id: string; name: string; base_thb: number; vat_rate: number; gross_thb: number; active: number }[];
+  subscriptions: Record<string, number>;
+  vat_rate: number;
+  payment: { configured: boolean; provider: string; sandbox_verified: boolean };
+  oauth: { google_configured: boolean };
+};

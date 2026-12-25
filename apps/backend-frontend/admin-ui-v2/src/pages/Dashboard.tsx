@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, api, type Stats } from "../lib/api";
+import { ApiError, api, type BillingCatalog, type Stats } from "../lib/api";
 import { formatBangkok } from "../lib/format";
 import { BevelButton, BlockLoader, StateScreen, StatusBadge } from "../components/pixel/primitives";
 
@@ -15,12 +15,19 @@ function Kpi({ label, value, note }: { label: string; value: string | number; no
 
 export function Dashboard({ onAuthLost }: { onAuthLost: () => void }) {
   const [stats, setStats] = useState<Stats | null>(null);
+  const [billing, setBilling] = useState<BillingCatalog | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
 
   const load = useCallback(() => {
     setError(null);
-    api<Stats>("/api/admin/stats")
-      .then(setStats)
+    Promise.all([
+      api<Stats>("/api/admin/stats"),
+      api<BillingCatalog>("/api/admin/billing/catalog"),
+    ])
+      .then(([nextStats, nextBilling]) => {
+        setStats(nextStats);
+        setBilling(nextBilling);
+      })
       .catch((err: unknown) => {
         const e = err instanceof ApiError ? err : new ApiError(0, "unknown", "โหลดสถิติไม่สำเร็จ", true);
         if (e.status === 401) onAuthLost();
@@ -61,6 +68,26 @@ export function Dashboard({ onAuthLost }: { onAuthLost: () => void }) {
           <BevelButton variant="ghost" onClick={load}>รีเฟรช</BevelButton>
         </div>
       </section>
+      {billing && (
+        <section className="frame stack" aria-label="บัญชีและการเรียกเก็บเงิน">
+          <h2 className="h2">บัญชีและการเรียกเก็บเงิน</h2>
+          <div className="row">
+            {billing.tiers.map((tier) => (
+              <StatusBadge key={tier.id} tone={tier.active ? "ok" : "neutral"}>
+                {tier.name}: {tier.base_thb} บาท + VAT {Math.round(tier.vat_rate * 100)}% = {tier.gross_thb.toFixed(2)} บาท
+              </StatusBadge>
+            ))}
+          </div>
+          <div className="row">
+            <StatusBadge tone={billing.oauth.google_configured ? "ok" : "warn"}>
+              Google OAuth {billing.oauth.google_configured ? "configured" : "not configured"}
+            </StatusBadge>
+            <StatusBadge tone={billing.payment.configured ? "ok" : "warn"}>
+              Payment {billing.payment.configured ? "configured" : "not configured"}
+            </StatusBadge>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

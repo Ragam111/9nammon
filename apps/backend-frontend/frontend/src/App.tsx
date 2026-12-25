@@ -10,6 +10,8 @@ import { Settings } from "./pages/Settings";
 import { Workbench } from "./pages/Workbench";
 import { hrefFor, navigate, useRoute, type Route } from "./router";
 import { Showcase } from "./Showcase";
+import { EnterpriseCore } from "./enterprise/EnterpriseCore";
+import { Landing } from "./pages/Landing";
 
 type Theme = "system" | "light" | "dark";
 const THEME_KEY = "bf-theme";
@@ -30,7 +32,7 @@ function applyTheme(theme: Theme): void {
 }
 
 const NAV: { route: Route; label: string }[] = [
-  { route: "workbench", label: "หน้าทำงาน" }, { route: "chat", label: "แชท" }, { route: "history", label: "ประวัติ" }, { route: "settings", label: "ตั้งค่า" },
+  { route: "workbench", label: "หน้าทำงาน" }, { route: "enterprise", label: "Agent Core" }, { route: "chat", label: "แชท" }, { route: "history", label: "ประวัติ" }, { route: "settings", label: "ตั้งค่า" },
 ];
 
 export function App() {
@@ -42,6 +44,18 @@ export function App() {
   useEffect(() => {
     api<{ user: User }>("/api/auth/me").then((r) => setUser(r.user)).catch(() => setUser(null));
   }, []);
+  useEffect(() => {
+    if (route === "login" && user) navigate("workbench");
+  }, [route, user]);
+  useEffect(() => {
+    if (user === null && route !== "landing" && route !== "login" && route !== "showcase") {
+      navigate("login");
+    }
+  }, [route, user]);
+  useEffect(() => {
+    if (!user) return;
+    if (route === "settings" && user.role !== "admin") navigate("workbench");
+  }, [route, user]);
 
   const onLogin = useCallback(async (u: User) => {
     setUser(u);
@@ -56,6 +70,25 @@ export function App() {
   }, []);
 
   if (route === "showcase") return <Showcase />;
+
+  if (route === "login") {
+    return (
+      <ToastProvider>
+        {user === undefined ? <main className="p-4"><Skeleton className="h-8 w-48" /></main>
+          : user ? <main className="p-4"><Skeleton className="h-8 w-48" /></main>
+          : <Login onLogin={(u) => void onLogin(u)} />}
+      </ToastProvider>
+    );
+  }
+
+  if (route === "landing" || user === null) {
+    return (
+      <ToastProvider>
+        {user === undefined ? <main className="p-4"><Skeleton className="h-8 w-48" /></main>
+          : <Landing onLogin={() => navigate("login")} />}
+      </ToastProvider>
+    );
+  }
 
   return (
     <ToastProvider>
@@ -81,8 +114,9 @@ export function App() {
               </div>
             </div>
           </header>
-          <main className="mx-auto max-w-5xl p-4">
+          <main className={`mx-auto p-4 ${route === "enterprise" ? "max-w-[1600px]" : "max-w-5xl"}`}>
             {route === "workbench" && <Workbench onAuthLost={onAuthLost} />}
+            {route === "enterprise" && <EnterpriseCore />}
             {route === "chat" && <Chat onAuthLost={onAuthLost} />}
             {route === "history" && <History onAuthLost={onAuthLost} />}
             {route === "settings" && <Settings onLogout={() => void onLogout()} onAuthLost={onAuthLost} />}

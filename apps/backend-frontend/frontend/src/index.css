@@ -1,6 +1,16 @@
 @import "tailwindcss";
 @import "./styles/tokens.css";
 
+.enterprise-shell [role="list"] button,
+.enterprise-shell aside,
+.enterprise-shell main section {
+  min-width: 0;
+}
+
+.enterprise-shell {
+  border-radius: var(--radius-md);
+}
+
 /* Map design tokens onto Tailwind utilities so components never use raw values.
    "inline" keeps the var() reference, so light/dark switching works at runtime. */
 @theme inline {

@@ -92,6 +92,8 @@ class Settings:
     chat_anthropic_models: list[str] = field(default_factory=lambda: list(DEFAULT_ANTHROPIC_MODELS))
     # Local Ollama at 127.0.0.1 (see local_provider.py). The app reads LOCAL_MODELS_ENABLED, default off.
     local_models_enabled: bool = False
+    payment_provider: str = ""
+    payment_webhook_secret: str = field(default="", repr=False)
 
     def oauth_client(self, provider: str) -> tuple[str, str] | None:
         """(client id, client secret) when the provider is fully configured, else None."""
@@ -166,4 +168,6 @@ def load_settings() -> Settings:
         chat_anthropic_api_key=os.environ.get("CHAT_ANTHROPIC_API_KEY", "").strip(),
         chat_anthropic_models=_list("CHAT_ANTHROPIC_MODELS", list(DEFAULT_ANTHROPIC_MODELS)),
         local_models_enabled=_bool("LOCAL_MODELS_ENABLED", False),
+        payment_provider=os.environ.get("PAYMENT_PROVIDER", "").strip().lower(),
+        payment_webhook_secret=os.environ.get("PAYMENT_WEBHOOK_SECRET", "").strip(),
     )

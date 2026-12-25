@@ -2,7 +2,7 @@
 // and 90% (เกือบเต็ม). The API is mocked with page.route, so this spec needs only the Vite dev server.
 import { expect, type Page, type Route, test } from "@playwright/test";
 
-const USER = { username: "e2e-user", role: "user" };
+const USER = { username: "e2e-user", role: "admin" };
 const RESET = "2026-11-25T10:00:00Z";
 const KEY_STATUS = { configured: true, last4: "7788", source: "stored" };
 

@@ -95,6 +95,74 @@ class AuthTest(unittest.TestCase):
                               headers={"Origin": "https://evil.example"})
             self.assertEqual(res.status_code, 401)
 
+    def test_enterprise_status_and_mcp_require_auth(self) -> None:
+        with client_for(FakeModel([ok_stream(["x"])])) as (client, _):
+            self.assertEqual(client.get("/api/enterprise/status").status_code, 401)
+            response = client.post(
+                "/api/enterprise/tools/security/invoke",
+                json={"action": "inspect"},
+            )
+            self.assertEqual(response.status_code, 401)
+
+    def test_enterprise_status_and_mcp_registry_are_bounded(self) -> None:
+        with client_for(FakeModel([ok_stream(["x"])])) as (client, _):
+            login(client)
+            status = client.get("/api/enterprise/status")
+            self.assertEqual(status.status_code, 200)
+            body = status.json()
+            self.assertEqual(body["drive_c_writes"], "blocked")
+            self.assertEqual(len(body["layers"]), 4)
+            self.assertEqual(body["kafka"]["mode"], "kraft")
+            self.assertIn(body["kafka"]["status"], {"healthy", "offline"})
+            self.assertTrue(
+                all(
+                    not mount["read_only"] or mount["target"] == "/app/config/mcp"
+                    for mount in body["mounts"]
+                )
+            )
+
+            invoke = client.post("/api/enterprise/tools/security/invoke", json={"action": "inspect"})
+            self.assertEqual(invoke.status_code, 200)
+            self.assertEqual(invoke.json()["status"], "accepted")
+            self.assertEqual(invoke.json()["tool"], "security")
+            unknown = client.post(
+                "/api/enterprise/tools/unknown/invoke",
+                json={"action": "inspect"},
+            )
+            self.assertEqual(unknown.status_code, 404)
+
+    def test_enterprise_swarm_checkpoint_is_metadata_only_and_resumable(self) -> None:
+        with client_for(FakeModel([ok_stream(["x"])])) as (client, _):
+            login(client)
+            started = client.post("/api/enterprise/swarm/run", json={
+                "prompt": "Sensitive implementation prompt",
+                "latency_ms": 1200,
+                "cost_usd": 0.08,
+            })
+            self.assertEqual(started.status_code, 200)
+            body = started.json()
+            self.assertEqual(len(body["tasks"]), 4)
+            run_id = body["run_id"]
+
+            saved = client.post("/api/enterprise/swarm/checkpoint", json={
+                "run_id": run_id,
+                "phase": "VERIFY",
+                "iteration": 1,
+                "hypothesis": "The targeted patch passes the AST gate",
+                "error_signature": "",
+                "verified_changes": ["backend/app/main.py"],
+                "next_action": "Run focused verification",
+            })
+            self.assertEqual(saved.status_code, 200)
+
+            status = client.get("/api/enterprise/swarm/status")
+            self.assertEqual(status.status_code, 200)
+            payload = status.json()
+            self.assertEqual(payload["run"]["id"], run_id)
+            self.assertEqual(payload["run"]["prompt_chars"], len("Sensitive implementation prompt"))
+            self.assertNotIn("Sensitive", str(payload))
+            self.assertEqual(payload["checkpoints"][0]["phase"], "VERIFY")
+
 
 class KeyOnboardingTest(unittest.TestCase):
     def test_admin_sets_key_and_only_last4_comes_back(self) -> None:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import io
 import unittest
 
@@ -87,6 +89,56 @@ class AdminApiTest(unittest.TestCase):
         admin = self.client("root", ADMIN_PW)
         res = admin.get("/api/admin/users/99999")
         self.assertEqual(res.status_code, 404)
+
+    def test_billing_catalog_has_vat_tiers_and_no_secrets(self) -> None:
+        admin = self.client("root", ADMIN_PW)
+        res = admin.get("/api/admin/billing/catalog")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        tiers = {tier["id"]: (tier["base_thb"], tier["gross_thb"]) for tier in body["tiers"]}
+        self.assertEqual(tiers, {"standard": (189, 202.23), "pro": (249, 266.43)})
+        self.assertEqual(body["vat_rate"], 0.07)
+        self.assertEqual(body["payment"]["configured"], False)
+        self.assertNotIn("client_secret", res.text)
+
+    def test_payment_webhook_signature_and_idempotency(self) -> None:
+        settings = make_settings(
+            payment_provider="omise",
+            payment_webhook_secret="sandbox-webhook-secret",
+        )
+        app = create_app(settings, FakeModel([ok_stream(["x"])]).transport, io.StringIO())
+        payload = b'{"id":"evt-sandbox-1","type":"charge.completed"}'
+        signature = hmac.new(b"sandbox-webhook-secret", payload, hashlib.sha256).hexdigest()
+        with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+            rejected = client.post(
+                "/api/webhooks/payment/omise",
+                content=payload,
+                headers={
+                    "content-type": "application/json",
+                    "x-signature-sha256": "0" * 64,
+                },
+            )
+            first = client.post(
+                "/api/webhooks/payment/omise",
+                content=payload,
+                headers={
+                    "content-type": "application/json",
+                    "x-signature-sha256": signature,
+                },
+            )
+            second = client.post(
+                "/api/webhooks/payment/omise",
+                content=payload,
+                headers={
+                    "content-type": "application/json",
+                    "x-signature-sha256": signature,
+                },
+            )
+        self.assertEqual(rejected.status_code, 401)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json()["duplicate"], False)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json()["duplicate"], True)
 
     def test_stats_counts_accounts_and_recent_runs(self) -> None:
         history.start(self.db, self.alice.id, "test-model", "สั้น")
