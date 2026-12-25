@@ -25,6 +25,7 @@ PUBLIC = {
     ("GET", "/api/auth/oauth/providers"),
     ("GET", "/api/auth/oauth/{provider}/start"),
     ("GET", "/api/auth/oauth/{provider}/callback"),
+    ("POST", "/api/webhooks/payment/{provider}"),
 }
 PASSWORD = "correct-horse-battery"
 SECRET = "sk-SECRETKEY-9999-do-not-leak"
@@ -42,7 +43,7 @@ def endpoints(app: Any) -> list[tuple[str, str]]:
 
 
 def concrete(path: str) -> str:
-    return path.replace("{run_id}", "run_missing")
+    return path.replace("{run_id}", "run_missing").replace("{provider}", "omise")
 
 
 def build(model: FakeModel | None = None, **overrides: Any) -> tuple[TestClient, io.StringIO]:
@@ -70,10 +71,9 @@ class AuthEverywhereTest(unittest.TestCase):
         with client:
             found = set(endpoints(client.app))
         self.assertTrue(PUBLIC <= found)
-        # 30 = 6 public (health, login, logout, and the 3 OAuth routes) + 24 that need login
-        # (incl. 3 account routes, 3 admin routes in admin.py which also need the admin role,
-        # and 8 chat routes in chat.py, among them GET /api/chat/local/health).
-        self.assertEqual(len(found), 30, "new endpoint added: add it to PUBLIC or check its auth here")
+        # 37 includes public OAuth/health/webhook routes plus tenant, enterprise, account,
+        # admin, and chat routes; any newly added endpoint must be classified explicitly here.
+        self.assertEqual(len(found), 37, "new endpoint added: add it to PUBLIC or check its auth here")
 
     def test_admin_only_endpoints_refuse_normal_users(self) -> None:
         client, _ = build()

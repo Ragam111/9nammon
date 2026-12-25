@@ -6,6 +6,8 @@ Run locally:  uvicorn app.main:app --host 127.0.0.1 --port 8000
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -118,6 +120,67 @@ router = APIRouter(prefix="/api")
 def health(request: Request) -> dict[str, Any]:
     ctx = ctx_of(request)
     return {"status": "ok", "model": ctx.settings.model_name, "model_key_configured": ctx.keys.status().configured}
+
+
+@router.post("/webhooks/payment/{provider}")
+async def payment_webhook(provider: str, request: Request) -> dict[str, Any]:
+    """Verify a sandbox payment webhook and record only provider event metadata."""
+    ctx = ctx_of(request)
+    if not ctx.settings.payment_webhook_secret or ctx.settings.payment_provider != provider:
+        raise AppError("auth", "Payment webhook ยังไม่ได้ตั้งค่า", http_status=503)
+    payload = await request.body()
+    if not payload:
+        raise AppError("validation", "Webhook payload ว่าง", http_status=400)
+    try:
+        event = json.loads(payload)
+    except json.JSONDecodeError:
+        raise AppError("validation", "รูปแบบ Webhook JSON ไม่ถูกต้อง", http_status=400)
+    if not isinstance(event, dict):
+        raise AppError("validation", "Webhook payload ต้องเป็น JSON object", http_status=400)
+
+    expected = hmac.new(
+        ctx.settings.payment_webhook_secret.encode("utf-8"),
+        payload,
+        hashlib.sha256,
+    ).hexdigest()
+    signature = (
+        request.headers.get("x-signature-sha256")
+        or request.headers.get("x-omise-signature")
+        or ""
+    )
+    stripe_signature = request.headers.get("stripe-signature")
+    if stripe_signature:
+        parts = dict(
+            item.split("=", 1)
+            for item in stripe_signature.split(",")
+            if "=" in item
+        )
+        timestamp = parts.get("t")
+        supplied = parts.get("v1")
+        if timestamp and supplied:
+            signed_payload = f"{timestamp}.{payload.decode('utf-8')}".encode("utf-8")
+            expected = hmac.new(
+                ctx.settings.payment_webhook_secret.encode("utf-8"),
+                signed_payload,
+                hashlib.sha256,
+            ).hexdigest()
+            if abs(time.time() - float(timestamp)) > 300:
+                raise AppError("auth", "Webhook signature หมดอายุ", http_status=401)
+            signature = supplied
+    if not signature or not hmac.compare_digest(signature.lower(), expected.lower()):
+        raise AppError("auth", "Webhook signature ไม่ถูกต้อง", http_status=401)
+
+    event_id = str(event.get("id") or event.get("event_id") or "")
+    event_type = str(event.get("type") or event.get("event") or "unknown")
+    if not event_id or len(event_id) > 128:
+        raise AppError("validation", "Webhook event id ไม่ถูกต้อง", http_status=400)
+    with ctx.db.session() as conn:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO payment_events (event_id, provider, event_type) VALUES (?, ?, ?)",
+            (event_id, provider, event_type[:128]),
+        )
+        duplicate = cur.rowcount == 0
+    return {"ok": True, "event_id": event_id, "duplicate": duplicate}
 
 
 @router.get("/enterprise/status")
@@ -351,7 +414,15 @@ def oauth_start(provider: str, request: Request, link: str = "") -> RedirectResp
         except AppError:
             return RedirectResponse("/#/login?error=session", status_code=302)
     state = oauth.new_state()
-    target = oauth.authorize_url(spec, client_id, oauth.redirect_uri(ctx.settings.public_base_url, provider), state)
+    code_verifier = oauth.new_pkce_verifier() if provider == "google" else None
+    code_challenge = oauth.pkce_challenge(code_verifier) if code_verifier else None
+    target = oauth.authorize_url(
+        spec,
+        client_id,
+        oauth.redirect_uri(ctx.settings.public_base_url, provider),
+        state,
+        code_challenge,
+    )
     response = RedirectResponse(target, status_code=302)
     response.set_cookie(
         oauth.STATE_COOKIE, state, httponly=True, samesite="lax", secure=ctx.settings.cookie_secure,
@@ -362,6 +433,13 @@ def oauth_start(provider: str, request: Request, link: str = "") -> RedirectResp
                             secure=ctx.settings.cookie_secure, max_age=600, path=oauth.STATE_COOKIE_PATH)
     else:  # a link attempt that was abandoned must not turn the next normal sign-in into a link
         response.delete_cookie(oauth.LINK_COOKIE, path=oauth.STATE_COOKIE_PATH)
+    if code_verifier:
+        response.set_cookie(
+            oauth.PKCE_COOKIE, code_verifier, httponly=True, samesite="lax",
+            secure=ctx.settings.cookie_secure, max_age=600, path=oauth.STATE_COOKIE_PATH,
+        )
+    else:
+        response.delete_cookie(oauth.PKCE_COOKIE, path=oauth.STATE_COOKIE_PATH)
     return response
 
 
@@ -377,7 +455,13 @@ async def oauth_callback(provider: str, request: Request, code: str = "", state:
         if not code or not oauth.states_match(request.cookies.get(oauth.STATE_COOKIE), state):
             raise AppError("auth", "คำขอเข้าสู่ระบบไม่ถูกต้องหรือหมดอายุ")
         subject, display = await oauth.fetch_profile(
-            ctx.http, spec, client_id, client_secret, code, oauth.redirect_uri(s.public_base_url, provider),
+            ctx.http,
+            spec,
+            client_id,
+            client_secret,
+            code,
+            oauth.redirect_uri(s.public_base_url, provider),
+            request.cookies.get(oauth.PKCE_COOKIE) if provider == "google" else None,
         )
         if linking:
             me = auth.user_for_token(ctx.db, request.cookies.get(auth.SESSION_COOKIE))
@@ -402,6 +486,7 @@ async def oauth_callback(provider: str, request: Request, code: str = "", state:
             )
     response.delete_cookie(oauth.STATE_COOKIE, path=oauth.STATE_COOKIE_PATH)
     response.delete_cookie(oauth.LINK_COOKIE, path=oauth.STATE_COOKIE_PATH)
+    response.delete_cookie(oauth.PKCE_COOKIE, path=oauth.STATE_COOKIE_PATH)
     return response
 
 

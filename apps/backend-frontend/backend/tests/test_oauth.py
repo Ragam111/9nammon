@@ -82,7 +82,11 @@ class OAuthRoutesTest(unittest.TestCase):
         app = create_app(settings, provider_transport([]), io.StringIO())
         with TestClient(app, base_url="http://127.0.0.1:8000") as client:
             res = client.get("/api/auth/oauth/google/start", follow_redirects=False)
-            self.assertEqual(parse_qs(urlparse(res.headers["location"]).query)["prompt"], ["select_account"])
+            query = parse_qs(urlparse(res.headers["location"]).query)
+            self.assertEqual(query["prompt"], ["select_account"])
+            self.assertEqual(query["code_challenge_method"], ["S256"])
+            self.assertEqual(len(query["code_challenge"][0]), 43)
+            self.assertIn("bf_oauth_pkce=", res.headers["set-cookie"])
 
     def test_unconfigured_or_unknown_provider_is_404(self) -> None:
         with self.client() as client:

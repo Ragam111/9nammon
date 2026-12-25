@@ -104,7 +104,14 @@ def billing_catalog(request: Request) -> dict[str, Any]:
         "tiers": [dict(row) for row in rows],
         "subscriptions": {str(row["status"]): int(row["count"]) for row in subscriptions},
         "vat_rate": 0.07,
-        "payment": {"configured": False, "provider": "none", "sandbox_verified": False},
+        "payment": {
+            "configured": bool(
+                request.app.state.ctx.settings.payment_provider
+                and request.app.state.ctx.settings.payment_webhook_secret
+            ),
+            "provider": request.app.state.ctx.settings.payment_provider or "none",
+            "sandbox_verified": False,
+        },
         "oauth": {"google_configured": bool(
             request.app.state.ctx.settings.oauth_google_client_id
             and request.app.state.ctx.settings.oauth_google_client_secret

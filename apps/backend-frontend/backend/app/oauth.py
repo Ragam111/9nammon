@@ -8,6 +8,8 @@ identity gets its own user row, so a provider login cannot take over a password 
 from __future__ import annotations
 
 import hmac
+import hashlib
+import base64
 import secrets
 from dataclasses import dataclass
 from urllib.parse import urlencode
@@ -19,6 +21,7 @@ from .errors import AppError
 STATE_COOKIE = "bf_oauth_state"
 LINK_COOKIE = "bf_oauth_link"  # set when a signed-in user is linking a provider, not signing in
 STATE_COOKIE_PATH = "/api/auth/oauth"
+PKCE_COOKIE = "bf_oauth_pkce"
 
 
 @dataclass(frozen=True)
@@ -56,7 +59,17 @@ def new_state() -> str:
     return secrets.token_urlsafe(24)
 
 
-def authorize_url(provider: Provider, client_id: str, redirect: str, state: str) -> str:
+def new_pkce_verifier() -> str:
+    return secrets.token_urlsafe(48)
+
+
+def pkce_challenge(verifier: str) -> str:
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
+def authorize_url(provider: Provider, client_id: str, redirect: str, state: str,
+                  code_challenge: str | None = None) -> str:
     query = {
         "client_id": client_id,
         "redirect_uri": redirect,
@@ -67,6 +80,9 @@ def authorize_url(provider: Provider, client_id: str, redirect: str, state: str)
     if provider.name == "google":
         # Google otherwise reuses the only signed-in Google account, so "log out, then log in" bounces straight back in
         query["prompt"] = "select_account"
+    if code_challenge:
+        query["code_challenge"] = code_challenge
+        query["code_challenge_method"] = "S256"
     return f"{provider.authorize_url}?{urlencode(query)}"
 
 
@@ -82,18 +98,22 @@ async def fetch_profile(
     client_secret: str,
     code: str,
     redirect: str,
+    code_verifier: str | None = None,
 ) -> tuple[str, str]:
     """Trade the code for an access token, then read the account's stable id and a display name."""
     try:
+        token_data = {
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "code": code,
+            "redirect_uri": redirect,
+            "grant_type": "authorization_code",
+        }
+        if code_verifier:
+            token_data["code_verifier"] = code_verifier
         token_res = await client.post(
             provider.token_url,
-            data={
-                "client_id": client_id,
-                "client_secret": client_secret,
-                "code": code,
-                "redirect_uri": redirect,
-                "grant_type": "authorization_code",
-            },
+            data=token_data,
             headers={"Accept": "application/json"},
         )
         access = _json(token_res).get("access_token") if token_res.status_code == 200 else None
