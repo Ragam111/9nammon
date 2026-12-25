@@ -42,7 +42,7 @@ test.describe.serial("main flows", () => {
 
   test("2. main work: streams an answer, keeps partial output, points to settings on a bad key", async ({ page }) => {
     await login(page);
-    await page.goto("/#/");
+    await page.goto("/#/workbench");
     await send(page, "อธิบาย SSE สั้นๆ");
     await expect(page.getByText(/คำตอบจำลองสำหรับ: อธิบาย SSE/)).toBeVisible();
     await expect(page.getByText(/^สำเร็จ · /)).toBeVisible();
@@ -130,7 +130,7 @@ test.describe("quality", () => {
 test.describe("choices", () => {
   test("model and speed choices: the speed sets the answer cap, the default model is sent as none", async ({ page }) => {
     await login(page);
-    await page.goto("/#/");
+    await page.goto("/#/workbench");
     await expect(page.getByLabel("โมเดล", { exact: true })).toContainText("ค่าเริ่มต้น");
     await page.getByLabel("ความเร็วคำตอบ").selectOption("fast");
     const sent = page.waitForRequest((r) => r.url().endsWith("/api/run") && r.method() === "POST");
