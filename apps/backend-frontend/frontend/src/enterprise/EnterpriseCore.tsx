@@ -150,23 +150,24 @@ export function EnterpriseCore() {
             <h2 className="text-sm font-semibold text-fg">Project threads</h2>
             <Button variant="ghost" className="min-h-8 px-2">+</Button>
           </div>
-          <div className="flex flex-col gap-1" role="list" aria-label="Project threads">
+          <ul className="flex flex-col gap-1" aria-label="Project threads">
             {threads.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setThread(item.id)}
-                className={`rounded-sm border px-3 py-2 text-left transition-colors ${
-                  thread === item.id
-                    ? "border-accent bg-accent-weak"
-                    : "border-transparent hover:bg-surface-2"
-                }`}
-              >
-                <span className="block truncate text-sm font-medium text-fg">{item.title}</span>
-                <span className="text-xs text-muted">{item.updated}</span>
-              </button>
+              <li key={item.id}>
+                <button
+                  type="button"
+                  onClick={() => setThread(item.id)}
+                  className={`rounded-sm border px-3 py-2 text-left transition-colors ${
+                    thread === item.id
+                      ? "border-accent bg-accent-weak"
+                      : "border-transparent hover:bg-surface-2"
+                  }`}
+                >
+                  <span className="block truncate text-sm font-medium text-fg">{item.title}</span>
+                  <span className="text-xs text-muted">{item.updated}</span>
+                </button>
+              </li>
             ))}
-          </div>
+          </ul>
           <div className="mt-4 border-t border-line pt-3">
             <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted">LCA budget</p>
             <div className="grid grid-cols-3 gap-2">
