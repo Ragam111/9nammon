@@ -88,6 +88,17 @@ class AdminApiTest(unittest.TestCase):
         res = admin.get("/api/admin/users/99999")
         self.assertEqual(res.status_code, 404)
 
+    def test_billing_catalog_has_vat_tiers_and_no_secrets(self) -> None:
+        admin = self.client("root", ADMIN_PW)
+        res = admin.get("/api/admin/billing/catalog")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        tiers = {tier["id"]: (tier["base_thb"], tier["gross_thb"]) for tier in body["tiers"]}
+        self.assertEqual(tiers, {"standard": (189, 202.23), "pro": (249, 266.43)})
+        self.assertEqual(body["vat_rate"], 0.07)
+        self.assertEqual(body["payment"]["configured"], False)
+        self.assertNotIn("client_secret", res.text)
+
     def test_stats_counts_accounts_and_recent_runs(self) -> None:
         history.start(self.db, self.alice.id, "test-model", "สั้น")
         admin = self.client("root", ADMIN_PW)

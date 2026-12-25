@@ -88,6 +88,30 @@ def stats(request: Request) -> dict[str, Any]:
     }
 
 
+@router.get("/billing/catalog")
+def billing_catalog(request: Request) -> dict[str, Any]:
+    """Return seeded billing catalog metadata only; provider credentials are never returned."""
+    db = request.app.state.ctx.db
+    with db.session() as conn:
+        rows = conn.execute(
+            "SELECT id, name, base_thb, vat_rate, gross_thb, active "
+            "FROM subscription_tiers WHERE active = 1 ORDER BY base_thb"
+        ).fetchall()
+        subscriptions = conn.execute(
+            "SELECT status, COUNT(*) AS count FROM subscriptions GROUP BY status"
+        ).fetchall()
+    return {
+        "tiers": [dict(row) for row in rows],
+        "subscriptions": {str(row["status"]): int(row["count"]) for row in subscriptions},
+        "vat_rate": 0.07,
+        "payment": {"configured": False, "provider": "none", "sandbox_verified": False},
+        "oauth": {"google_configured": bool(
+            request.app.state.ctx.settings.oauth_google_client_id
+            and request.app.state.ctx.settings.oauth_google_client_secret
+        )},
+    }
+
+
 def _tokens_in_window(db: Any, window: str) -> int:
     with db.session() as conn:
         row = conn.execute("SELECT COALESCE(SUM(tokens), 0) AS n FROM usage WHERE day = ?", (window,)).fetchone()
