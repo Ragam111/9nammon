@@ -1662,7 +1662,7 @@ def make_handler(project_root: Path, auth_token: Optional[str],
                 interval = float(qs.get("interval", ["0.3"])[0])
             except (TypeError, ValueError):
                 interval = 0.3
-            report = _Analyzer().analyze(_collect(interval=interval))
+            report = _Analyzer().analyze(_collect(interval=interval, top_n=0))
             findings = [
                 {
                     "resource": f.resource,
@@ -2010,7 +2010,7 @@ def make_handler(project_root: Path, auth_token: Optional[str],
                 return
             data = self._read_json_body()
             interval = float(data.get("interval", 0.3)) if data else 0.3  # ValueError -> 400
-            report = _Analyzer().analyze(_collect(interval=interval))
+            report = _Analyzer().analyze(_collect(interval=interval, top_n=0))
             rep = {
                 "snapshot": report.snapshot.to_dict(),
                 "verdict": report.verdict,

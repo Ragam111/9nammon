@@ -27,6 +27,8 @@ export function Workbench({ onAuthLost }: { onAuthLost: () => void }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [error, setError] = useState<ApiError | null>(null);
   const [done, setDone] = useState<RunDone | null>(null);
+  const [lcaStatus, setLcaStatus] = useState<"loading" | "running" | null>(null);
+  const [activePlan, setActivePlan] = useState<"A" | "B" | "C">("A");
   const [settings, setSettings] = useState<SettingsView | null>(null);
   const [models, setModels] = useState<ModelList | null>(null);
   const [modelsFailed, setModelsFailed] = useState(false);
@@ -50,9 +52,14 @@ export function Workbench({ onAuthLost }: { onAuthLost: () => void }) {
   const run = useCallback(async (text: string) => {
     abort.current = new AbortController();
     setPhase("streaming"); setOutput(""); setError(null); setDone(null);
+    setLcaStatus("loading"); setActivePlan("A");
     try {
       const cap = capFor(speed, settings?.limits.max_output_tokens ?? 1024);
-      const result = await streamRun(text, { onDelta: (d) => setOutput((o) => o + d), signal: abort.current.signal },
+      const result = await streamRun(text, {
+        onStatus: (status, plan) => { setLcaStatus(status); setActivePlan(plan); },
+        onDelta: (d) => setOutput((o) => o + d),
+        signal: abort.current.signal,
+      },
         { model: model || undefined, maxOutputTokens: cap });
       setDone(result); setPhase("done");
     } catch (err) {
@@ -103,7 +110,7 @@ export function Workbench({ onAuthLost }: { onAuthLost: () => void }) {
           </div>
         </form>
       </Card>
-      <Output output={output} phase={phase} done={done} error={error} />
+      <Output output={output} phase={phase} done={done} error={error} lcaStatus={lcaStatus} activePlan={activePlan} />
       {error && error.type !== "auth" && (
         <ErrorState title={errorTitle(error)} detail={errorDetail(error)}
           action={isKeyProblem(error) ? { label: "ไปตั้งค่า API key", onClick: () => navigate("settings") }
@@ -113,14 +120,26 @@ export function Workbench({ onAuthLost }: { onAuthLost: () => void }) {
   );
 }
 
-function Output({ output, phase, done, error }: { output: string; phase: Phase; done: RunDone | null; error: ApiError | null }) {
+function Output({ output, phase, done, error, lcaStatus, activePlan }: {
+  output: string;
+  phase: Phase;
+  done: RunDone | null;
+  error: ApiError | null;
+  lcaStatus: "loading" | "running" | null;
+  activePlan: "A" | "B" | "C";
+}) {
   if (phase === "idle") return null;
   const partial = phase === "error" && !!output;
   return (
     <Card title="คำตอบ" actions={
-      phase === "done" && done ? <Badge status="ok">สำเร็จ · <span className="tabular">{done.tokens_out} token · {done.latency_ms} ms</span></Badge>
+      phase === "done" && done ? <Badge status="ok">
+        สำเร็จ · Plan {done.active_plan} · {done.verifier_passed ? "verified" : "unverified"} ·
+        <span className="tabular"> {done.tokens_out} token · {done.latency_ms} ms</span>
+      </Badge>
         : partial ? <Badge status="warn">ได้คำตอบบางส่วน</Badge>
-        : phase === "streaming" ? <Badge status="neutral">กำลังรับคำตอบ</Badge>
+        : phase === "streaming" ? <Badge status="neutral">
+            Plan {activePlan} · {lcaStatus === "loading" ? "กำลังโหลดโมเดล" : "กำลังสร้างคำตอบ"}
+          </Badge>
         : error ? <Badge status="bad">ไม่สำเร็จ</Badge> : null
     }>
       <div aria-live="polite" aria-busy={phase === "streaming"} className="min-h-12 whitespace-pre-wrap break-words text-sm text-fg">

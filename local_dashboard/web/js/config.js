@@ -6,6 +6,8 @@ export const GOOGLE_CLIENT_ID =
 export const ALLOWED_ORIGINS = Object.freeze([
   "http://localhost:8421",
   "http://127.0.0.1:8421",
+  "https://lcacode.com",
+  "https://core.lcacode.com",
 ]);
 
 /** 8420 = worker nodes, 8421 = main dashboard UI. localhost เท่านั้น */

@@ -12,6 +12,7 @@ from lca_core.constants import CHUNK_BYTES, DASHBOARD_PORT, WORKER_PORT
 from lca_core.executor import GcHook, get_executor, shutdown_executor
 from lca_core.inference import OllamaClient
 from lca_core.loop import run_loop
+from lca_core.resilience import plan_route
 from lca_core.roles import ROLES, as_config
 from lca_core.routes import GatewayContext, dispatch
 from lca_core.stubs import McpEndpoint, RagIndex
@@ -31,6 +32,7 @@ __all__ = [
     "as_config",
     "dispatch",
     "get_executor",
+    "plan_route",
     "run_loop",
     "shutdown_executor",
 ]

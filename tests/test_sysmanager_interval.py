@@ -54,6 +54,13 @@ class CollectorIntervalTest(unittest.TestCase):
             with self.subTest(interval=bad), self.assertRaises(ValueError):
                 collector.Collector().collect(interval=bad)
 
+    def test_top_n_zero_skips_process_enumeration(self):
+        with mock.patch.object(collector.psutil, "process_iter",
+                               side_effect=AssertionError("process scan must be skipped")):
+            snap = collector.Collector(top_n=0).collect(interval=0.01)
+        self.assertEqual(snap.top_by_cpu, [])
+        self.assertEqual(snap.top_by_memory, [])
+
 
 if __name__ == "__main__":
     unittest.main()

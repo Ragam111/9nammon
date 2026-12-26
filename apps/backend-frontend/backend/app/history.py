@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 import secrets
 from typing import Any
 
@@ -14,13 +16,26 @@ _LIST_FIELDS = (
 )
 
 
+def _safe_preview(prompt: str) -> str:
+    text = re.sub(r"(?i)\b(?:lca_[a-z0-9_.-]+|sk-[a-z0-9_-]+|ghp_[a-z0-9]+)\b", "[redacted]", prompt)
+    return text[:160]
+
+
 def start(db: Database, user_id: int, model: str, prompt: str) -> str:
     """Insert a run that starts as 'error' until finish() records the real outcome."""
     run_id = "run_" + secrets.token_hex(6)
+    prompt_hash = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    prompt_preview = _safe_preview(prompt)
     with db.session() as conn:
         conn.execute(
             "INSERT INTO runs (id, user_id, model, prompt, status) VALUES (?, ?, ?, ?, 'error')",
-            (run_id, user_id, model, prompt),
+            (run_id, user_id, model, prompt_preview),
+        )
+        conn.execute(
+            "INSERT INTO execution_logs "
+            "(id, user_id, model, prompt_hash, prompt, status) "
+            "VALUES (?, ?, ?, ?, '', 'error')",
+            (run_id, user_id, model, prompt_hash),
         )
     return run_id
 

@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig } from "@playwright/test";
 
@@ -9,7 +10,10 @@ process.env.E2E_PASSWORD ??= randomBytes(18).toString("base64url");
 // Absolute, quoted paths: Windows cmd cannot run a command that starts with "../".
 const BACKEND = resolve(process.cwd(), "../backend");
 const PY_BIN = process.platform === "win32" ? ".venv/Scripts/python.exe" : ".venv/bin/python";
-const PYTHON = `"${resolve(BACKEND, PY_BIN)}"`;
+const VENV_PYTHON = resolve(BACKEND, PY_BIN);
+const PYTHON = existsSync(VENV_PYTHON)
+  ? `"${VENV_PYTHON}"`
+  : `"${process.env.PYTHON ?? (process.platform === "win32" ? "python" : "python3")}"`;
 const script = (name: string) => `"${resolve(BACKEND, "scripts", name)}"`;
 const MODEL_PORT = 9101;
 const API_PORT = 8011;

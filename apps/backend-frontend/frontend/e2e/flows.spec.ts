@@ -132,7 +132,7 @@ test.describe("choices", () => {
     await page.goto("/#/");
     await expect(page.getByLabel("โมเดล", { exact: true })).toContainText("ค่าเริ่มต้น");
     await page.getByLabel("ความเร็วคำตอบ").selectOption("fast");
-    const sent = page.waitForRequest((r) => r.url().endsWith("/api/run") && r.method() === "POST");
+    const sent = page.waitForRequest((r) => r.url().endsWith("/api/v1/lca/execute") && r.method() === "POST");
     await send(page, "สั้นๆ");
     const body = (await sent).postDataJSON() as Record<string, unknown>;
     expect(body.max_output_tokens).toBe(256);

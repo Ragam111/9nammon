@@ -15,7 +15,7 @@ services:
       DATA_DIR: /data
       # Ollama on the host by default. Change to your model server if it is elsewhere.
       MODEL_BASE_URL: ${MODEL_BASE_URL:-http://host.docker.internal:11434/v1}
-      CORS_ORIGINS: http://localhost:8080,http://127.0.0.1:8080
+      CORS_ORIGINS: "http://localhost:8080,http://127.0.0.1:8080,https://lcacode.com,https://www.lcacode.com"
       # Only the web container may set X-Real-IP; its address is fixed below.
       TRUSTED_PROXY_CIDRS: 172.28.0.10/32
       COOKIE_SECURE: "false"

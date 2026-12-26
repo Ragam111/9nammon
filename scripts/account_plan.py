@@ -27,6 +27,8 @@ from app import db, org_store  # noqa: E402
 
 
 def main(argv=None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     p = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     p.add_argument("--data-dir", type=Path, default=ROOT / "deploy" / "core" / "data",
                    help="the core's LCA_DATA_DIR (lca.db is in its data/)")

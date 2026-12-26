@@ -65,7 +65,7 @@ flowchart TB
 | ชั้น | โมดูล | สัญญา |
 |---|---|---|
 | L5 router | `lca_core.router` | ทะเบียน 8420=worker, 8421=dashboard. ยิง probe ที่ primary `127.0.0.1` ก่อน ถ้าล้มหรือ `down` ค่อยลอง fallback `localhost`. `up` กับ `not_implemented` คือคำตอบสุดท้าย |
-| L4 security | `lca_core.security` | origin ต้องตรง `http://localhost:8421` หรือ `http://127.0.0.1:8421` เท่านั้น. ไม่มี `*` |
+| L4 security | `lca_core.security` | origin ต้องตรง `http://localhost:8421`, `http://127.0.0.1:8421`, `https://lcacode.com`, หรือ `https://core.lcacode.com` เท่านั้น. ไม่มี `*` |
 | L3 queue | `lca_core.bus` | pub/sub ในโปรเซส. คิวละ `maxsize` (ค่าเริ่ม 32). รับแรงดันด้วย `drop-oldest` หรือ `reject` |
 | L2 logging | `lca_core.logs` | `RotatingFileHandler` เพดาน 256KiB สำรอง 2 ไฟล์, audit เป็น JSON รายบรรทัด, ตัวนับ error, อ่านหางไฟล์ทีละไม่เกิน 32KB |
 | L1 inference | `lca_core.inference` | `POST /api/chat` ที่ loopback. สตรีมทีละไม่เกิน 32KB. ต่อไม่ติดได้สถานะ `ollama offline`. `pull()` โยน `RuntimeError` |
@@ -75,6 +75,7 @@ flowchart TB
 | roles | `lca_core.roles` | แมปชื่อบทบาทไปที่โมดูล. `network` เป็นเท็จทุกแถว |
 | routes | `lca_core.routes` | `dispatch()` คืน dict ให้เกตเวย์เขียนลงซ็อกเก็ตเอง |
 | stubs | `lca_core.stubs` | `RagIndex` และ `McpEndpoint` โยน `NotImplementedError` |
+| resilience | `lca_core.resilience` | routing Plan A/B/C: 1.5B เป็นหลัก, 0.5B หรือ heuristic แบบกำหนดได้ และ hard stop สำหรับ C |
 
 เทมเพลตในลูปสั้นทั้งสี่บรรทัด: `obs:{n}`, `next:{n}`, `do:{n}`, `done?`
 

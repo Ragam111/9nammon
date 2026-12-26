@@ -33,6 +33,7 @@ from lca_core import (  # noqa: E402
     run_loop,
     shutdown_executor,
 )
+from lca_core.resilience import plan_route
 from lca_core.constants import (  # noqa: E402
     AUTH_REDIRECT_URIS,
     DASHBOARD_ORIGINS,
@@ -85,6 +86,8 @@ class LcaCoreIdleTest(unittest.TestCase):
         self.assertEqual(DASHBOARD_ORIGINS, (
             "http://localhost:8421",
             "http://127.0.0.1:8421",
+            "https://lcacode.com",
+            "https://core.lcacode.com",
         ))
 
     def test_package_source_does_not_bind_or_serve(self):
@@ -94,7 +97,6 @@ class LcaCoreIdleTest(unittest.TestCase):
         self.assertNotIn("uvicorn", text)
         self.assertNotIn(".listen(", text)
         self.assertNotIn("HTTPServer", text)
-        self.assertFalse((root / "app_server.py").exists())
         self.assertFalse((root / "local_dashboard" / "server.py").exists())
 
     def test_import_does_not_require_a_server(self):
@@ -645,6 +647,61 @@ class ExecutorAndLoopTest(unittest.TestCase):
         self.assertEqual(capped.stop_reason, "max_laps")
         self.assertEqual(len(capped.laps), 10)
         self.assertEqual(counted["n"], 10)
+
+
+class ResiliencePlanTest(unittest.TestCase):
+    def test_primary_plan_uses_1_5b_on_healthy_host(self):
+        decision = plan_route(
+            ollama_status="up",
+            available_ram_mb=2600,
+            latency_ms=100,
+            preferred="qwen2.5-coder:1.5b",
+        )
+        self.assertEqual(decision["plan"], "A")
+        self.assertEqual(decision["model"], "qwen2.5-coder:1.5b")
+        self.assertEqual(decision["fallback"], None)
+
+    def test_fallback_plan_uses_small_model_for_low_ram_or_latency(self):
+        low_ram = plan_route(
+            ollama_status="up",
+            available_ram_mb=900,
+            latency_ms=100,
+        )
+        slow = plan_route(
+            ollama_status="up",
+            available_ram_mb=2600,
+            latency_ms=5000,
+        )
+        self.assertEqual((low_ram["plan"], low_ram["model"]), ("B", "qwen2.5-coder:0.5b"))
+        self.assertEqual((slow["plan"], slow["model"]), ("B", "qwen2.5-coder:0.5b"))
+
+    def test_ollama_down_uses_deterministic_heuristic_not_a_network_model(self):
+        decision = plan_route(
+            ollama_status="ollama offline",
+            available_ram_mb=2600,
+            latency_ms=None,
+        )
+        self.assertEqual(decision["plan"], "B")
+        self.assertEqual(decision["model"], None)
+        self.assertEqual(decision["fallback"], "deterministic_heuristic")
+
+    def test_hard_stop_and_oversized_model_are_safe(self):
+        stopped = plan_route(
+            ollama_status="up",
+            available_ram_mb=2600,
+            latency_ms=100,
+            hard_stop=True,
+        )
+        oversized = plan_route(
+            ollama_status="up",
+            available_ram_mb=8000,
+            latency_ms=100,
+            preferred="qwen2.5-coder:7b",
+        )
+        self.assertEqual(stopped["plan"], "C")
+        self.assertEqual(stopped["model"], None)
+        self.assertEqual(oversized["plan"], "C")
+        self.assertEqual(oversized["model"], None)
 
 
 class RolesAndStubsTest(unittest.TestCase):

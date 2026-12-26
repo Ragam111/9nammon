@@ -92,6 +92,9 @@ class Settings:
     chat_anthropic_models: list[str] = field(default_factory=lambda: list(DEFAULT_ANTHROPIC_MODELS))
     # Local Ollama at 127.0.0.1 (see local_provider.py). The app reads LOCAL_MODELS_ENABLED, default off.
     local_models_enabled: bool = False
+    # Optional mount/folder used only to validate the local Ollama model location.
+    ollama_models_path: str = ""
+    internal_proxy_token: str = field(default="", repr=False)
 
     def oauth_client(self, provider: str) -> tuple[str, str] | None:
         """(client id, client secret) when the provider is fully configured, else None."""
@@ -166,4 +169,6 @@ def load_settings() -> Settings:
         chat_anthropic_api_key=os.environ.get("CHAT_ANTHROPIC_API_KEY", "").strip(),
         chat_anthropic_models=_list("CHAT_ANTHROPIC_MODELS", list(DEFAULT_ANTHROPIC_MODELS)),
         local_models_enabled=_bool("LOCAL_MODELS_ENABLED", False),
+        ollama_models_path=os.environ.get("OLLAMA_MODELS_PATH", "").strip(),
+        internal_proxy_token=os.environ.get("INTERNAL_PROXY_TOKEN", "").strip(),
     )
